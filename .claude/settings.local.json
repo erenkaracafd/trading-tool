@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -m venv .venv)",
+      "Bash(.venv/bin/python -m pip install pytest pytest-cov)",
+      "Bash(.venv/bin/python -m pytest tests/ -v --tb=short)",
+      "Bash(.venv/bin/python -m pip install numpy pandas ccxt requests)",
+      "Bash(.venv/bin/python -m pytest tests/ --cov=app --cov-report=term-missing)",
+      "Bash(.venv/bin/python *)"
+    ]
+  }
+}

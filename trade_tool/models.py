@@ -1,0 +1,150 @@
+"""Trade Tool — passive data models.
+
+TradeRecord, PositionRecord, and Portfolio are pure data structures with
+serialisation helpers. They contain no trading logic, no execution logic,
+and no persistence.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Optional
+
+
+@dataclass
+class TradeRecord:
+    id: int
+    position_id: int
+    side: str            # "OPEN" or "CLOSE" (the order action)
+    position_side: str    # "LONG" or "SHORT" (the position direction)
+    reason: str            # "SIGNAL", "STOP_LOSS", "TAKE_PROFIT"
+    symbol: str
+    price: float
+    amount: float           # coin/contract quantity transacted
+    cash_after: float        # shared cash balance after this trade
+    timestamp: str             # ISO 8601 UTC
+    rsi: float
+    macd: float
+    macd_signal: float
+    sma200: float
+    entry_price: Optional[float] = None   # only populated on CLOSE trades
+    pnl_pct: Optional[float] = None       # only populated on CLOSE trades
+    sentiment_score: Optional[float] = None  # combined sentiment at time of trade, if available
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TradeRecord":
+        """Tolerant loader — accepts records from earlier versions of this
+        tool, where `side` was "BUY"/"SELL", `position_side` did not exist
+        (implicitly always "LONG"), and `sentiment_score` did not exist."""
+        side = d.get("side", "OPEN")
+        if side == "BUY":
+            side = "OPEN"
+        elif side == "SELL":
+            side = "CLOSE"
+        return cls(
+            id=d["id"],
+            position_id=d["position_id"],
+            side=side,
+            position_side=d.get("position_side", "LONG"),
+            reason=d.get("reason", "SIGNAL"),
+            symbol=d["symbol"],
+            price=d["price"],
+            amount=d["amount"],
+            cash_after=d.get("cash_after", 0.0),
+            timestamp=d.get("timestamp", ""),
+            rsi=d.get("rsi", 50.0),
+            macd=d.get("macd", 0.0),
+            macd_signal=d.get("macd_signal", 0.0),
+            sma200=d.get("sma200", d.get("price", 0.0)),
+            entry_price=d.get("entry_price"),
+            pnl_pct=d.get("pnl_pct"),
+            sentiment_score=d.get("sentiment_score"),
+            note=d.get("note", ""),
+        )
+
+
+@dataclass
+class PositionRecord:
+    """One currently-open position (LONG or SHORT) for a single symbol."""
+    symbol: str
+    position_side: str   # "LONG" or "SHORT"
+    amount: float
+    entry_price: float
+    margin: float          # USDT committed to this position at entry
+    position_id: int
+    entry_time: str
+    entry_rsi: float
+    entry_macd: float
+    entry_sma200: float
+    entry_sentiment_score: Optional[float] = None  # combined sentiment at entry, if available
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "PositionRecord":
+        """Tolerant loader — accepts records from earlier versions of this
+        tool, where `position_side`, `margin`, and `entry_sentiment_score`
+        did not exist."""
+        amount = d.get("amount", 0.0)
+        entry_price = d.get("entry_price", 0.0)
+        margin = d.get("margin")
+        if margin is None:
+            # Legacy records predate explicit margin tracking; reconstruct it
+            # from amount * entry_price (their all-cash-in sizing was
+            # mathematically equivalent to a margin equal to that product).
+            margin = amount * entry_price
+        return cls(
+            symbol=d["symbol"],
+            position_side=d.get("position_side", "LONG"),
+            amount=amount,
+            entry_price=entry_price,
+            margin=margin,
+            position_id=d.get("position_id", 0),
+            entry_time=d.get("entry_time", ""),
+            entry_rsi=d.get("entry_rsi", 50.0),
+            entry_macd=d.get("entry_macd", 0.0),
+            entry_sma200=d.get("entry_sma200", entry_price),
+            entry_sentiment_score=d.get("entry_sentiment_score"),
+        )
+
+
+@dataclass
+class Portfolio:
+    cash: float
+    active_positions: dict[str, PositionRecord] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "cash": self.cash,
+            "active_positions": {sym: pos.to_dict() for sym, pos in self.active_positions.items()},
+        }
+
+    def is_holding(self, symbol: str) -> bool:
+        return symbol in self.active_positions
+
+    def side_of(self, symbol: str) -> Optional[str]:
+        pos = self.active_positions.get(symbol)
+        return pos.position_side if pos else None
+
+    def positions_market_value(self, live_prices: dict[str, float]) -> float:
+        """Mark-to-market value of all open positions' margin, including
+        unrealized PnL, in USDT. This is what would be returned to cash if
+        every position were closed right now at `live_prices`."""
+        total = 0.0
+        for sym, pos in self.active_positions.items():
+            price = live_prices.get(sym, pos.entry_price)
+            if pos.position_side == "LONG":
+                pnl_pct = ((price - pos.entry_price) / pos.entry_price) * 100.0
+            else:
+                pnl_pct = ((pos.entry_price - price) / pos.entry_price) * 100.0
+            equity = max(pos.margin * (1 + pnl_pct / 100.0), 0.0)
+            total += equity
+        return total
+
+    def total_value(self, live_prices: dict[str, float]) -> float:
+        return self.cash + self.positions_market_value(live_prices)

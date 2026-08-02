@@ -1,0 +1,11 @@
+{
+  "portfolio": {
+    "cash": 1000.0,
+    "active_positions": {}
+  },
+  "trade_log": [],
+  "next_trade_id": 1,
+  "next_position_id": 1,
+  "last_processed_ts": {},
+  "initial_cash": 1000.0
+}
