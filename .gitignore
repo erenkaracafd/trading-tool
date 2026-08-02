@@ -22,3 +22,4 @@ htmlcov/
 # Environment secrets
 .env
 .streamlit/secrets.toml
+.claude/settings.local.json
