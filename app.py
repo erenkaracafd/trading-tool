@@ -84,6 +84,12 @@ from trade_tool.models import Portfolio, PositionRecord, TradeRecord
 from trade_tool.display import print_eod_report_to_console, print_radar_summary
 from trade_tool.execution import TradeExecutor
 from trade_tool.market_data import DataFetcher
+from trade_tool.pipeline import (
+    compute_signals,
+    evaluate_and_trade_all,
+    evaluate_and_trade_symbol,
+    run_scan,
+)
 from trade_tool.reporting import (
     _pair_trades_by_position,
     _postmortem_for_position,
@@ -149,85 +155,11 @@ except ImportError:
 
 
 # ---------------------------------------------------------------------------
-# Core pipeline (shared by both terminal and web modes)
+# Core pipeline — imported from trade_tool.pipeline
 # ---------------------------------------------------------------------------
 
-def compute_signals(raw_df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
-    """Indicators + signal columns for a single symbol's OHLCV dataframe."""
-    with_indicators = TechnicalIndicators.apply_all(raw_df, cfg)
-    return SignalGenerator(cfg).generate(with_indicators)
-
-
-def run_scan(symbols: list[str], timeframe: str, limit: int, cfg: StrategyConfig
-             ) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
-    """Fetch + compute indicators/signals for every symbol in the watchlist."""
-    fetcher = DataFetcher("binance")
-    raw_data, errors = fetcher.fetch_all(symbols, timeframe, limit)
-    data = {sym: compute_signals(df, cfg) for sym, df in raw_data.items()}
-    return data, errors
-
-
-def evaluate_and_trade_symbol(df: pd.DataFrame, executor: TradeExecutor, symbol: str,
-                               sentiment_score: Optional[float] = None) -> Optional[TradeRecord]:
-    """Single decision step for ONE symbol, called once per polling cycle. No-repaint safe.
-
-    1. Stop-Loss / Take-Profit are checked first, against the live price
-       (sentiment is never consulted here — see `check_stop_loss_take_profit`).
-    2. If no SL/TP fired, evaluate the strategy signal (entry or exit,
-       whichever is contextually relevant given the current position side —
-       or lack thereof) on the last CLOSED candle, applying the sentiment
-       veto to NEW entries only, and act at most once per distinct closed
-       candle for THIS symbol.
-    """
-    live_row = get_live_row(df)
-    current_price = float(live_row["close"])
-
-    sl_tp_trade = executor.check_stop_loss_take_profit(symbol, current_price, live_row)
-    if sl_tp_trade is not None:
-        return sl_tp_trade
-
-    confirmed_row = get_confirmed_row(df)
-    confirmed_ts = confirmed_row.name.isoformat() if hasattr(confirmed_row.name, "isoformat") else str(confirmed_row.name)
-
-    if confirmed_ts == executor.last_processed_ts.get(symbol):
-        return None  # already acted on this closed candle for this symbol
-
-    current_side = executor.portfolio.side_of(symbol)
-    status = SignalGenerator.evaluate(
-        confirmed_row, current_side,
-        sentiment_score=sentiment_score,
-        sentiment_reject_threshold=executor.cfg.sentiment_reject_threshold,
-        enable_sentiment_filter=executor.cfg.enable_sentiment_filter,
-    )
-
-    executed = None
-    close_price = float(confirmed_row["close"])
-    if status["action"] == "OPEN_LONG":
-        executed = executor.open_position(symbol, "LONG", close_price, confirmed_row,
-                                           note="Strategy signal (closed candle)", sentiment_score=sentiment_score)
-    elif status["action"] == "OPEN_SHORT":
-        executed = executor.open_position(symbol, "SHORT", close_price, confirmed_row,
-                                           note="Strategy signal (closed candle)", sentiment_score=sentiment_score)
-    elif status["action"] in ("CLOSE_LONG", "CLOSE_SHORT"):
-        executed = executor.close_position(symbol, close_price, confirmed_row,
-                                            note="Strategy signal (closed candle)", reason="SIGNAL",
-                                            sentiment_score=sentiment_score)
-
-    executor.last_processed_ts[symbol] = confirmed_ts
-    executor._save()
-    return executed
-
-
-def evaluate_and_trade_all(data: dict[str, pd.DataFrame], executor: TradeExecutor,
-                            sentiment_data: Optional[dict[str, dict]] = None) -> list[TradeRecord]:
-    """Run the per-symbol decision step across the whole watchlist."""
-    executed = []
-    for symbol, df in data.items():
-        sent = (sentiment_data or {}).get(symbol, {})
-        trade = evaluate_and_trade_symbol(df, executor, symbol, sentiment_score=sent.get("sentiment_score"))
-        if trade is not None:
-            executed.append(trade)
-    return executed
+# (compute_signals, run_scan, evaluate_and_trade_symbol, and
+#  evaluate_and_trade_all are imported from trade_tool.pipeline)
 
 
 # ---------------------------------------------------------------------------

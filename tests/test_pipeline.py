@@ -4,13 +4,14 @@ and Streamlit-style repeated evaluation.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 
 from app import (
     SignalGenerator,
+    StrategyConfig,
     TradeExecutor,
     evaluate_and_trade_all,
     evaluate_and_trade_symbol,
@@ -300,3 +301,194 @@ class TestOneTradePerCycle:
         trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
         assert trade is not None
         assert trade.reason == "STOP_LOSS"
+
+
+class TestRunScan:
+    """Characterize run_scan behavior with a mocked DataFetcher."""
+
+    def test_run_scan_constructs_binance_fetcher(self, config):
+        """run_scan instantiates DataFetcher('binance') and delegates to fetch_all."""
+        from app import run_scan
+
+        with patch("trade_tool.pipeline.DataFetcher") as mock_fetcher_cls:
+            mock_fetcher = MagicMock()
+            mock_fetcher.fetch_all.return_value = ({}, {})
+            mock_fetcher_cls.return_value = mock_fetcher
+
+            run_scan(["BTC/USDT"], "1h", 300, config)
+
+            mock_fetcher_cls.assert_called_once_with("binance")
+            mock_fetcher.fetch_all.assert_called_once_with(
+                ["BTC/USDT"], "1h", 300
+            )
+
+    def test_run_scan_returns_data_and_errors(self, config):
+        """run_scan returns (data_dict, errors_dict) from the fetcher."""
+        from app import run_scan
+        from app import compute_signals
+
+        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+        df = pd.DataFrame(
+            {
+                "open": [100.0] * 20, "high": [101.0] * 20,
+                "low": [99.0] * 20, "close": [100.0] * 20,
+                "volume": [5000.0] * 20,
+            },
+            index=rng,
+        )
+
+        with patch("trade_tool.pipeline.DataFetcher") as mock_fetcher_cls:
+            mock_fetcher = MagicMock()
+            mock_fetcher.fetch_all.return_value = (
+                {"BTC/USDT": df}, {"ETH/USDT": "network error"}
+            )
+            mock_fetcher_cls.return_value = mock_fetcher
+
+            data, errors = run_scan(["BTC/USDT", "ETH/USDT"], "1h", 300, config)
+
+        assert "BTC/USDT" in data
+        assert "ETH/USDT" in errors
+        assert errors["ETH/USDT"] == "network error"
+
+    def test_run_scan_computes_signals_for_each_symbol(self, config):
+        """Each raw DataFrame in fetch_all results gets compute_signals applied."""
+        from app import run_scan
+
+        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+        raw_df = pd.DataFrame(
+            {
+                "open": [100.0] * 20, "high": [101.0] * 20,
+                "low": [99.0] * 20, "close": [100.0] * 20,
+                "volume": [5000.0] * 20,
+            },
+            index=rng,
+        )
+
+        with patch("trade_tool.pipeline.DataFetcher") as mock_fetcher_cls:
+            mock_fetcher = MagicMock()
+            mock_fetcher.fetch_all.return_value = ({"BTC/USDT": raw_df}, {})
+            mock_fetcher_cls.return_value = mock_fetcher
+
+            data, errors = run_scan(["BTC/USDT"], "1h", 300, config)
+
+        # compute_signals adds indicator + signal columns
+        result = data["BTC/USDT"]
+        assert "rsi" in result.columns
+        assert "macd" in result.columns
+        assert "sma200" in result.columns
+        assert "long_entry" in result.columns
+
+
+class TestShortEntryAndClosePaths:
+    """Cover SHORT entry and CLOSE action paths in evaluate_and_trade_symbol."""
+
+    def test_short_entry_through_evaluate_and_trade_symbol(self, executor, config):
+        """evaluate_and_trade_symbol with short_entry=True opens SHORT position."""
+        from app import compute_signals
+
+        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+        close = [100.0] * 20
+        df = pd.DataFrame(
+            {
+                "open": close, "high": [c * 1.01 for c in close],
+                "low": [c * 0.99 for c in close], "close": close,
+                "volume": [5000.0] * 20,
+            },
+            index=rng,
+        )
+        df = compute_signals(df, config)
+        df.loc[df.index[-2], "short_entry"] = True
+        df.loc[df.index[-2], "close"] = 95.0
+        df.loc[df.index[-2], "sma200"] = 100.0
+        df.loc[df.index[-2], "rsi"] = 75.0
+        df.loc[df.index[-2], "macd"] = -1.0
+        df.loc[df.index[-2], "macd_signal"] = -0.5
+
+        executor.cfg.enable_sentiment_filter = False
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+
+        assert trade is not None
+        assert trade.side == "OPEN"
+        assert trade.position_side == "SHORT"
+
+    def test_close_position_through_evaluate_and_trade_symbol(self, executor, config):
+        """evaluate_and_trade_symbol with long_exit=True closes an existing LONG."""
+        from app import compute_signals
+
+        # Open a LONG position first
+        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+        close = [100.0] * 20
+        df_entry = pd.DataFrame(
+            {
+                "open": close, "high": [c * 1.01 for c in close],
+                "low": [c * 0.99 for c in close], "close": close,
+                "volume": [5000.0] * 20,
+            },
+            index=rng,
+        )
+        df_entry = compute_signals(df_entry, config)
+        df_entry.loc[df_entry.index[-2], "long_entry"] = True
+        df_entry.loc[df_entry.index[-2], "close"] = 105.0
+        df_entry.loc[df_entry.index[-2], "sma200"] = 100.0
+        df_entry.loc[df_entry.index[-2], "rsi"] = 30.0
+        df_entry.loc[df_entry.index[-2], "macd"] = 1.0
+        df_entry.loc[df_entry.index[-2], "macd_signal"] = 0.5
+
+        executor.cfg.enable_sentiment_filter = False
+        evaluate_and_trade_symbol(df_entry, executor, "BTC/USDT", sentiment_score=None)
+
+        # Now create new candles where the confirmed row triggers a long_exit
+        rng2 = pd.date_range("2024-01-21", periods=20, freq="1h", tz="UTC")
+        close2 = [105.0] * 20
+        df_exit = pd.DataFrame(
+            {
+                "open": close2, "high": [c * 1.01 for c in close2],
+                "low": [c * 0.99 for c in close2], "close": close2,
+                "volume": [5000.0] * 20,
+            },
+            index=rng2,
+        )
+        df_exit = compute_signals(df_exit, config)
+        df_exit.loc[df_exit.index[-2], "long_exit"] = True
+        df_exit.loc[df_exit.index[-2], "rsi"] = 75.0
+
+        trade = evaluate_and_trade_symbol(df_exit, executor, "BTC/USDT", sentiment_score=None)
+
+        assert trade is not None
+        assert trade.side == "CLOSE"
+        assert trade.reason == "SIGNAL"
+
+
+class TestEvaluateAndTradeAllWithTrade:
+    """Cover the 'trade is not None' append path in evaluate_and_trade_all."""
+
+    def test_evaluate_and_trade_all_collects_trades(self, executor, config):
+        """When trades fire, they are collected in the returned list."""
+        from app import compute_signals
+
+        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+        close = [100.0] * 20
+        df = pd.DataFrame(
+            {
+                "open": close, "high": [c * 1.01 for c in close],
+                "low": [c * 0.99 for c in close], "close": close,
+                "volume": [5000.0] * 20,
+            },
+            index=rng,
+        )
+        df = compute_signals(df, config)
+        df.loc[df.index[-2], "long_entry"] = True
+        df.loc[df.index[-2], "close"] = 105.0
+        df.loc[df.index[-2], "sma200"] = 100.0
+        df.loc[df.index[-2], "rsi"] = 30.0
+        df.loc[df.index[-2], "macd"] = 1.0
+        df.loc[df.index[-2], "macd_signal"] = 0.5
+
+        executor.cfg.enable_sentiment_filter = False
+        data = {"BTC/USDT": df}
+        trades = evaluate_and_trade_all(data, executor, sentiment_data={})
+
+        assert len(trades) == 1
+        assert trades[0].symbol == "BTC/USDT"
+        assert trades[0].side == "OPEN"
+        assert trades[0].position_side == "LONG"

@@ -298,3 +298,65 @@ class TestPhase1D2ExtractionEquivalence:
                        "evaluate_and_trade_symbol", "evaluate_and_trade_all",
                        "run_cli", "run_streamlit_app"):
             assert not hasattr(dsp, banned), f"display must not expose {banned}"
+
+
+class TestPhase1D3ExtractionEquivalence:
+    """Verify that Phase 1D3 extraction preserved identity of moved symbols."""
+
+    def test_compute_signals_imports_identical(self):
+        from app import compute_signals as app_fn
+        from trade_tool.pipeline import compute_signals as direct_fn
+        assert app_fn is direct_fn
+
+    def test_run_scan_imports_identical(self):
+        from app import run_scan as app_fn
+        from trade_tool.pipeline import run_scan as direct_fn
+        assert app_fn is direct_fn
+
+    def test_evaluate_and_trade_symbol_imports_identical(self):
+        from app import evaluate_and_trade_symbol as app_fn
+        from trade_tool.pipeline import evaluate_and_trade_symbol as direct_fn
+        assert app_fn is direct_fn
+
+    def test_evaluate_and_trade_all_imports_identical(self):
+        from app import evaluate_and_trade_all as app_fn
+        from trade_tool.pipeline import evaluate_and_trade_all as direct_fn
+        assert app_fn is direct_fn
+
+    def test_all_pipeline_functions_from_app(self):
+        from app import (
+            compute_signals,
+            evaluate_and_trade_all,
+            evaluate_and_trade_symbol,
+            run_scan,
+        )
+        assert callable(compute_signals)
+        assert callable(run_scan)
+        assert callable(evaluate_and_trade_symbol)
+        assert callable(evaluate_and_trade_all)
+
+    def test_all_pipeline_functions_direct(self):
+        from trade_tool.pipeline import (
+            compute_signals,
+            evaluate_and_trade_all,
+            evaluate_and_trade_symbol,
+            run_scan,
+        )
+        assert callable(compute_signals)
+        assert callable(run_scan)
+        assert callable(evaluate_and_trade_symbol)
+        assert callable(evaluate_and_trade_all)
+
+    def test_pipeline_module_structure(self):
+        """pipeline.py only exposes the four pipeline functions."""
+        import trade_tool.pipeline as pl
+        for expected in ("compute_signals", "run_scan",
+                         "evaluate_and_trade_symbol", "evaluate_and_trade_all"):
+            assert hasattr(pl, expected), f"pipeline must expose {expected}"
+        # pipeline.py may import DataFetcher, TechnicalIndicators, SignalGenerator,
+        # TradeExecutor, get_confirmed_row, get_live_row, TradeRecord, StrategyConfig
+        # for internal use. It must NOT expose CLI, Streamlit, reporting, or display.
+        for banned in ("run_cli", "run_streamlit_app",
+                       "generate_eod_report", "print_radar_summary",
+                       "SentimentAnalyzer", "print_eod_report_to_console"):
+            assert not hasattr(pl, banned), f"pipeline must not expose {banned}"
