@@ -206,3 +206,95 @@ class TestPhase1D1ExtractionEquivalence:
                        "DataFetcher", "evaluate_and_trade_symbol",
                        "run_cli", "run_streamlit_app"):
             assert not hasattr(sent, banned), f"sentiment must not expose {banned}"
+
+
+class TestPhase1D2ExtractionEquivalence:
+    """Verify that Phase 1D2 extraction preserved identity of moved symbols."""
+
+    # -- reporting functions --------------------------------------------------
+
+    def test_pair_trades_imports_identical(self):
+        from app import _pair_trades_by_position as app_fn
+        from trade_tool.reporting import _pair_trades_by_position as direct_fn
+        assert app_fn is direct_fn
+
+    def test_postmortem_imports_identical(self):
+        from app import _postmortem_for_position as app_fn
+        from trade_tool.reporting import _postmortem_for_position as direct_fn
+        assert app_fn is direct_fn
+
+    def test_generate_eod_report_imports_identical(self):
+        from app import generate_eod_report as app_fn
+        from trade_tool.reporting import generate_eod_report as direct_fn
+        assert app_fn is direct_fn
+
+    def test_eod_to_markdown_imports_identical(self):
+        from app import eod_report_to_markdown as app_fn
+        from trade_tool.reporting import eod_report_to_markdown as direct_fn
+        assert app_fn is direct_fn
+
+    def test_eod_to_csv_imports_identical(self):
+        from app import eod_report_to_csv as app_fn
+        from trade_tool.reporting import eod_report_to_csv as direct_fn
+        assert app_fn is direct_fn
+
+    # -- display functions ----------------------------------------------------
+
+    def test_print_radar_summary_imports_identical(self):
+        from app import print_radar_summary as app_fn
+        from trade_tool.display import print_radar_summary as direct_fn
+        assert app_fn is direct_fn
+
+    def test_print_eod_report_imports_identical(self):
+        from app import print_eod_report_to_console as app_fn
+        from trade_tool.display import print_eod_report_to_console as direct_fn
+        assert app_fn is direct_fn
+
+    # -- backward-compatible app imports --------------------------------------
+
+    def test_all_reporting_functions_from_app(self):
+        from app import (
+            _pair_trades_by_position,
+            _postmortem_for_position,
+            generate_eod_report,
+            eod_report_to_markdown,
+            eod_report_to_csv,
+        )
+        assert callable(_pair_trades_by_position)
+        assert callable(_postmortem_for_position)
+        assert callable(generate_eod_report)
+        assert callable(eod_report_to_markdown)
+        assert callable(eod_report_to_csv)
+
+    def test_all_display_functions_from_app(self):
+        from app import print_radar_summary, print_eod_report_to_console
+        assert callable(print_radar_summary)
+        assert callable(print_eod_report_to_console)
+
+    # -- module structure checks ----------------------------------------------
+
+    def test_reporting_module_structure(self):
+        """reporting.py only exposes the five reporting symbols."""
+        import trade_tool.reporting as rpt
+        for expected in ("_pair_trades_by_position", "_postmortem_for_position",
+                         "generate_eod_report", "eod_report_to_markdown",
+                         "eod_report_to_csv"):
+            assert hasattr(rpt, expected), f"reporting must expose {expected}"
+        for banned in ("TradeExecutor", "DataFetcher", "SignalGenerator",
+                       "run_scan", "evaluate_and_trade_symbol",
+                       "run_cli", "run_streamlit_app", "print_radar_summary"):
+            assert not hasattr(rpt, banned), f"reporting must not expose {banned}"
+
+    def test_display_module_structure(self):
+        """display.py only exposes the two display symbols as public API."""
+        import trade_tool.display as dsp
+        for expected in ("print_radar_summary", "print_eod_report_to_console"):
+            assert hasattr(dsp, expected), f"display must expose {expected}"
+        # display.py may import TradeExecutor, SignalGenerator, get_confirmed_row,
+        # get_live_row, generate_eod_report, and eod_report_to_markdown for
+        # internal use — those are legitimate dependencies. It must NOT expose
+        # pipeline, CLI, Streamlit, or unrelated symbols.
+        for banned in ("DataFetcher", "SentimentAnalyzer", "run_scan",
+                       "evaluate_and_trade_symbol", "evaluate_and_trade_all",
+                       "run_cli", "run_streamlit_app"):
+            assert not hasattr(dsp, banned), f"display must not expose {banned}"

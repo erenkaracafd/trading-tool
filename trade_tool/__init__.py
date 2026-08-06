@@ -1,5 +1,13 @@
 """Trade Tool — multi-asset long/short trading radar and portfolio manager."""
 
+from trade_tool.display import print_eod_report_to_console, print_radar_summary  # noqa: F401
 from trade_tool.execution import TradeExecutor  # noqa: F401 — re-export for convenience
 from trade_tool.market_data import DataFetcher  # noqa: F401
+from trade_tool.reporting import (  # noqa: F401
+    _pair_trades_by_position,
+    _postmortem_for_position,
+    eod_report_to_csv,
+    eod_report_to_markdown,
+    generate_eod_report,
+)
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment  # noqa: F401
