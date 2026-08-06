@@ -360,3 +360,31 @@ class TestPhase1D3ExtractionEquivalence:
                        "generate_eod_report", "print_radar_summary",
                        "SentimentAnalyzer", "print_eod_report_to_console"):
             assert not hasattr(pl, banned), f"pipeline must not expose {banned}"
+
+
+class TestPhase1D4AExtractionEquivalence:
+    """Verify that Phase 1D4A extraction preserved identity of run_cli."""
+
+    def test_run_cli_imports_identical(self):
+        from app import run_cli as app_fn
+        from trade_tool.cli import run_cli as direct_fn
+        assert app_fn is direct_fn
+
+    def test_run_cli_from_app_still_works(self):
+        from app import run_cli
+        assert callable(run_cli)
+
+    def test_run_cli_direct_import(self):
+        from trade_tool.cli import run_cli
+        assert callable(run_cli)
+
+    def test_cli_module_structure(self):
+        """cli.py only exposes run_cli as public API."""
+        import trade_tool.cli as cli_mod
+        assert hasattr(cli_mod, "run_cli")
+        # cli.py may import TradeExecutor, SentimentAnalyzer, run_scan, etc.
+        # for internal use. It must NOT expose Streamlit or reporting symbols.
+        for banned in ("run_streamlit_app", "_running_under_streamlit",
+                       "generate_eod_report", "DataFetcher",
+                       "TechnicalIndicators", "SignalGenerator"):
+            assert not hasattr(cli_mod, banned), f"cli must not expose {banned}"
