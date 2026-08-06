@@ -128,3 +128,81 @@ class TestModuleIntegrity:
         assert len(VALID_SIDES) == 2
         assert "LONG" in VALID_SIDES
         assert "SHORT" in VALID_SIDES
+
+
+class TestPhase1D1ExtractionEquivalence:
+    """Verify that Phase 1D1 extraction preserved identity of moved symbols."""
+
+    def test_datafetcher_imports_are_identical(self):
+        """from app and from trade_tool.market_data reference the same class."""
+        from app import DataFetcher as AppDataFetcher
+        from trade_tool.market_data import DataFetcher as DirectDataFetcher
+        assert AppDataFetcher is DirectDataFetcher, (
+            "DataFetcher from app must be the same object as from trade_tool.market_data"
+        )
+
+    def test_sentimentanalyzer_imports_are_identical(self):
+        """from app and from trade_tool.sentiment reference the same class."""
+        from app import SentimentAnalyzer as AppSentimentAnalyzer
+        from trade_tool.sentiment import SentimentAnalyzer as DirectSentimentAnalyzer
+        assert AppSentimentAnalyzer is DirectSentimentAnalyzer, (
+            "SentimentAnalyzer from app must be the same object as from trade_tool.sentiment"
+        )
+
+    def test_gather_sentiment_imports_are_identical(self):
+        """from app and from trade_tool.sentiment reference the same function."""
+        from app import gather_sentiment as app_gather
+        from trade_tool.sentiment import gather_sentiment as direct_gather
+        assert app_gather is direct_gather, (
+            "gather_sentiment from app must be the same object as from trade_tool.sentiment"
+        )
+
+    def test_datafetcher_direct_import(self):
+        """DataFetcher can be imported directly from trade_tool.market_data."""
+        from trade_tool.market_data import DataFetcher
+        assert DataFetcher.__name__ == "DataFetcher"
+
+    def test_sentimentanalyzer_direct_import(self):
+        """SentimentAnalyzer can be imported directly from trade_tool.sentiment."""
+        from trade_tool.sentiment import SentimentAnalyzer
+        assert SentimentAnalyzer.__name__ == "SentimentAnalyzer"
+
+    def test_gather_sentiment_direct_import(self):
+        """gather_sentiment can be imported directly from trade_tool.sentiment."""
+        from trade_tool.sentiment import gather_sentiment
+        assert callable(gather_sentiment)
+
+    def test_datafetcher_from_app_still_works(self):
+        """Backward-compatible import from app still works."""
+        from app import DataFetcher
+        assert DataFetcher.__name__ == "DataFetcher"
+
+    def test_sentimentanalyzer_from_app_still_works(self):
+        """Backward-compatible import from app still works."""
+        from app import SentimentAnalyzer
+        assert SentimentAnalyzer.__name__ == "SentimentAnalyzer"
+
+    def test_gather_sentiment_from_app_still_works(self):
+        """Backward-compatible import from app still works."""
+        from app import gather_sentiment
+        assert callable(gather_sentiment)
+
+    def test_market_data_module_structure(self):
+        """market_data.py only exposes DataFetcher."""
+        import trade_tool.market_data as md
+        assert hasattr(md, "DataFetcher")
+        # Should not have reporting, pipeline, or other unrelated symbols
+        for banned in ("TradeExecutor", "generate_eod_report", "run_scan",
+                       "evaluate_and_trade_symbol", "run_cli", "run_streamlit_app"):
+            assert not hasattr(md, banned), f"market_data must not expose {banned}"
+
+    def test_sentiment_module_structure(self):
+        """sentiment.py only exposes SentimentAnalyzer and gather_sentiment."""
+        import trade_tool.sentiment as sent
+        assert hasattr(sent, "SentimentAnalyzer")
+        assert hasattr(sent, "gather_sentiment")
+        # Should not have reporting, pipeline, or other unrelated symbols
+        for banned in ("TradeExecutor", "generate_eod_report", "run_scan",
+                       "DataFetcher", "evaluate_and_trade_symbol",
+                       "run_cli", "run_streamlit_app"):
+            assert not hasattr(sent, banned), f"sentiment must not expose {banned}"

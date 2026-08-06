@@ -300,7 +300,7 @@ class TestMissingRequests:
     def test_missing_requests_fng_graceful(self, config):
         """When requests is None, F&G returns neutral without crashing."""
         sa = SentimentAnalyzer(config)
-        with patch("app.requests", None):
+        with patch("trade_tool.sentiment.requests", None):
             result = sa.get_fear_greed()
         assert result["score"] == 0.0
         assert result["error"] == "requests library not installed"
@@ -308,7 +308,7 @@ class TestMissingRequests:
     def test_missing_requests_news_graceful(self, config):
         """When requests is None, news returns neutral without crashing."""
         sa = SentimentAnalyzer(config)
-        with patch("app.requests", None):
+        with patch("trade_tool.sentiment.requests", None):
             result = sa.get_asset_sentiment("BTC/USDT")
         assert result["score"] == 0.0
         assert result["error"] == "requests library not installed"
