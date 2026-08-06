@@ -4,6 +4,7 @@ from trade_tool.cli import run_cli  # noqa: F401
 from trade_tool.display import print_eod_report_to_console, print_radar_summary  # noqa: F401
 from trade_tool.execution import TradeExecutor  # noqa: F401 — re-export for convenience
 from trade_tool.market_data import DataFetcher  # noqa: F401
+from trade_tool.streamlit_app import run_streamlit_app  # noqa: F401
 from trade_tool.pipeline import (  # noqa: F401
     compute_signals,
     evaluate_and_trade_all,

@@ -388,3 +388,30 @@ class TestPhase1D4AExtractionEquivalence:
                        "generate_eod_report", "DataFetcher",
                        "TechnicalIndicators", "SignalGenerator"):
             assert not hasattr(cli_mod, banned), f"cli must not expose {banned}"
+
+
+class TestPhase1D4BExtractionEquivalence:
+    """Verify that Phase 1D4B extraction preserved identity of run_streamlit_app."""
+
+    def test_run_streamlit_app_imports_identical(self):
+        from app import run_streamlit_app as app_fn
+        from trade_tool.streamlit_app import run_streamlit_app as direct_fn
+        assert app_fn is direct_fn
+
+    def test_run_streamlit_app_from_app_still_works(self):
+        from app import run_streamlit_app
+        assert callable(run_streamlit_app)
+
+    def test_run_streamlit_app_direct_import(self):
+        from trade_tool.streamlit_app import run_streamlit_app
+        assert callable(run_streamlit_app)
+
+    def test_streamlit_app_module_structure(self):
+        """streamlit_app.py only exposes run_streamlit_app as public API."""
+        import trade_tool.streamlit_app as sa
+        assert hasattr(sa, "run_streamlit_app")
+        # streamlit_app imports pipeline, execution, etc. for internal use.
+        # It must NOT expose CLI symbols.
+        for banned in ("run_cli", "_running_under_streamlit",
+                       "DataFetcher"):
+            assert not hasattr(sa, banned), f"streamlit_app must not expose {banned}"
