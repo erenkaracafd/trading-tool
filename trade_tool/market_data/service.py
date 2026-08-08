@@ -1,0 +1,445 @@
+"""Market-data service — routing, resolution, and data-fetch orchestration.
+
+Phase 2A3A: ``RouteRule``, ``RoutePolicy``, and ``MarketDataService``.
+No concrete provider imports.  No string-parsing compatibility layer.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from trade_tool.instruments import (
+    AdjustmentPolicy,
+    AssetClass,
+    Instrument,
+    ProviderInstrument,
+    Timeframe,
+)
+from trade_tool.market_data.provider import (
+    InstrumentNotFoundError,
+    InvalidResponseError,
+    MarketDataProvider,
+    MarketDataResult,
+    ProviderUnavailableError,
+)
+
+# ---------------------------------------------------------------------------
+# RouteRule
+# ---------------------------------------------------------------------------
+
+_VENUE_RE = re.compile(r"^[A-Z][A-Z0-9]*$")
+
+
+def _validate_non_empty_str(value: str, label: str) -> None:
+    """*value* must be a non-empty, non-whitespace-only string."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"{label} must be a non-empty string, got {value!r}"
+        )
+
+
+@dataclass(frozen=True)
+class RouteRule:
+    """A single deterministic routing rule.
+
+    Specificity tiers (highest to lowest):
+
+    1. ``canonical_id`` — exact instrument match
+    2. ``asset_class`` + ``venue`` — all instruments of that class on that venue
+    3. ``asset_class`` only — all instruments of that class on any venue
+
+    Tuple order is the tie-breaker **within** the same tier.
+    """
+
+    provider: str
+    canonical_id: str | None = None
+    asset_class: AssetClass | None = None
+    venue: str | None = None
+
+    def __post_init__(self) -> None:
+        # provider
+        _validate_non_empty_str(self.provider, "provider")
+
+        # canonical_id (when supplied)
+        if self.canonical_id is not None:
+            _validate_non_empty_str(self.canonical_id, "canonical_id")
+
+        # asset_class (when supplied)
+        if self.asset_class is not None and not isinstance(self.asset_class, AssetClass):
+            raise ValueError(
+                f"asset_class must be AssetClass or None, "
+                f"got {type(self.asset_class).__name__!r}"
+            )
+
+        # venue (when supplied) — canonical uppercase form consistent with
+        # Instrument venue semantics
+        if self.venue is not None:
+            if not isinstance(self.venue, str) or not _VENUE_RE.match(self.venue):
+                raise ValueError(
+                    f"venue must be uppercase alphanumeric, got {self.venue!r}"
+                )
+
+        # ---------------------------------------------------------------
+        # At least one selector
+        # ---------------------------------------------------------------
+        if (
+            self.canonical_id is None
+            and self.asset_class is None
+            and self.venue is None
+        ):
+            raise ValueError(
+                "RouteRule must have at least one selector: "
+                "canonical_id, asset_class, or venue"
+            )
+
+        # Venue-only is NOT allowed — the precedence table has no venue-only tier
+        if (
+            self.venue is not None
+            and self.canonical_id is None
+            and self.asset_class is None
+        ):
+            raise ValueError(
+                "venue-only RouteRule is not allowed; "
+                "combine venue with asset_class or canonical_id"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Routing helpers
+# ---------------------------------------------------------------------------
+
+
+def _rule_tier(rule: RouteRule) -> int:
+    """Return the specificity tier of *rule* (1, 2, or 3)."""
+    if rule.canonical_id is not None:
+        return 1
+    if rule.asset_class is not None and rule.venue is not None:
+        return 2
+    # asset_class-only (venue-only already rejected at construction)
+    return 3
+
+
+def _rule_matches(rule: RouteRule, instrument: Instrument) -> bool:
+    """Return True if every non-None selector on *rule* matches *instrument*."""
+    if rule.canonical_id is not None and rule.canonical_id != instrument.canonical_id:
+        return False
+    if rule.asset_class is not None and rule.asset_class != instrument.asset_class:
+        return False
+    if rule.venue is not None and rule.venue != instrument.venue:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# RoutePolicy
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RoutePolicy:
+    """Ordered, deterministic provider routing.
+
+    Rules are evaluated by specificity tier, not by tuple position.
+    Within the same tier, tuple order is the tie-breaker.
+    """
+
+    rules: tuple[RouteRule, ...]
+    default_provider: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.rules, tuple):
+            raise TypeError(
+                f"rules must be a tuple, got {type(self.rules).__name__!r}"
+            )
+        for i, rule in enumerate(self.rules):
+            if not isinstance(rule, RouteRule):
+                raise TypeError(
+                    f"rules[{i}] must be RouteRule, "
+                    f"got {type(rule).__name__!r}"
+                )
+
+        if self.default_provider is not None:
+            _validate_non_empty_str(self.default_provider, "default_provider")
+
+    # -- public ---------------------------------------------------------------
+
+    def select_provider(self, instrument: Instrument) -> str:
+        """Select a provider for *instrument* using deterministic precedence.
+
+        Raises:
+            InstrumentNotFoundError: no rule matches and no default configured.
+        """
+        # Group matching rules by specificity tier (preserving tuple order)
+        tier_matches: dict[int, list[RouteRule]] = {1: [], 2: [], 3: []}
+
+        for rule in self.rules:
+            if not _rule_matches(rule, instrument):
+                continue
+            tier = _rule_tier(rule)
+            tier_matches[tier].append(rule)
+
+        # Highest-priority tier that has matches — first rule wins (tuple order)
+        for tier in (1, 2, 3):
+            if tier_matches[tier]:
+                return tier_matches[tier][0].provider
+
+        # Fallback
+        if self.default_provider is not None:
+            return self.default_provider
+
+        raise InstrumentNotFoundError(
+            f"No route for instrument {instrument.canonical_id!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Default route policy — explicit, no implicit catch-all
+# ---------------------------------------------------------------------------
+
+DEFAULT_ROUTE_POLICY = RoutePolicy(
+    rules=(
+        RouteRule(
+            provider="CCXT_BINANCE",
+            asset_class=AssetClass.CRYPTO,
+            venue="BINANCE",
+        ),
+    ),
+    default_provider=None,
+)
+"""Default routing: Binance spot crypto → CCXT_BINANCE.
+
+No default provider.  Equity, ETF, and index instruments will receive
+``InstrumentNotFoundError`` until their own routes are configured.
+"""
+
+
+# ---------------------------------------------------------------------------
+# MarketDataService
+# ---------------------------------------------------------------------------
+
+
+class MarketDataService:
+    """Orchestrates provider routing, instrument resolution, and data fetching.
+
+    Responsibilities:
+
+    * Route an ``Instrument`` to a ``provider_id`` via ``RoutePolicy``.
+    * Lazily resolve ``Instrument → ProviderInstrument`` with a session-lifetime
+      mapping cache.
+    * Delegate ``fetch_ohlcv`` to the selected provider.
+    * Propagate provider errors without translation.
+
+    Non-responsibilities (deferred):
+
+    * Data-result caching (Phase 2A3+).
+    * Freshness / staleness calculation (Phase 2A4).
+    * Session-awareness (Phase 2A4).
+    * Search delegation.
+    * Provider fallback.
+    * String-symbol parsing.
+    * Any knowledge of ``WATCHLIST`` or concrete providers.
+    """
+
+    def __init__(
+        self,
+        providers: dict[str, MarketDataProvider],
+        route_policy: RoutePolicy,
+    ) -> None:
+        """Create a service backed by *providers* and *route_policy*.
+
+        *providers* keys must match each provider's ``provider_id`` property.
+        Every value must satisfy the ``MarketDataProvider`` Protocol.
+        """
+        # -- validate providers dict ------------------------------------------
+        if not isinstance(providers, dict):
+            raise TypeError(
+                f"providers must be a dict, got {type(providers).__name__!r}"
+            )
+
+        for key, provider in providers.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError(
+                    f"provider registry key must be a non-empty string, "
+                    f"got {key!r}"
+                )
+            if not isinstance(provider, MarketDataProvider):
+                raise TypeError(
+                    f"providers[{key!r}] must satisfy MarketDataProvider "
+                    f"Protocol, got {type(provider).__name__!r}"
+                )
+            if provider.provider_id != key:
+                raise ValueError(
+                    f"providers[{key!r}].provider_id is "
+                    f"{provider.provider_id!r}; must equal registry key {key!r}"
+                )
+
+        # -- validate route_policy --------------------------------------------
+        if not isinstance(route_policy, RoutePolicy):
+            raise TypeError(
+                f"route_policy must be RoutePolicy, "
+                f"got {type(route_policy).__name__!r}"
+            )
+
+        self._providers = providers
+        self._route_policy = route_policy
+
+        # Mapping cache: (canonical_id, provider_id) → ProviderInstrument | None
+        #
+        # ``None`` means the provider authoritatively returned ``None`` from
+        # ``resolve_instrument`` — this instrument is genuinely unsupported by
+        # this provider.  We cache that negative result so we do not keep
+        # calling ``resolve_instrument`` for the same (instrument, provider).
+        #
+        # Transient errors (``MarketDataError`` subclasses raised by
+        # ``resolve_instrument``) are **NOT** cached — only a successful
+        # return (including ``None``) goes into the cache.
+        self._mapping_cache: dict[tuple[str, str], ProviderInstrument | None] = {}
+
+    # -- public ---------------------------------------------------------------
+
+    def fetch_ohlcv(
+        self,
+        instrument: Instrument,
+        timeframe: Timeframe,
+        limit: int = 300,
+        adjustment: AdjustmentPolicy = AdjustmentPolicy.RAW,
+    ) -> MarketDataResult:
+        """Fetch normalised OHLCV for *instrument*.
+
+        Args:
+            instrument: Canonical instrument to fetch data for.
+            timeframe: Candle interval.
+            limit: Maximum number of candles to request.
+            adjustment: Price adjustment policy (only ``RAW`` in Phase 2A3).
+
+        Returns:
+            ``MarketDataResult`` from the selected provider.
+
+        Raises:
+            TypeError: invalid argument types.
+            ValueError: *limit* is not a positive integer.
+            InstrumentNotFoundError: no route or instrument not supported.
+            ProviderUnavailableError: routed provider not in registry.
+            ``MarketDataError`` subclasses: propagated from provider.
+        """
+        # -- lightweight argument validation ----------------------------------
+        if not isinstance(instrument, Instrument):
+            raise TypeError(
+                f"instrument must be Instrument, got {type(instrument).__name__!r}"
+            )
+        if not isinstance(timeframe, Timeframe):
+            raise TypeError(
+                f"timeframe must be Timeframe, got {type(timeframe).__name__!r}"
+            )
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError(
+                f"limit must be a positive int, got {limit!r}"
+            )
+        if not isinstance(adjustment, AdjustmentPolicy):
+            raise TypeError(
+                f"adjustment must be AdjustmentPolicy, "
+                f"got {type(adjustment).__name__!r}"
+            )
+
+        provider_id = self._route_policy.select_provider(instrument)
+        provider = self._get_provider(provider_id)
+        pi = self._resolve_provider_instrument(instrument, provider_id)
+        return provider.fetch_ohlcv(pi, timeframe, limit, adjustment)
+
+    def resolve_provider_instrument(
+        self,
+        instrument: Instrument,
+    ) -> ProviderInstrument:
+        """Resolve *instrument* to a ``ProviderInstrument`` via the route policy.
+
+        Returns:
+            The resolved ``ProviderInstrument``.
+
+        Raises:
+            InstrumentNotFoundError: no route or provider does not map this
+                instrument.
+            ProviderUnavailableError: routed provider not in registry.
+            InvalidResponseError: provider returned an inconsistent mapping.
+        """
+        if not isinstance(instrument, Instrument):
+            raise TypeError(
+                f"instrument must be Instrument, got {type(instrument).__name__!r}"
+            )
+
+        provider_id = self._route_policy.select_provider(instrument)
+        self._get_provider(provider_id)  # validate existence
+        return self._resolve_provider_instrument(instrument, provider_id)
+
+    # -- internal -------------------------------------------------------------
+
+    def _get_provider(self, provider_id: str) -> MarketDataProvider:
+        """Return the provider registered under *provider_id*.
+
+        Raises:
+            ProviderUnavailableError: *provider_id* is not in the registry.
+        """
+        if provider_id not in self._providers:
+            raise ProviderUnavailableError(
+                f"Provider {provider_id!r} is not in the service registry"
+            )
+        return self._providers[provider_id]
+
+    def _resolve_provider_instrument(
+        self,
+        instrument: Instrument,
+        provider_id: str,
+    ) -> ProviderInstrument:
+        """Resolve *instrument* via *provider_id*, with session-lifetime cache.
+
+        ``None`` from ``provider.resolve_instrument`` is cached and treated as
+        authoritative "not supported."  Transient errors are NOT cached.
+
+        Raises:
+            InstrumentNotFoundError: provider returned ``None`` (cached or fresh).
+            InvalidResponseError: provider returned an inconsistent mapping.
+        """
+        cache_key = (instrument.canonical_id, provider_id)
+
+        # -- cached path ------------------------------------------------------
+        cached = self._mapping_cache.get(cache_key, _SENTINEL)
+        if cached is not _SENTINEL:
+            if cached is None:
+                raise InstrumentNotFoundError(
+                    f"Instrument {instrument.canonical_id!r} is not supported "
+                    f"by provider {provider_id!r}"
+                )
+            return cached
+
+        # -- resolve ----------------------------------------------------------
+        provider = self._providers[provider_id]
+        pi = provider.resolve_instrument(instrument)
+
+        if pi is None:
+            # Authoritative None — cache so we don't ask again
+            self._mapping_cache[cache_key] = None
+            raise InstrumentNotFoundError(
+                f"Instrument {instrument.canonical_id!r} is not supported "
+                f"by provider {provider_id!r}"
+            )
+
+        # -- mapping integrity ------------------------------------------------
+        if pi.instrument != instrument:
+            raise InvalidResponseError(
+                f"Provider {provider_id!r} returned a ProviderInstrument "
+                f"for {pi.instrument.canonical_id!r} instead of "
+                f"{instrument.canonical_id!r}"
+            )
+        if pi.provider != provider_id:
+            raise InvalidResponseError(
+                f"Provider {provider_id!r} returned a ProviderInstrument "
+                f"with provider={pi.provider!r}"
+            )
+
+        self._mapping_cache[cache_key] = pi
+        return pi
+
+
+# Sentinel for cache lookup distinguishing "not in cache" from cached None
+_SENTINEL = object()
