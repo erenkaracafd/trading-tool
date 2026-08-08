@@ -438,3 +438,145 @@ class TestLoopMode:
         assert call_kwargs["live"] is False
         from trade_tool.config import STORAGE_PATH
         assert call_kwargs["storage_path"] == STORAGE_PATH
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A3D — MarketDataService wiring
+# ---------------------------------------------------------------------------
+
+
+class TestServiceWiring:
+    """Verify CLI constructs and passes MarketDataService to run_scan."""
+
+    def test_one_shot_passes_service_to_run_scan(self):
+        mock_executor = MagicMock()
+        mock_analyzer = MagicMock()
+        run_scan_spy = MagicMock(return_value=({}, {}))
+
+        with patch.object(sys, "argv", ["app.py"]):
+            with patch("trade_tool.cli.TradeExecutor", return_value=mock_executor):
+                with patch("trade_tool.cli.SentimentAnalyzer", return_value=mock_analyzer):
+                    with patch("trade_tool.cli.run_scan", run_scan_spy):
+                        with patch("trade_tool.cli.gather_sentiment", return_value=({}, {})):
+                            with patch("trade_tool.cli.evaluate_and_trade_all"):
+                                with patch("trade_tool.cli.print_radar_summary"):
+                                    with patch("trade_tool.cli.time.sleep"):
+                                        run_cli()
+
+        assert run_scan_spy.call_count >= 1
+        # Verify service kwarg was passed
+        call_kwargs = run_scan_spy.call_args[1]
+        assert "service" in call_kwargs
+        service = call_kwargs["service"]
+        assert service is not None
+
+    def test_service_has_ccxt_binance_provider(self):
+        mock_executor = MagicMock()
+        mock_analyzer = MagicMock()
+        run_scan_spy = MagicMock(return_value=({}, {}))
+
+        with patch.object(sys, "argv", ["app.py"]):
+            with patch("trade_tool.cli.TradeExecutor", return_value=mock_executor):
+                with patch("trade_tool.cli.SentimentAnalyzer", return_value=mock_analyzer):
+                    with patch("trade_tool.cli.run_scan", run_scan_spy):
+                        with patch("trade_tool.cli.gather_sentiment", return_value=({}, {})):
+                            with patch("trade_tool.cli.evaluate_and_trade_all"):
+                                with patch("trade_tool.cli.print_radar_summary"):
+                                    with patch("trade_tool.cli.time.sleep"):
+                                        run_cli()
+
+        service = run_scan_spy.call_args[1]["service"]
+        assert "CCXT_BINANCE" in service._providers
+
+    def test_service_uses_default_route_policy(self):
+        mock_executor = MagicMock()
+        mock_analyzer = MagicMock()
+        run_scan_spy = MagicMock(return_value=({}, {}))
+
+        with patch.object(sys, "argv", ["app.py"]):
+            with patch("trade_tool.cli.TradeExecutor", return_value=mock_executor):
+                with patch("trade_tool.cli.SentimentAnalyzer", return_value=mock_analyzer):
+                    with patch("trade_tool.cli.run_scan", run_scan_spy):
+                        with patch("trade_tool.cli.gather_sentiment", return_value=({}, {})):
+                            with patch("trade_tool.cli.evaluate_and_trade_all"):
+                                with patch("trade_tool.cli.print_radar_summary"):
+                                    with patch("trade_tool.cli.time.sleep"):
+                                        run_cli()
+
+        service = run_scan_spy.call_args[1]["service"]
+        from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY
+        assert service._route_policy is DEFAULT_ROUTE_POLICY
+
+    def test_loop_reuses_same_service(self):
+        """In --loop mode, the same service object is reused across iterations."""
+        from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY
+
+        mock_executor = MagicMock()
+        scan_count = [0]
+        services_seen = []
+
+        def _scan_side_effect(*a, **kw):
+            services_seen.append(kw.get("service"))
+            scan_count[0] += 1
+            if scan_count[0] >= 2:
+                raise SystemExit(0)
+            return ({}, {})
+
+        def _limited_sleep(seconds):
+            pass  # sleep is already past scan side effect
+
+        with patch.object(sys, "argv", ["app.py", "--loop"]):
+            with patch("trade_tool.cli.TradeExecutor", return_value=mock_executor):
+                with patch("trade_tool.cli.SentimentAnalyzer"):
+                    with patch("trade_tool.cli.run_scan", side_effect=_scan_side_effect):
+                        with patch("trade_tool.cli.gather_sentiment", return_value=({}, {})):
+                            with patch("trade_tool.cli.evaluate_and_trade_all"):
+                                with patch("trade_tool.cli.print_radar_summary"):
+                                    with patch("trade_tool.cli.time.sleep",
+                                              side_effect=_limited_sleep):
+                                        with pytest.raises(SystemExit):
+                                            run_cli()
+
+        assert len(services_seen) == 2
+        # Same object identity across iterations
+        assert services_seen[0] is services_seen[1]
+
+    def test_reset_does_not_construct_service(self):
+        """Reset mode exits before constructing MarketDataService."""
+        mock_executor = MagicMock()
+        mock_executor.reset = MagicMock()
+
+        with patch.object(sys, "argv", ["app.py", "--reset"]):
+            with patch("trade_tool.cli.TradeExecutor", return_value=mock_executor):
+                with patch("trade_tool.cli.SentimentAnalyzer"):
+                    with patch("trade_tool.cli.MarketDataService") as mock_svc_cls:
+                        with patch("trade_tool.cli.CcxtCryptoProvider") as mock_prov_cls:
+                            run_cli()
+
+        # Reset returns before constructing market-data infrastructure
+        mock_svc_cls.assert_not_called()
+        mock_prov_cls.assert_not_called()
+
+    def test_report_mode_passes_service(self):
+        mock_executor = MagicMock()
+        mock_executor.trade_log = []
+        mock_executor.portfolio = MagicMock()
+        mock_executor.portfolio.cash = 1000.0
+        mock_executor.portfolio.active_positions = {}
+        mock_executor.portfolio.total_value.return_value = 1000.0
+        mock_executor.cfg = MagicMock()
+        mock_executor.cfg.initial_cash = 1000.0
+        mock_executor.cfg.max_concurrent_positions = 4
+        mock_executor.cfg.sentiment_reject_threshold = 0.2
+
+        with patch.object(sys, "argv", ["app.py", "--report"]):
+            with patch("trade_tool.cli.TradeExecutor", return_value=mock_executor):
+                with patch("trade_tool.cli.SentimentAnalyzer"):
+                    with patch("trade_tool.cli.run_scan") as mock_scan:
+                        mock_scan.return_value = ({}, {})
+                        with patch("trade_tool.cli.print_eod_report_to_console"):
+                            run_cli()
+
+        call_kwargs = mock_scan.call_args[1]
+        assert "service" in call_kwargs
+        assert call_kwargs["service"] is not None

@@ -15,6 +15,8 @@ from trade_tool.config import (
 )
 from trade_tool.display import print_eod_report_to_console, print_radar_summary
 from trade_tool.execution import TradeExecutor
+from trade_tool.market_data.providers.ccxt_crypto import CcxtCryptoProvider
+from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY, MarketDataService
 from trade_tool.pipeline import evaluate_and_trade_all, run_scan
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
 
@@ -41,9 +43,18 @@ def run_cli() -> None:
         print("Portfolio reset to initial state.")
         return
 
+    # Single MarketDataService reused across scan iterations.
+    # Constructed AFTER the reset early-return so reset mode does not
+    # initialise market-data infrastructure.
+    service = MarketDataService(
+        providers={"CCXT_BINANCE": CcxtCryptoProvider()},
+        route_policy=DEFAULT_ROUTE_POLICY,
+    )
+
     if args.report:
         try:
-            data, errors = run_scan(args.symbols, args.timeframe, args.limit, cfg)
+            data, errors = run_scan(args.symbols, args.timeframe, args.limit,
+                                    cfg, service=service)
             for sym, err in errors.items():
                 print(f"WARNING: could not refresh {sym} for lookahead analysis: {err}")
         except RuntimeError as e:
@@ -55,7 +66,8 @@ def run_cli() -> None:
 
     while True:
         try:
-            data, errors = run_scan(args.symbols, args.timeframe, args.limit, cfg)
+            data, errors = run_scan(args.symbols, args.timeframe, args.limit,
+                                    cfg, service=service)
             sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
             evaluate_and_trade_all(data, executor, sentiment_data)
             print_radar_summary(data, errors, executor, sentiment_data, fng)

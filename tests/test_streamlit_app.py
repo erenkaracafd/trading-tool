@@ -685,3 +685,49 @@ class TestReportRendering:
         assert args[0] is st.session_state["executor"].trade_log
         assert "BTC/USDT" in args[1]
         assert args[2] is not None
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A3D — MarketDataService wiring
+# ---------------------------------------------------------------------------
+
+
+class TestStreamlitServiceWiring:
+    """Verify Streamlit passes MarketDataService to run_scan."""
+
+    def test_run_scan_receives_service_kwarg(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        df = _mock_df()
+
+        # Add cache_resource mock — returns a sentinel service
+        sentinel_service = MagicMock()
+        st.cache_resource = MagicMock(
+            side_effect=lambda fn: lambda: sentinel_service,
+        )
+
+        st, go, mocks = _run_with_mocks(
+            st, go, run_scan=({"BTC/USDT": df}, {}),
+        )
+
+        mock_rs = mocks["run_scan"]
+        call_kwargs = mock_rs.call_args[1]
+        assert "service" in call_kwargs
+        assert call_kwargs["service"] is sentinel_service
+
+    def test_service_passed_through_scan_to_run_scan(self):
+        """run_scan receives the service returned by cache_resource."""
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        df = _mock_df()
+
+        sentinel = object()
+        st.cache_resource = MagicMock(
+            side_effect=lambda fn: lambda: sentinel,
+        )
+
+        st, go, mocks = _run_with_mocks(
+            st, go, run_scan=({"BTC/USDT": df}, {}),
+        )
+
+        assert mocks["run_scan"].call_args[1]["service"] is sentinel

@@ -17,6 +17,8 @@ from trade_tool.config import (
 )
 from trade_tool.display import print_radar_summary
 from trade_tool.execution import TradeExecutor
+from trade_tool.market_data.providers.ccxt_crypto import CcxtCryptoProvider
+from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY, MarketDataService
 from trade_tool.pipeline import evaluate_and_trade_all, run_scan
 from trade_tool.reporting import (
     eod_report_to_csv,
@@ -98,12 +100,24 @@ def run_streamlit_app() -> None:
     analyzer: SentimentAnalyzer = st.session_state.sentiment_analyzer
     analyzer.cfg = cfg  # keep weights/thresholds in sync with the sidebar
 
+    # --- Cached MarketDataService (one per Streamlit session) -----------------
+    @st.cache_resource
+    def _get_market_data_service():
+        return MarketDataService(
+            providers={"CCXT_BINANCE": CcxtCryptoProvider()},
+            route_policy=DEFAULT_ROUTE_POLICY,
+        )
+
     # --- Cached multi-symbol scan --------------------------------------------
     @st.cache_data(ttl=55, show_spinner=f"Scanning {len(WATCHLIST)} symbols...")
-    def _scan(symbols: tuple, timeframe: str, limit: int, _cfg: StrategyConfig):
-        return run_scan(list(symbols), timeframe, limit, _cfg)
+    def _scan(symbols: tuple, timeframe: str, limit: int,
+              _cfg: StrategyConfig, _service=None):
+        return run_scan(list(symbols), timeframe, limit, _cfg, service=_service)
 
-    data, errors = _scan(tuple(WATCHLIST), timeframe, DEFAULT_LIMIT, cfg)
+    data, errors = _scan(
+        tuple(WATCHLIST), timeframe, DEFAULT_LIMIT, cfg,
+        _get_market_data_service(),
+    )
 
     if not data:
         st.error("Could not load market data for any symbol. Check your network connection and try again.")
