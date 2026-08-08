@@ -13,6 +13,10 @@ import pytest
 
 from trade_tool.config import DEFAULT_LIMIT
 from trade_tool.market_data import DataFetcher
+from trade_tool.market_data.providers.ccxt_crypto import DataFetcher as _DirectDataFetcher
+
+# DataFetcher through the package __init__ must be the same object
+assert DataFetcher is _DirectDataFetcher
 
 
 # ---------------------------------------------------------------------------
@@ -39,7 +43,7 @@ class TestConstructor:
 
     def test_uses_requested_exchange_class(self):
         """getattr(ccxt, exchange_id) selects the right exchange class."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange_instance = MagicMock()
             mock_exchange_instance.id = "binance"
@@ -51,7 +55,7 @@ class TestConstructor:
 
     def test_passes_enable_rate_limit_true(self):
         """The exchange is created with enableRateLimit=True."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange_instance = MagicMock()
             mock_exchange_instance.id = "binance"
@@ -65,7 +69,7 @@ class TestConstructor:
 
     def test_reuses_exchange_instance(self):
         """The exchange instance created in __init__ is stored as self.exchange."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange_instance = MagicMock()
             mock_exchange_instance.id = "binance"
@@ -77,7 +81,7 @@ class TestConstructor:
 
     def test_exchange_id_attr_is_binance(self):
         """Exchange instance has .id == 'binance' (used in error messages)."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange_instance = MagicMock()
             mock_exchange_instance.id = "binance"
@@ -98,7 +102,7 @@ class TestFetchOhlcvSuccess:
     @pytest.fixture
     def fetcher(self):
         """DataFetcher whose exchange returns 3 deterministic mock candles."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange = MagicMock()
             mock_exchange.id = "binance"
@@ -166,7 +170,7 @@ class TestFetchOhlcvErrors:
 
     def _make_fetcher(self, raw_return_value):
         """Create a DataFetcher whose exchange returns a controlled raw value."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange = MagicMock()
             mock_exchange.id = "binance"
@@ -210,7 +214,7 @@ class TestFetchOhlcvExceptionMapping:
 
     def _make_fetcher_that_raises(self, exception_instance):
         """Create a DataFetcher whose exchage.fetch_ohlcv raises *exception_instance*."""
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             # We need real ccxt exception types for the except clauses to match.
             import ccxt as real_ccxt
             # We only mock the exchange creation; ccxt exception classes are real.
@@ -289,7 +293,7 @@ class TestFetchAll:
                 raise entry
             return entry
 
-        with patch("trade_tool.market_data.ccxt") as mock_ccxt:
+        with patch("trade_tool.market_data.providers.ccxt_crypto.ccxt") as mock_ccxt:
             mock_exchange_class = MagicMock()
             mock_exchange = MagicMock()
             mock_exchange.id = "binance"

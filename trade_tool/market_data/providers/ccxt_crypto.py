@@ -1,4 +1,8 @@
-"""Market data fetching via ccxt — public OHLCV from exchanges."""
+"""Market data fetching via ccxt — public OHLCV from exchanges.
+
+This is the existing DataFetcher implementation moved from the old
+``trade_tool/market_data.py`` module.  Behaviour is preserved exactly.
+"""
 
 from __future__ import annotations
 
