@@ -492,3 +492,288 @@ class TestEvaluateAndTradeAllWithTrade:
         assert trades[0].symbol == "BTC/USDT"
         assert trades[0].side == "OPEN"
         assert trades[0].position_side == "LONG"
+
+
+# ===================================================================
+# Phase 2A3C — run_scan via MarketDataService
+# ===================================================================
+
+
+class TestSymbolToInstrument:
+    """_symbol_to_instrument conversion tests."""
+
+    def test_btc_usdt(self):
+        from trade_tool.pipeline import _symbol_to_instrument
+        from trade_tool.instruments import AssetClass, MarketType
+        inst = _symbol_to_instrument("BTC/USDT")
+        assert inst.asset_class == AssetClass.CRYPTO
+        assert inst.venue == "BINANCE"
+        assert inst.base_currency == "BTC"
+        assert inst.quote_currency == "USDT"
+        assert inst.market_type == MarketType.SPOT
+
+    def test_eth_usdt(self):
+        from trade_tool.pipeline import _symbol_to_instrument
+        inst = _symbol_to_instrument("ETH/USDT")
+        assert inst.base_currency == "ETH"
+        assert inst.quote_currency == "USDT"
+
+    def test_malformed_no_slash(self):
+        from trade_tool.pipeline import _symbol_to_instrument
+        with pytest.raises(ValueError, match="BASE/QUOTE"):
+            _symbol_to_instrument("BTCUSDT")
+
+    def test_too_many_separators(self):
+        from trade_tool.pipeline import _symbol_to_instrument
+        with pytest.raises(ValueError, match="BASE/QUOTE"):
+            _symbol_to_instrument("BTC/USDT/EXTRA")
+
+    def test_empty_base(self):
+        from trade_tool.pipeline import _symbol_to_instrument
+        with pytest.raises(ValueError, match="non-empty"):
+            _symbol_to_instrument("/USDT")
+
+    def test_empty_quote(self):
+        from trade_tool.pipeline import _symbol_to_instrument
+        with pytest.raises(ValueError, match="non-empty"):
+            _symbol_to_instrument("BTC/")
+
+
+class TestInstrumentToCompatSymbol:
+    """_instrument_to_compat_symbol tests."""
+
+    def test_crypto_round_trip(self):
+        from trade_tool.pipeline import _instrument_to_compat_symbol
+        from trade_tool.instruments import Instrument, MarketType
+        inst = Instrument.crypto(
+            venue="BINANCE", symbol="BTC",
+            base_currency="BTC", quote_currency="USDT",
+            market_type=MarketType.SPOT,
+        )
+        assert _instrument_to_compat_symbol(inst) == "BTC/USDT"
+
+    def test_crypto_eth(self):
+        from trade_tool.pipeline import _instrument_to_compat_symbol
+        from trade_tool.instruments import Instrument, MarketType
+        inst = Instrument.crypto(
+            venue="BINANCE", symbol="ETH",
+            base_currency="ETH", quote_currency="USDT",
+            market_type=MarketType.SPOT,
+        )
+        assert _instrument_to_compat_symbol(inst) == "ETH/USDT"
+
+    def test_equity_returns_symbol(self):
+        from trade_tool.pipeline import _instrument_to_compat_symbol
+        from trade_tool.instruments import Instrument
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        assert _instrument_to_compat_symbol(inst) == "THYAO"
+
+
+class TestRunScanViaService:
+    """run_scan with service=MarketDataService."""
+
+    @pytest.fixture
+    def mock_service(self):
+        """MarketDataService mock that returns valid MarketDataResult."""
+        from unittest.mock import MagicMock
+        import pandas as pd
+        from datetime import datetime, timezone
+
+        UTC = timezone.utc
+
+        def _make_result(instrument, timeframe, limit=300, adjustment=None):
+            rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+            df = pd.DataFrame(
+                {
+                    "open": [100.0] * 20, "high": [101.0] * 20,
+                    "low": [99.0] * 20, "close": [100.0] * 20,
+                    "volume": [5000.0] * 20,
+                },
+                index=rng,
+            )
+            from trade_tool.market_data.provider import MarketDataResult
+            from trade_tool.instruments import AdjustmentPolicy
+            now = datetime.now(UTC)
+            return MarketDataResult(
+                instrument=instrument,
+                timeframe=timeframe,
+                candles=df,
+                source="MOCK",
+                requested_at=now,
+                received_at=now,
+                last_candle_time=df.index[-1].to_pydatetime(),
+                adjustment=AdjustmentPolicy.RAW,
+            )
+
+        svc = MagicMock()
+        svc.fetch_ohlcv.side_effect = _make_result
+        return svc
+
+    def test_one_symbol(self, mock_service, config):
+        from trade_tool.pipeline import run_scan
+        data, errors = run_scan(
+            ["BTC/USDT"], "1h", 300, config, service=mock_service,
+        )
+        assert "BTC/USDT" in data
+        assert errors == {}
+        # compute_signals applied
+        assert "rsi" in data["BTC/USDT"].columns
+
+    def test_multiple_symbols(self, mock_service, config):
+        from trade_tool.pipeline import run_scan
+        data, errors = run_scan(
+            ["BTC/USDT", "ETH/USDT"], "1h", 300, config, service=mock_service,
+        )
+        assert "BTC/USDT" in data
+        assert "ETH/USDT" in data
+        assert errors == {}
+
+    def test_one_failure(self, config):
+        from trade_tool.pipeline import run_scan
+        from unittest.mock import MagicMock
+        from trade_tool.market_data.provider import NetworkError
+
+        svc = MagicMock()
+        # First symbol succeeds, second fails
+        svc.fetch_ohlcv.side_effect = [
+            _make_mock_result("BTC/USDT"),
+            NetworkError("transient network failure"),
+        ]
+
+        data, errors = run_scan(
+            ["BTC/USDT", "ETH/USDT"], "1h", 300, config, service=svc,
+        )
+        assert "BTC/USDT" in data
+        assert "ETH/USDT" not in data
+        assert "ETH/USDT" in errors
+        assert "transient network failure" in errors["ETH/USDT"]
+
+    def test_empty_input(self, mock_service, config):
+        from trade_tool.pipeline import run_scan
+        data, errors = run_scan(
+            [], "1h", 300, config, service=mock_service,
+        )
+        assert data == {}
+        assert errors == {}
+
+    def test_dict_keys_are_compat_strings(self, mock_service, config):
+        from trade_tool.pipeline import run_scan
+        data, errors = run_scan(
+            ["BTC/USDT"], "1h", 300, config, service=mock_service,
+        )
+        # Keys must be compat symbols, not canonical IDs
+        assert "BTC/USDT" in data
+        assert "CRYPTO:BINANCE:SPOT:BTC-USDT" not in data
+
+    def test_compute_signals_receives_candles(self, mock_service, config):
+        from trade_tool.pipeline import run_scan
+        data, errors = run_scan(
+            ["BTC/USDT"], "1h", 300, config, service=mock_service,
+        )
+        result_df = data["BTC/USDT"]
+        # compute_signals adds indicator/signal columns
+        assert "rsi" in result_df.columns
+        assert "macd" in result_df.columns
+        assert "sma200" in result_df.columns
+        assert "long_entry" in result_df.columns
+
+    def test_service_called_with_correct_args(self, mock_service, config):
+        from trade_tool.pipeline import run_scan
+        from trade_tool.instruments import Timeframe
+        run_scan(["BTC/USDT"], "4h", 123, config, service=mock_service)
+        mock_service.fetch_ohlcv.assert_called_once()
+        call_args = mock_service.fetch_ohlcv.call_args
+        inst, tf, limit_arg = call_args[0]
+        assert inst.venue == "BINANCE"
+        assert inst.base_currency == "BTC"
+        assert tf == Timeframe("4h")
+        assert limit_arg == 123
+
+    def test_old_path_unchanged_when_service_none(self, config):
+        """When service=None, the DataFetcher path is used unchanged."""
+        from trade_tool.pipeline import run_scan
+        from unittest.mock import patch, MagicMock
+
+        with patch("trade_tool.pipeline.DataFetcher") as mock_fetcher_cls:
+            mock_fetcher = MagicMock()
+            mock_fetcher.fetch_all.return_value = ({}, {})
+            mock_fetcher_cls.return_value = mock_fetcher
+
+            run_scan(["BTC/USDT"], "1h", 300, config)
+
+            mock_fetcher_cls.assert_called_once_with("binance")
+            mock_fetcher.fetch_all.assert_called_once_with(
+                ["BTC/USDT"], "1h", 300,
+            )
+
+    def test_invalid_timeframe_propagates(self, config):
+        """Invalid timeframe string raises ValueError; service is never called."""
+        from trade_tool.pipeline import run_scan
+        from unittest.mock import MagicMock
+
+        svc = MagicMock()
+        with pytest.raises(ValueError):
+            run_scan(
+                ["BTC/USDT"], "invalid", 300, config, service=svc,
+            )
+        # Service must not have been called — the error is structural, not
+        # a market-data error
+        svc.fetch_ohlcv.assert_not_called()
+
+    def test_default_adjustment_raw(self, config):
+        """Pipeline relies on MarketDataService.fetch_ohlcv defaulting to RAW."""
+        from trade_tool.pipeline import run_scan
+        from trade_tool.market_data.provider import MarketDataResult
+        from trade_tool.instruments import AdjustmentPolicy
+
+        # Small test double that records the *effective* adjustment value
+        captured_adjustment = []
+
+        class RecordingService:
+            def fetch_ohlcv(self, instrument, timeframe, limit=300,
+                            adjustment=AdjustmentPolicy.RAW):
+                captured_adjustment.append(adjustment)
+                return _make_mock_result(
+                    f"{instrument.base_currency}/{instrument.quote_currency}"
+                )
+
+        svc = RecordingService()
+        run_scan(["BTC/USDT"], "4h", 123, config, service=svc)
+
+        assert len(captured_adjustment) == 1
+        assert captured_adjustment[0] == AdjustmentPolicy.RAW
+
+
+def _make_mock_result(symbol):
+    """Build a mock MarketDataResult for a compatibility symbol."""
+    from datetime import datetime, timezone
+    import pandas as pd
+    from trade_tool.market_data.provider import MarketDataResult
+    from trade_tool.instruments import AdjustmentPolicy, Instrument, MarketType, Timeframe
+
+    UTC = timezone.utc
+    base, quote = symbol.split("/")
+    inst = Instrument.crypto(
+        venue="BINANCE", symbol=base,
+        base_currency=base, quote_currency=quote,
+        market_type=MarketType.SPOT,
+    )
+
+    rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+    df = pd.DataFrame(
+        {"open": [100.0] * 20, "high": [101.0] * 20,
+         "low": [99.0] * 20, "close": [100.0] * 20,
+         "volume": [5000.0] * 20},
+        index=rng,
+    )
+    now = datetime.now(UTC)
+    return MarketDataResult(
+        instrument=inst,
+        timeframe=Timeframe("1h"),
+        candles=df,
+        source="MOCK",
+        requested_at=now,
+        received_at=now,
+        last_candle_time=df.index[-1].to_pydatetime(),
+        adjustment=AdjustmentPolicy.RAW,
+    )
