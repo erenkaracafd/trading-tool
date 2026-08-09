@@ -527,3 +527,124 @@ class TestProviderCapabilitiesValidation:
                 asset_classes=frozenset({AssetClass.CRYPTO}),
                 max_instruments_per_request=True,  # type: ignore[arg-type]
             )
+
+
+# ===================================================================
+# DataFreshness — Phase 2A4A
+# ===================================================================
+
+
+class TestDataFreshnessEnum:
+    """Characterize the DataFreshness enum."""
+
+    def test_exact_members(self):
+        from trade_tool.market_data.provider import DataFreshness
+        members = set(DataFreshness)
+        assert members == {
+            DataFreshness.FRESH,
+            DataFreshness.STALE,
+            DataFreshness.UNKNOWN,
+        }
+
+    def test_no_forming_member(self):
+        from trade_tool.market_data.provider import DataFreshness
+        assert not hasattr(DataFreshness, "FORMING")
+        # Enumerate names to be certain
+        names = {m.name for m in DataFreshness}
+        assert "FORMING" not in names
+
+
+class TestMarketDataResultFreshness:
+    """Characterize the freshness field on MarketDataResult."""
+
+    def test_default_is_unknown(self):
+        from trade_tool.market_data.provider import (
+            DataFreshness,
+            MarketDataResult,
+        )
+        df = _valid_ohlcv_df()
+        now = _utc_dt(2024, 1, 1, 12)
+        result = MarketDataResult(
+            instrument=_sample_instrument(),
+            timeframe=Timeframe("1h"),
+            candles=df,
+            source="T",
+            requested_at=now,
+            received_at=now,
+            last_candle_time=df.index[-1].to_pydatetime(),
+        )
+        assert result.freshness == DataFreshness.UNKNOWN
+
+    def test_explicit_fresh_accepted(self):
+        from trade_tool.market_data.provider import (
+            DataFreshness,
+            MarketDataResult,
+        )
+        df = _valid_ohlcv_df()
+        now = _utc_dt(2024, 1, 1, 12)
+        result = MarketDataResult(
+            instrument=_sample_instrument(),
+            timeframe=Timeframe("1h"),
+            candles=df,
+            source="T",
+            requested_at=now,
+            received_at=now,
+            last_candle_time=df.index[-1].to_pydatetime(),
+            freshness=DataFreshness.FRESH,
+        )
+        assert result.freshness == DataFreshness.FRESH
+
+    def test_explicit_stale_accepted(self):
+        from trade_tool.market_data.provider import (
+            DataFreshness,
+            MarketDataResult,
+        )
+        df = _valid_ohlcv_df()
+        now = _utc_dt(2024, 1, 1, 12)
+        result = MarketDataResult(
+            instrument=_sample_instrument(),
+            timeframe=Timeframe("1h"),
+            candles=df,
+            source="T",
+            requested_at=now,
+            received_at=now,
+            last_candle_time=df.index[-1].to_pydatetime(),
+            freshness=DataFreshness.STALE,
+        )
+        assert result.freshness == DataFreshness.STALE
+
+    def test_invalid_freshness_rejected(self):
+        from trade_tool.market_data.provider import MarketDataResult
+        df = _valid_ohlcv_df()
+        now = _utc_dt(2024, 1, 1, 12)
+        with pytest.raises(TypeError, match="DataFreshness"):
+            MarketDataResult(
+                instrument=_sample_instrument(),
+                timeframe=Timeframe("1h"),
+                candles=df,
+                source="T",
+                requested_at=now,
+                received_at=now,
+                last_candle_time=df.index[-1].to_pydatetime(),
+                freshness="FRESH",  # type: ignore[arg-type]
+            )
+
+    def test_backward_compatible_construction(self):
+        """Existing construction without freshness still works (default UNKNOWN)."""
+        from trade_tool.market_data.provider import (
+            DataFreshness,
+            MarketDataResult,
+        )
+        df = _valid_ohlcv_df()
+        now = _utc_dt(2024, 1, 1, 12)
+        # Omit freshness entirely — must default to UNKNOWN
+        result = MarketDataResult(
+            instrument=_sample_instrument(),
+            timeframe=Timeframe("1h"),
+            candles=df,
+            source="T",
+            requested_at=now,
+            received_at=now,
+            last_candle_time=df.index[-1].to_pydatetime(),
+        )
+        assert result.freshness == DataFreshness.UNKNOWN

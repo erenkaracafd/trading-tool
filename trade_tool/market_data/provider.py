@@ -21,6 +21,26 @@ from trade_tool.instruments import (
 )
 
 # ---------------------------------------------------------------------------
+# Data freshness classification
+# ---------------------------------------------------------------------------
+
+
+from enum import Enum
+
+
+class DataFreshness(Enum):
+    """Authoritative data-freshness classification.
+
+    Separated from candle completion (``last_candle_complete``).
+    A forming candle may still be FRESH; a completed candle may be STALE.
+    """
+
+    FRESH = "fresh"
+    STALE = "stale"
+    UNKNOWN = "unknown"
+
+
+# ---------------------------------------------------------------------------
 # Provider capabilities
 # ---------------------------------------------------------------------------
 
@@ -151,6 +171,7 @@ class MarketDataResult:
     last_candle_complete: bool = True
 
     adjustment: AdjustmentPolicy = AdjustmentPolicy.RAW
+    freshness: DataFreshness = DataFreshness.UNKNOWN
 
     def __post_init__(self) -> None:
         # instrument + timeframe
@@ -190,6 +211,11 @@ class MarketDataResult:
         if not isinstance(self.adjustment, AdjustmentPolicy):
             raise TypeError(
                 f"adjustment must be AdjustmentPolicy, got {type(self.adjustment)}")
+
+        # freshness
+        if not isinstance(self.freshness, DataFreshness):
+            raise TypeError(
+                f"freshness must be DataFreshness, got {type(self.freshness)}")
 
 
 # ---------------------------------------------------------------------------
