@@ -20,6 +20,7 @@ from trade_tool.instruments import (
     Timeframe,
 )
 from trade_tool.market_data.provider import (
+    DataFreshness,
     InstrumentNotFoundError,
     InvalidResponseError,
     MarketDataError,
@@ -28,6 +29,7 @@ from trade_tool.market_data.provider import (
     NetworkError,
     ProviderCapabilities,
     ProviderUnavailableError,
+    UnsupportedTimeframeError,
 )
 from trade_tool.market_data.service import (
     DEFAULT_ROUTE_POLICY,
@@ -93,6 +95,36 @@ def _pi(instrument=None, provider="TEST_PROVIDER",
     )
 
 
+def _timed_result(venue="BINANCE", timeframe="1h", last_candle_time=None,
+                  received_at=None, timestamps=None, *,
+                  has_gaps=False, last_candle_complete=True,
+                  freshness=DataFreshness.UNKNOWN):
+    """Build a ``MarketDataResult`` with explicit timing metadata.
+
+    Candles default to hourly buckets starting 2024-01-01 00:00 UTC.
+    """
+    inst = _sample_instrument(venue=venue)
+    tf = Timeframe(timeframe)
+    if timestamps is None:
+        idx = pd.date_range("2024-01-01", periods=10, freq=tf.value, tz="UTC")
+        timestamps = list(idx)
+    n = len(timestamps)
+    candles = pd.DataFrame(
+        {"open": [100.0] * n, "high": [101.0] * n,
+         "low": [99.0] * n, "close": [100.5] * n,
+         "volume": [5000.0] * n},
+        index=pd.DatetimeIndex(timestamps),
+    )
+    now = received_at or _utc_dt(2024, 1, 1, 12)
+    last = last_candle_time or candles.index[-1].to_pydatetime()
+    return MarketDataResult(
+        instrument=inst, timeframe=tf, candles=candles, source="FAKE",
+        requested_at=now, received_at=now, last_candle_time=last,
+        has_gaps=has_gaps, last_candle_complete=last_candle_complete,
+        adjustment=AdjustmentPolicy.RAW, freshness=freshness,
+    )
+
+
 # ===================================================================
 # FakeProvider — minimal, configurable MarketDataProvider
 # ===================================================================
@@ -119,6 +151,7 @@ class FakeProvider:
         # call tracking
         self.resolve_calls: list[Instrument] = []
         self.fetch_calls: list[tuple] = []
+        self.supported_tf_calls: list[ProviderInstrument] = []
 
     @property
     def provider_id(self) -> str:
@@ -148,6 +181,7 @@ class FakeProvider:
         return self._fetch_return
 
     def supported_timeframes(self, provider_instrument):
+        self.supported_tf_calls.append(provider_instrument)
         return self._supported_tfs
 
 
@@ -161,6 +195,7 @@ def fake_provider():
         provider_id="FAKE",
         resolve_return=pi,
         fetch_return=result,
+        supported_tfs=frozenset({Timeframe("1h"), Timeframe("4h")}),
     )
 
 
@@ -920,6 +955,178 @@ class TestMarketDataServiceFetchOhlcv:
         with pytest.raises(TypeError, match="AdjustmentPolicy"):
             svc.fetch_ohlcv(_sample_instrument(), Timeframe("1h"),
                             adjustment="RAW")  # type: ignore[arg-type]
+
+
+# ===================================================================
+# MarketDataService — supported-timeframe enforcement (Phase 2A4B)
+# ===================================================================
+
+
+class TestMarketDataServiceTimeframeEnforcement:
+    """fetch_ohlcv enforces the provider's supported_timeframes contract."""
+
+    def test_unsupported_timeframe_raises_and_fetch_not_called(self):
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        fp = FakeProvider(
+            provider_id="FP",
+            resolve_return=pi,
+            fetch_return=NetworkError("fetch must not be called"),
+            supported_tfs=frozenset({Timeframe("1h")}),
+        )
+        svc = MarketDataService(
+            providers={"FP": fp},
+            route_policy=RoutePolicy(rules=(), default_provider="FP"),
+        )
+        with pytest.raises(UnsupportedTimeframeError, match="4h"):
+            svc.fetch_ohlcv(inst, Timeframe("4h"))
+        assert fp.fetch_calls == []
+
+    def test_error_message_includes_timeframe_and_instrument(self):
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        fp = FakeProvider(
+            provider_id="FP",
+            resolve_return=pi,
+            fetch_return=NetworkError("fetch must not be called"),
+            supported_tfs=frozenset({Timeframe("1h")}),
+        )
+        svc = MarketDataService(
+            providers={"FP": fp},
+            route_policy=RoutePolicy(rules=(), default_provider="FP"),
+        )
+        with pytest.raises(UnsupportedTimeframeError, match="BTC-USDT"):
+            svc.fetch_ohlcv(inst, Timeframe("1d"))
+        assert fp.fetch_calls == []
+
+    def test_supported_timeframes_queried_with_resolved_pi(self, fake_provider):
+        inst = _sample_instrument()
+        svc = MarketDataService(
+            providers={"FAKE": fake_provider},
+            route_policy=RoutePolicy(rules=(), default_provider="FAKE"),
+        )
+        svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert len(fake_provider.supported_tf_calls) == 1
+        assert fake_provider.supported_tf_calls[0].instrument == inst
+
+    def test_supported_timeframe_still_fetches(self, fake_provider):
+        inst = _sample_instrument()
+        svc = MarketDataService(
+            providers={"FAKE": fake_provider},
+            route_policy=RoutePolicy(rules=(), default_provider="FAKE"),
+        )
+        result = svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert result is fake_provider._fetch_return
+        assert len(fake_provider.fetch_calls) == 1
+
+
+# ===================================================================
+# MarketDataService — timing metadata for 24/7 venues (Phase 2A4B)
+# ===================================================================
+
+
+class TestMarketDataServiceTimingMetadata:
+    """fetch_ohlcv enriches results for known 24/7 venues."""
+
+    def _service(self, fp):
+        return MarketDataService(
+            providers={"FP": fp},
+            route_policy=RoutePolicy(rules=(), default_provider="FP"),
+        )
+
+    def test_forming_current_candle_classified(self):
+        """10:00 forming candle, received 10:05 → incomplete, FRESH."""
+        inst = _sample_instrument()  # BINANCE → known 24/7 venue
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 10, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi,
+                          fetch_return=result)
+        svc = self._service(fp)
+        out = svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert out is result
+        assert out.last_candle_complete is False
+        assert out.freshness == DataFreshness.FRESH
+        assert out.has_gaps is False
+
+    def test_completed_previous_candle_classified(self):
+        """09:00 completed candle, received 10:05 → complete, FRESH."""
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 9, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi,
+                          fetch_return=result)
+        svc = self._service(fp)
+        out = svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert out is result
+        assert out.last_candle_complete is True
+        assert out.freshness == DataFreshness.FRESH
+
+    def test_stale_data_classified_stale(self):
+        """08:00 candle, received 10:05 → STALE (two intervals back)."""
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 8, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi,
+                          fetch_return=result)
+        svc = self._service(fp)
+        out = svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert out is result
+        assert out.freshness == DataFreshness.STALE
+
+    def test_missing_interval_sets_has_gaps(self):
+        """10:00 candle missing from an hourly series → has_gaps=True."""
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 11, 0),
+            received_at=_utc_dt(2024, 1, 1, 12, 5),
+            timestamps=[
+                _utc_dt(2024, 1, 1, 8, 0),
+                _utc_dt(2024, 1, 1, 9, 0),
+                _utc_dt(2024, 1, 1, 11, 0),  # 10:00 missing
+            ],
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi,
+                          fetch_return=result)
+        svc = self._service(fp)
+        out = svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert out is result
+        assert out.has_gaps is True
+
+    @pytest.mark.parametrize("venue", ["COINBASE", "XIST"])
+    def test_unknown_venue_does_not_get_24_7_metadata(self, venue):
+        """No 24/7 assumptions for venues without a known 24/7 session."""
+        inst = _sample_instrument(venue=venue)
+        pi = _pi(instrument=inst, provider="FP")
+        # Stale-with-gaps data that WOULD be re-derived for a 24/7 venue
+        result = _timed_result(
+            venue=venue,
+            last_candle_time=_utc_dt(2024, 1, 1, 8, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+            timestamps=[
+                _utc_dt(2024, 1, 1, 8, 0),
+                _utc_dt(2024, 1, 1, 9, 0),
+                _utc_dt(2024, 1, 1, 11, 0),  # 10:00 missing
+            ],
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi,
+                          fetch_return=result)
+        svc = self._service(fp)
+        out = svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert out is result
+        # Provider-provided metadata left untouched
+        assert out.freshness == DataFreshness.UNKNOWN
+        assert out.has_gaps is False
+        assert out.last_candle_complete is True
 
 
 # ===================================================================
