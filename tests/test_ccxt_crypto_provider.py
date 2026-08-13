@@ -20,6 +20,7 @@ from trade_tool.instruments import (
     Timeframe,
 )
 from trade_tool.market_data.provider import (
+    DataFreshness,
     InstrumentNotFoundError,
     InsufficientDataError,
     InvalidResponseError,
@@ -379,15 +380,28 @@ class TestFetchOhlcvSuccess:
         result = provider.fetch_ohlcv(pi, Timeframe("1h"))
         assert result.adjustment == AdjustmentPolicy.RAW
 
-    def test_has_gaps_false(self, provider):
+    def test_has_gaps_raw_default(self, provider):
+        """``has_gaps`` is the raw dataclass default, not a provider guess.
+
+        Gap detection is session-aware and owned by ``MarketDataService``;
+        direct provider output must not be treated as session-aware metadata.
+        """
         pi = _pi()
         result = provider.fetch_ohlcv(pi, Timeframe("1h"))
         assert result.has_gaps is False
 
-    def test_last_candle_complete_false(self, provider):
+    def test_completion_and_freshness_raw_defaults(self, provider):
+        """Completion and freshness are raw dataclass defaults until
+        ``MarketDataService`` validates and enriches the result.
+
+        Guards against reintroducing provider-side timing guesses: the
+        adapter supplies only OHLCV, identity, source, timestamps, and
+        adjustment — never timing metadata.
+        """
         pi = _pi()
         result = provider.fetch_ohlcv(pi, Timeframe("1h"))
-        assert result.last_candle_complete is False
+        assert result.last_candle_complete is True
+        assert result.freshness == DataFreshness.UNKNOWN
 
     def test_dataframe_preserved_exact(self, provider, fetcher):
         """The DataFrame object returned by DataFetcher is used as-is."""
