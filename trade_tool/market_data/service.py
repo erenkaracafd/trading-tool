@@ -23,6 +23,13 @@ from trade_tool.market_data.provider import (
     MarketDataProvider,
     MarketDataResult,
     ProviderUnavailableError,
+    UnsupportedTimeframeError,
+)
+from trade_tool.market_data.sessions import get_venue_session
+from trade_tool.market_data.timing import (
+    classify_freshness_24_7,
+    detect_gaps_24_7,
+    is_last_candle_complete,
 )
 
 # ---------------------------------------------------------------------------
@@ -228,14 +235,16 @@ class MarketDataService:
     * Route an ``Instrument`` to a ``provider_id`` via ``RoutePolicy``.
     * Lazily resolve ``Instrument → ProviderInstrument`` with a session-lifetime
       mapping cache.
+    * Enforce the provider's supported-timeframe contract before fetching.
     * Delegate ``fetch_ohlcv`` to the selected provider.
+    * Enrich returned timing metadata (candle completion, freshness, gaps)
+      for known 24/7 venues.
     * Propagate provider errors without translation.
 
     Non-responsibilities (deferred):
 
     * Data-result caching (Phase 2A3+).
-    * Freshness / staleness calculation (Phase 2A4).
-    * Session-awareness (Phase 2A4).
+    * Session-awareness for non-24/7 venues (Phase 2A5+).
     * Search delegation.
     * Provider fallback.
     * String-symbol parsing.
@@ -308,6 +317,12 @@ class MarketDataService:
     ) -> MarketDataResult:
         """Fetch normalised OHLCV for *instrument*.
 
+        The requested *timeframe* is validated against the routed provider's
+        authoritative ``supported_timeframes`` before any fetch.  After a
+        successful fetch, timing metadata (candle completion, freshness,
+        gaps) is derived for known 24/7 venues and set on the returned
+        ``MarketDataResult``.
+
         Args:
             instrument: Canonical instrument to fetch data for.
             timeframe: Candle interval.
@@ -315,12 +330,15 @@ class MarketDataService:
             adjustment: Price adjustment policy (only ``RAW`` in Phase 2A3).
 
         Returns:
-            ``MarketDataResult`` from the selected provider.
+            ``MarketDataResult`` from the selected provider, enriched with
+            timing metadata for known 24/7 venues.
 
         Raises:
             TypeError: invalid argument types.
             ValueError: *limit* is not a positive integer.
             InstrumentNotFoundError: no route or instrument not supported.
+            UnsupportedTimeframeError: *timeframe* is not in the provider's
+                ``supported_timeframes`` for this instrument.
             ProviderUnavailableError: routed provider not in registry.
             ``MarketDataError`` subclasses: propagated from provider.
         """
@@ -346,7 +364,29 @@ class MarketDataService:
         provider_id = self._route_policy.select_provider(instrument)
         provider = self._get_provider(provider_id)
         pi = self._resolve_provider_instrument(instrument, provider_id)
-        return provider.fetch_ohlcv(pi, timeframe, limit, adjustment)
+
+        # -- supported-timeframe contract -------------------------------------
+        supported = provider.supported_timeframes(pi)
+        if timeframe not in supported:
+            raise UnsupportedTimeframeError(
+                f"Timeframe {timeframe!r} is not supported by provider "
+                f"{provider_id!r} for {instrument.canonical_id!r}"
+            )
+
+        result = provider.fetch_ohlcv(pi, timeframe, limit, adjustment)
+
+        # -- timing metadata for known 24/7 venues ----------------------------
+        session = get_venue_session(result.instrument.venue)
+        if session is not None and session.is_24_7:
+            result.last_candle_complete = is_last_candle_complete(
+                result.last_candle_time, result.timeframe, result.received_at
+            )
+            result.freshness = classify_freshness_24_7(
+                result.last_candle_time, result.timeframe, result.received_at
+            )
+            result.has_gaps = detect_gaps_24_7(result.candles, result.timeframe)
+
+        return result
 
     def resolve_provider_instrument(
         self,
