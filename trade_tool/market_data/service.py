@@ -7,7 +7,7 @@ No concrete provider imports.  No string-parsing compatibility layer.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from trade_tool.instruments import (
@@ -237,8 +237,10 @@ class MarketDataService:
       mapping cache.
     * Enforce the provider's supported-timeframe contract before fetching.
     * Delegate ``fetch_ohlcv`` to the selected provider.
-    * Enrich returned timing metadata (candle completion, freshness, gaps)
-      for known 24/7 venues.
+    * Validate the provider's returned result (instrument, timeframe,
+      non-empty candle set, ``last_candle_time`` consistency) before use.
+    * Enrich timing metadata (candle completion, freshness, gaps) for
+      known 24/7 venues on an immutable wrapper.
     * Propagate provider errors without translation.
 
     Non-responsibilities (deferred):
@@ -319,9 +321,13 @@ class MarketDataService:
 
         The requested *timeframe* is validated against the routed provider's
         authoritative ``supported_timeframes`` before any fetch.  After a
-        successful fetch, timing metadata (candle completion, freshness,
-        gaps) is derived for known 24/7 venues and set on the returned
-        ``MarketDataResult``.
+        successful fetch, the returned result is validated: the instrument
+        and timeframe must match the request, the candle set must be
+        non-empty, and ``last_candle_time`` must match the final candle's
+        open time.  For known 24/7 venues the result is then enriched with
+        timing metadata (candle completion, freshness, gaps).  Enrichment
+        never mutates the provider's ``MarketDataResult``: a new wrapper is
+        returned that shares the same ``candles`` DataFrame.
 
         Args:
             instrument: Canonical instrument to fetch data for.
@@ -330,8 +336,9 @@ class MarketDataService:
             adjustment: Price adjustment policy (only ``RAW`` in Phase 2A3).
 
         Returns:
-            ``MarketDataResult`` from the selected provider, enriched with
-            timing metadata for known 24/7 venues.
+            ``MarketDataResult`` wrapper around the provider's result,
+            enriched with timing metadata for known 24/7 venues and sharing
+            the provider's ``candles`` DataFrame.
 
         Raises:
             TypeError: invalid argument types.
@@ -340,6 +347,10 @@ class MarketDataService:
             UnsupportedTimeframeError: *timeframe* is not in the provider's
                 ``supported_timeframes`` for this instrument.
             ProviderUnavailableError: routed provider not in registry.
+            InvalidResponseError: provider returned a result for a different
+                instrument or timeframe, an empty candle set, an
+                inconsistent ``last_candle_time``, or timing metadata that
+                could not be derived from the returned timestamps.
             ``MarketDataError`` subclasses: propagated from provider.
         """
         # -- lightweight argument validation ----------------------------------
@@ -375,18 +386,62 @@ class MarketDataService:
 
         result = provider.fetch_ohlcv(pi, timeframe, limit, adjustment)
 
-        # -- timing metadata for known 24/7 venues ----------------------------
-        session = get_venue_session(result.instrument.venue)
-        if session is not None and session.is_24_7:
-            result.last_candle_complete = is_last_candle_complete(
-                result.last_candle_time, result.timeframe, result.received_at
-            )
-            result.freshness = classify_freshness_24_7(
-                result.last_candle_time, result.timeframe, result.received_at
-            )
-            result.has_gaps = detect_gaps_24_7(result.candles, result.timeframe)
+        # -- post-fetch validation and enrichment -----------------------------
+        # Scope the try/except tightly around validation + enrichment only.
+        # Errors raised here by the provider's malformed response or by the
+        # timing functions are translated into InvalidResponseError.
+        try:
+            # -- response identity --------------------------------------------
+            if result.instrument != instrument:
+                raise InvalidResponseError(
+                    f"Provider {provider_id!r} returned data for "
+                    f"{result.instrument.canonical_id!r} instead of "
+                    f"{instrument.canonical_id!r}"
+                )
+            if result.timeframe != timeframe:
+                raise InvalidResponseError(
+                    f"Provider {provider_id!r} returned timeframe "
+                    f"{result.timeframe!r} instead of {timeframe!r}"
+                )
+            if len(result.candles) == 0:
+                raise InvalidResponseError(
+                    f"Provider {provider_id!r} returned no candles for "
+                    f"{instrument.canonical_id!r}"
+                )
 
-        return result
+            # -- last_candle_time vs final candle ------------------------------
+            final_candle_time = result.candles.index[-1].to_pydatetime()
+            if result.last_candle_time != final_candle_time:
+                raise InvalidResponseError(
+                    f"Provider {provider_id!r} returned last_candle_time "
+                    f"{result.last_candle_time!r} inconsistent with the "
+                    f"final candle {final_candle_time!r}"
+                )
+
+            # -- timing metadata for known 24/7 venues -------------------------
+            # Identity validation above guarantees result.instrument is the
+            # requested instrument, so its venue is authoritative.
+            session = get_venue_session(result.instrument.venue)
+            if session is not None and session.is_24_7:
+                return replace(
+                    result,
+                    last_candle_complete=is_last_candle_complete(
+                        result.last_candle_time, result.timeframe,
+                        result.received_at,
+                    ),
+                    freshness=classify_freshness_24_7(
+                        result.last_candle_time, result.timeframe,
+                        result.received_at,
+                    ),
+                    has_gaps=detect_gaps_24_7(result.candles, result.timeframe),
+                )
+            # Unknown / non-24/7 venues: preserve provider-provided values
+            # untouched on a distinct wrapper.
+            return replace(result)
+        except (TypeError, ValueError, IndexError) as exc:
+            raise InvalidResponseError(
+                f"Provider {provider_id!r} returned a malformed response: {exc}"
+            ) from exc
 
     def resolve_provider_instrument(
         self,

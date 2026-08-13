@@ -101,12 +101,19 @@ def _timed_result(venue="BINANCE", timeframe="1h", last_candle_time=None,
                   freshness=DataFreshness.UNKNOWN):
     """Build a ``MarketDataResult`` with explicit timing metadata.
 
-    Candles default to hourly buckets starting 2024-01-01 00:00 UTC.
+    When *timestamps* is omitted the candle grid ends at *last_candle_time*
+    (or at 2024-01-01 09:00 UTC when that is omitted too), so
+    ``candles.index[-1] == last_candle_time`` holds by construction.
     """
     inst = _sample_instrument(venue=venue)
     tf = Timeframe(timeframe)
     if timestamps is None:
-        idx = pd.date_range("2024-01-01", periods=10, freq=tf.value, tz="UTC")
+        if last_candle_time is not None:
+            idx = pd.date_range(
+                end=last_candle_time, periods=10, freq=tf.value, tz="UTC"
+            )
+        else:
+            idx = pd.date_range("2024-01-01", periods=10, freq=tf.value, tz="UTC")
         timestamps = list(idx)
     n = len(timestamps)
     candles = pd.DataFrame(
@@ -817,7 +824,9 @@ class TestMarketDataServiceFetchOhlcv:
         )
         result = svc.fetch_ohlcv(inst, tf, limit=200,
                                  adjustment=AdjustmentPolicy.RAW)
-        assert result is fake_provider._fetch_return
+        # Distinct wrapper sharing the provider's candle DataFrame
+        assert result is not fake_provider._fetch_return
+        assert result.candles is fake_provider._fetch_return.candles
         # Check what was passed to the provider
         assert len(fake_provider.fetch_calls) == 1
         pi_arg, tf_arg, limit_arg, adj_arg = fake_provider.fetch_calls[0]
@@ -826,15 +835,27 @@ class TestMarketDataServiceFetchOhlcv:
         assert limit_arg == 200
         assert adj_arg == AdjustmentPolicy.RAW
 
-    def test_passes_timeframe(self, fake_provider):
+    def test_passes_timeframe(self):
+        """4h request passes the 4h timeframe to the provider."""
         inst = _sample_instrument()
         tf = Timeframe("4h")
+        pi = _pi(instrument=inst, provider="FP")
+        # Result must match the requested timeframe under the new contract
+        result = _timed_result(
+            timeframe="4h",
+            last_candle_time=_utc_dt(2024, 1, 1, 8, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = FakeProvider(
+            provider_id="FP", resolve_return=pi, fetch_return=result,
+            supported_tfs=frozenset({Timeframe("1h"), Timeframe("4h")}),
+        )
         svc = MarketDataService(
-            providers={"FAKE": fake_provider},
-            route_policy=RoutePolicy(rules=(), default_provider="FAKE"),
+            providers={"FP": fp},
+            route_policy=RoutePolicy(rules=(), default_provider="FP"),
         )
         svc.fetch_ohlcv(inst, tf)
-        _, tf_arg, _, _ = fake_provider.fetch_calls[0]
+        _, tf_arg, _, _ = fp.fetch_calls[0]
         assert tf_arg == tf
 
     def test_passes_limit(self, fake_provider):
@@ -868,14 +889,16 @@ class TestMarketDataServiceFetchOhlcv:
         _, _, _, adj_arg = fake_provider.fetch_calls[0]
         assert adj_arg == AdjustmentPolicy.SPLIT_ADJUSTED
 
-    def test_returns_exact_result_from_provider(self, fake_provider):
+    def test_returns_distinct_wrapper_from_provider(self, fake_provider):
+        """fetch_ohlcv returns a wrapper, never the provider's own object."""
         inst = _sample_instrument()
         svc = MarketDataService(
             providers={"FAKE": fake_provider},
             route_policy=RoutePolicy(rules=(), default_provider="FAKE"),
         )
         result = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert result is fake_provider._fetch_return
+        assert result is not fake_provider._fetch_return
+        assert result.candles is fake_provider._fetch_return.candles
 
     def test_does_not_mutate_candles(self, fake_provider):
         inst = _sample_instrument()
@@ -885,7 +908,8 @@ class TestMarketDataServiceFetchOhlcv:
             route_policy=RoutePolicy(rules=(), default_provider="FAKE"),
         )
         result = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        # Result is the same object, but we didn't mutate it
+        # Wrapper shares the same (unmutated) candle DataFrame
+        assert result.candles is fake_provider._fetch_return.candles
         assert result.candles.equals(original_df)
 
     def test_provider_error_propagates_unchanged(self):
@@ -1016,7 +1040,8 @@ class TestMarketDataServiceTimeframeEnforcement:
             route_policy=RoutePolicy(rules=(), default_provider="FAKE"),
         )
         result = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert result is fake_provider._fetch_return
+        assert result is not fake_provider._fetch_return
+        assert result.candles is fake_provider._fetch_return.candles
         assert len(fake_provider.fetch_calls) == 1
 
 
@@ -1034,6 +1059,12 @@ class TestMarketDataServiceTimingMetadata:
             route_policy=RoutePolicy(rules=(), default_provider="FP"),
         )
 
+    def _assert_original_unchanged(self, result):
+        """The provider's original result keeps its pre-call values."""
+        assert result.last_candle_complete is True
+        assert result.freshness == DataFreshness.UNKNOWN
+        assert result.has_gaps is False
+
     def test_forming_current_candle_classified(self):
         """10:00 forming candle, received 10:05 → incomplete, FRESH."""
         inst = _sample_instrument()  # BINANCE → known 24/7 venue
@@ -1046,10 +1077,11 @@ class TestMarketDataServiceTimingMetadata:
                           fetch_return=result)
         svc = self._service(fp)
         out = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert out is result
+        assert out is not result
         assert out.last_candle_complete is False
         assert out.freshness == DataFreshness.FRESH
         assert out.has_gaps is False
+        self._assert_original_unchanged(result)
 
     def test_completed_previous_candle_classified(self):
         """09:00 completed candle, received 10:05 → complete, FRESH."""
@@ -1063,9 +1095,10 @@ class TestMarketDataServiceTimingMetadata:
                           fetch_return=result)
         svc = self._service(fp)
         out = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert out is result
+        assert out is not result
         assert out.last_candle_complete is True
         assert out.freshness == DataFreshness.FRESH
+        self._assert_original_unchanged(result)
 
     def test_stale_data_classified_stale(self):
         """08:00 candle, received 10:05 → STALE (two intervals back)."""
@@ -1079,8 +1112,9 @@ class TestMarketDataServiceTimingMetadata:
                           fetch_return=result)
         svc = self._service(fp)
         out = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert out is result
+        assert out is not result
         assert out.freshness == DataFreshness.STALE
+        self._assert_original_unchanged(result)
 
     def test_missing_interval_sets_has_gaps(self):
         """10:00 candle missing from an hourly series → has_gaps=True."""
@@ -1099,18 +1133,21 @@ class TestMarketDataServiceTimingMetadata:
                           fetch_return=result)
         svc = self._service(fp)
         out = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert out is result
+        assert out is not result
         assert out.has_gaps is True
+        self._assert_original_unchanged(result)
 
     @pytest.mark.parametrize("venue", ["COINBASE", "XIST"])
     def test_unknown_venue_does_not_get_24_7_metadata(self, venue):
         """No 24/7 assumptions for venues without a known 24/7 session."""
         inst = _sample_instrument(venue=venue)
         pi = _pi(instrument=inst, provider="FP")
-        # Stale-with-gaps data that WOULD be re-derived for a 24/7 venue
+        # Stale-with-gaps data that WOULD be re-derived for a 24/7 venue.
+        # last_candle_time matches the final candle (11:00) so the response
+        # itself is consistent.
         result = _timed_result(
             venue=venue,
-            last_candle_time=_utc_dt(2024, 1, 1, 8, 0),
+            last_candle_time=_utc_dt(2024, 1, 1, 11, 0),
             received_at=_utc_dt(2024, 1, 1, 10, 5),
             timestamps=[
                 _utc_dt(2024, 1, 1, 8, 0),
@@ -1122,11 +1159,168 @@ class TestMarketDataServiceTimingMetadata:
                           fetch_return=result)
         svc = self._service(fp)
         out = svc.fetch_ohlcv(inst, Timeframe("1h"))
-        assert out is result
-        # Provider-provided metadata left untouched
+        # Distinct wrapper, provider-provided metadata left untouched
+        assert out is not result
         assert out.freshness == DataFreshness.UNKNOWN
         assert out.has_gaps is False
         assert out.last_candle_complete is True
+
+
+# ===================================================================
+# MarketDataService — post-fetch response validation (Issue #4)
+# ===================================================================
+
+
+class TestMarketDataServiceResponseValidation:
+    """fetch_ohlcv validates the provider's returned result."""
+
+    def _service(self, fp):
+        return MarketDataService(
+            providers={"FP": fp},
+            route_policy=RoutePolicy(rules=(), default_provider="FP"),
+        )
+
+    def _provider(self, result, inst=None):
+        pi = _pi(instrument=inst or _sample_instrument(), provider="FP")
+        return FakeProvider(provider_id="FP", resolve_return=pi,
+                            fetch_return=result)
+
+    def test_instrument_mismatch_raises(self):
+        """Provider result for a different instrument → InvalidResponseError."""
+        inst = _sample_instrument()
+        other = _sample_instrument(symbol="ETH", base="ETH")
+        fp = self._provider(_valid_result(instrument=other, source="FP"), inst)
+        svc = self._service(fp)
+        with pytest.raises(InvalidResponseError, match="instead of"):
+            svc.fetch_ohlcv(inst, Timeframe("1h"))
+
+    def test_timeframe_mismatch_raises(self):
+        """Provider result with a different timeframe → InvalidResponseError."""
+        inst = _sample_instrument()
+        fp = self._provider(
+            _valid_result(instrument=inst, timeframe=Timeframe("4h"),
+                          source="FP"),
+            inst,
+        )
+        svc = self._service(fp)
+        with pytest.raises(InvalidResponseError, match="timeframe"):
+            svc.fetch_ohlcv(inst, Timeframe("1h"))
+
+    def test_last_candle_time_mismatch_raises(self):
+        """last_candle_time != final candle index → InvalidResponseError."""
+        inst = _sample_instrument()
+        result = _valid_result(instrument=inst, source="FP")
+        # _valid_result sets last_candle_time == index[-1] (09:00); break it
+        result.last_candle_time = _utc_dt(2024, 1, 1, 8, 0)
+        fp = self._provider(result, inst)
+        svc = self._service(fp)
+        with pytest.raises(InvalidResponseError, match="last_candle_time"):
+            svc.fetch_ohlcv(inst, Timeframe("1h"))
+
+    def test_empty_candles_raises(self):
+        """Empty candle set → InvalidResponseError."""
+        inst = _sample_instrument()
+        empty = pd.DataFrame(
+            {"open": [], "high": [], "low": [], "close": [], "volume": []},
+            index=pd.DatetimeIndex([], tz="UTC"),
+        )
+        result = MarketDataResult(
+            instrument=inst, timeframe=Timeframe("1h"), candles=empty,
+            source="FP", requested_at=_utc_dt(2024, 1, 1, 12),
+            received_at=_utc_dt(2024, 1, 1, 12),
+            last_candle_time=_utc_dt(2024, 1, 1, 9, 0),
+        )
+        fp = self._provider(result, inst)
+        svc = self._service(fp)
+        with pytest.raises(InvalidResponseError, match="no candles"):
+            svc.fetch_ohlcv(inst, Timeframe("1h"))
+
+    def test_future_last_candle_time_chained(self):
+        """Future last_candle_time → InvalidResponseError with ValueError cause."""
+        inst = _sample_instrument()
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 12, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = self._provider(result, inst)
+        svc = self._service(fp)
+        with pytest.raises(InvalidResponseError, match="FP") as exc_info:
+            svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert isinstance(exc_info.value.__cause__, ValueError)
+
+    def test_unaligned_last_candle_time_chained(self):
+        """14:30 is not a 1h candle open → InvalidResponseError with cause."""
+        inst = _sample_instrument()
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 14, 30),
+            received_at=_utc_dt(2024, 1, 1, 15, 5),
+        )
+        fp = self._provider(result, inst)
+        svc = self._service(fp)
+        with pytest.raises(InvalidResponseError, match="FP") as exc_info:
+            svc.fetch_ohlcv(inst, Timeframe("1h"))
+        assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+# ===================================================================
+# MarketDataService — immutable result wrapper (Issue #4)
+# ===================================================================
+
+
+class TestMarketDataServiceResultWrapper:
+    """fetch_ohlcv returns an immutable wrapper sharing the candle frame."""
+
+    def _service(self, fp):
+        return MarketDataService(
+            providers={"FP": fp},
+            route_policy=RoutePolicy(rules=(), default_provider="FP"),
+        )
+
+    def test_returns_distinct_wrapper(self):
+        """The returned result is never the provider's own object."""
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 10, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi, fetch_return=result)
+        out = self._service(fp).fetch_ohlcv(inst, Timeframe("1h"))
+        assert out is not result
+
+    def test_wrapper_shares_candle_frame(self):
+        """wrapper.candles is the exact same DataFrame object."""
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 10, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+        )
+        fp = FakeProvider(provider_id="FP", resolve_return=pi, fetch_return=result)
+        out = self._service(fp).fetch_ohlcv(inst, Timeframe("1h"))
+        assert out.candles is result.candles
+
+    def test_provider_result_not_mutated_by_enrichment(self):
+        """24/7 enrichment leaves the provider's result untouched."""
+        inst = _sample_instrument()
+        pi = _pi(instrument=inst, provider="FP")
+        result = _timed_result(
+            last_candle_time=_utc_dt(2024, 1, 1, 10, 0),
+            received_at=_utc_dt(2024, 1, 1, 10, 5),
+            has_gaps=False, last_candle_complete=True,
+            freshness=DataFreshness.UNKNOWN,
+        )
+        before = (result.last_candle_complete, result.freshness, result.has_gaps)
+        fp = FakeProvider(provider_id="FP", resolve_return=pi, fetch_return=result)
+        out = self._service(fp).fetch_ohlcv(inst, Timeframe("1h"))
+        # Wrapper carries the enriched values
+        assert out.last_candle_complete is False
+        assert out.freshness == DataFreshness.FRESH
+        assert out.has_gaps is False
+        # Original object still holds the pre-call values
+        assert (result.last_candle_complete, result.freshness,
+                result.has_gaps) == before
+        assert out is not result
 
 
 # ===================================================================
