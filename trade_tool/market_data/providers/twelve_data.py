@@ -18,11 +18,20 @@ Scope and honesty:
   credit quotas) are baked into the adapter.
 * ``RAW`` and ``SPLIT_ADJUSTED`` series are supported via the ``adjust``
   request parameter; ``TOTAL_RETURN`` is explicitly rejected.
+* Daily values arrive as date-only strings (``YYYY-MM-DD``) in the
+  exchange's local calendar.  They are normalized to UTC midnight solely
+  to satisfy ``MarketDataResult``'s UTC index contract: the index is a
+  canonical trading-day label, NOT the exact exchange session-open
+  timestamp.  Time-bearing strings are rejected, never silently assigned
+  a timezone.
+* The API key is sent only via the ``Authorization`` header — never in
+  the URL, query parameters, logs, or exception messages.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -67,19 +76,35 @@ _TWELVE_DATA_CAPABILITIES = ProviderCapabilities(
 """Module-level immutable capabilities for TwelveDataProvider."""
 
 # Canonical MIC (ISO 10383) -> Twelve Data ``exchange`` request parameter.
+# Note: Twelve Data identifies the BIST venue (canonical ``XIST``) as
+# ``BIST``.
 _EXCHANGE_PARAMS: dict[str, str] = {
-    "XIST": "XIST",
+    "XIST": "BIST",
     "XNAS": "NASDAQ",
     "XNYS": "NYSE",
 }
 
-# Twelve Data ``exchange`` display name -> canonical MIC, used only when a
-# ``symbol_search`` row has no ``mic_code``.
-_EXCHANGE_NAME_TO_MIC: dict[str, str] = {
+# Venue identifiers seen in ``symbol_search`` rows (ISO 10383 MICs and
+# Twelve Data ``exchange`` display names) -> canonical MIC.  ``mic_code``
+# is authoritative; the ``exchange`` display name is consulted only when
+# ``mic_code`` is absent or malformed.  Anything outside this table is
+# skipped, never guessed at.
+_VENUE_TO_MIC: dict[str, str] = {
     "XIST": "XIST",
+    "BIST": "XIST",
+    "XNAS": "XNAS",
+    "XNGS": "XNAS",
+    "XNCM": "XNAS",
+    "XNMS": "XNAS",
     "NASDAQ": "XNAS",
+    "XNYS": "XNYS",
     "NYSE": "XNYS",
 }
+
+# Daily (EOD) values arrive as canonical trading-day labels; only strict
+# ``YYYY-MM-DD`` strings are accepted.  Anything time-bearing (intraday
+# timestamps, ISO strings, offsets) is rejected.
+_DATE_ONLY_RE: re.Pattern[str] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # Twelve Data ``outputsize`` upper bound for ``time_series`` (documented
 # maximum of the ``outputsize`` parameter).  Larger requested limits are
@@ -114,8 +139,12 @@ def _classify_error(status: int, message: str) -> MarketDataError:
     if status == 401:
         return AuthenticationError("Twelve Data rejected the API key")
     if status == 403:
-        return AuthenticationError(
-            "Twelve Data API key lacks the required permission"
+        # 403 means the key/plan is valid but LACKS ACCESS to the
+        # requested market or resource — not an invalid credential
+        # (that is 401) and not a server failure (that is 5xx).
+        return ProviderUnavailableError(
+            "Twelve Data API key's plan does not grant access to the "
+            "requested market or resource"
         )
     if status == 429:
         return RateLimitError("Twelve Data rate limit exceeded")
@@ -262,7 +291,6 @@ class TwelveDataProvider:
             {
                 "symbol": query,
                 "outputsize": effective_limit,
-                "apikey": self._api_key,
             },
         )
 
@@ -340,15 +368,17 @@ class TwelveDataProvider:
     @staticmethod
     def _canonical_mic(row: dict[str, object]) -> str | None:
         """Canonical MIC for a ``symbol_search`` row, or ``None`` if
-        unmappable.  ``mic_code`` (ISO 10383) is authoritative; the exchange
-        display name is consulted only when ``mic_code`` is absent."""
+        unmappable.  ``mic_code`` (ISO 10383) is authoritative — when
+        present it is canonicalized via ``_VENUE_TO_MIC`` and the
+        ``exchange`` display name is never consulted.  The display name is
+        used only when ``mic_code`` is absent or malformed.  Anything
+        outside the table is skipped, never guessed at."""
         mic_code = row.get("mic_code")
         if isinstance(mic_code, str) and mic_code.strip():
-            candidate = mic_code.strip().upper()
-            return candidate if candidate in _EXCHANGE_PARAMS else None
+            return _VENUE_TO_MIC.get(mic_code.strip().upper())
         exchange = row.get("exchange")
         if isinstance(exchange, str) and exchange.strip():
-            return _EXCHANGE_NAME_TO_MIC.get(exchange.strip().upper())
+            return _VENUE_TO_MIC.get(exchange.strip().upper())
         return None
 
     # -- resolve --------------------------------------------------------------
@@ -427,7 +457,10 @@ class TwelveDataProvider:
                 unsupported and never silently falls back.
 
         Returns:
-            ``MarketDataResult`` with UTC-indexed daily candles.
+            ``MarketDataResult`` with UTC-indexed daily candles.  The UTC
+            index is a normalized trading-day label (UTC midnight): daily
+            values arrive as date-only strings in the exchange's local
+            calendar, NOT as the exact exchange session-open timestamp.
 
         Raises:
             TypeError: Invalid argument types.
@@ -493,9 +526,7 @@ class TwelveDataProvider:
                 "exchange": exchange_param,
                 "outputsize": outputsize,
                 "order": "asc",
-                "timezone": "UTC",
                 "adjust": adjust_param,
-                "apikey": self._api_key,
             },
         )
 
@@ -534,15 +565,30 @@ class TwelveDataProvider:
                         "volume": row["volume"],
                     }
                 )
-                datetimes.append(row["datetime"])
+                raw_datetime = row["datetime"]
             except KeyError:
                 raise InvalidResponseError(
                     "Twelve Data values are missing required OHLCV fields"
                 )
+            # Daily values are canonical trading-day labels: accept ONLY
+            # strict ``YYYY-MM-DD`` strings.  Anything time-bearing
+            # (intraday timestamps, ISO strings, offsets) is rejected —
+            # never silently assigned a timezone.
+            if not isinstance(raw_datetime, str) or not _DATE_ONLY_RE.match(
+                raw_datetime
+            ):
+                raise InvalidResponseError(
+                    "Twelve Data returned a malformed or unexpected "
+                    "intraday timestamp"
+                )
+            datetimes.append(raw_datetime)
 
         df = pd.DataFrame(
             parsed_rows, columns=["open", "high", "low", "close", "volume"]
         )
+        # ``YYYY-MM-DD`` strings parse to UTC midnight; the index is a
+        # normalized trading-day label for the trading day, NOT the exact
+        # exchange session-open timestamp.
         try:
             index = pd.to_datetime(datetimes, utc=True)
         except (ValueError, TypeError) as e:
@@ -591,15 +637,17 @@ class TwelveDataProvider:
     ) -> tuple[object, datetime, datetime]:
         """GET *endpoint* and return ``(payload, requested_at, received_at)``.
 
-        Maps transport failures and API error bodies to typed
-        ``MarketDataError`` subclasses.  The API key never appears in any
-        raised message; request parameters are never echoed either.
+        The API key is sent only via the ``Authorization`` header — never
+        in the URL, query parameters, logs, or any raised message; request
+        parameters are never echoed either.  Transport failures and API
+        error bodies map to typed ``MarketDataError`` subclasses.
         """
         requested_at = datetime.now(timezone.utc)
         try:
             response = self._session.get(
                 self._base_url + endpoint,
                 params=params,
+                headers={"Authorization": f"apikey {self._api_key}"},
                 timeout=self._timeout,
             )
         except requests.exceptions.RequestException as e:

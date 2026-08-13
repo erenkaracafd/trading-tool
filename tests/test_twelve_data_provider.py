@@ -76,9 +76,16 @@ class FakeTransport:
         self._side_effect = side_effect
         self.calls: list[dict] = []
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, headers=None):
+        if timeout is None:
+            raise AssertionError("FakeTransport.get requires timeout")
         self.calls.append(
-            {"url": url, "params": dict(params or {}), "timeout": timeout}
+            {
+                "url": url,
+                "params": dict(params or {}),
+                "timeout": timeout,
+                "headers": dict(headers or {}),
+            }
         )
         if self._side_effect is not None:
             raise self._side_effect
@@ -134,6 +141,15 @@ def _provider(transport=None, **kwargs):
 def _assert_redacted(exc: Exception) -> None:
     """The API key must never appear in any exception message."""
     assert API_KEY not in str(exc)
+
+
+def _assert_authorized(call: dict) -> None:
+    """The API key travels only in the Authorization header — never in the
+    URL, the query params, or any of their string forms."""
+    assert call["headers"]["Authorization"] == f"apikey {API_KEY}"
+    assert "apikey" not in call["params"]
+    assert API_KEY not in repr(call["params"])
+    assert API_KEY not in call["url"]
 
 
 # ===================================================================
@@ -259,10 +275,11 @@ class TestResolveInstrument:
         return _provider()
 
     def test_xist_resolution(self, provider):
+        """Twelve Data identifies the canonical XIST venue as 'BIST'."""
         result = provider.resolve_instrument(_equity("XIST", "THYAO"))
         assert result is not None
         assert result.provider_symbol == "THYAO"
-        assert result.provider_venue_id == "XIST"
+        assert result.provider_venue_id == "BIST"
 
     def test_xnas_resolution(self, provider):
         result = provider.resolve_instrument(_equity("XNAS", "AAPL"))
@@ -471,20 +488,21 @@ class TestFetchOhlcvValidation:
 
 class TestFetchOhlcvRequest:
     def test_exact_request_params_raw(self):
+        """The request carries no apikey param and no timezone param; the
+        key travels only in the Authorization header."""
         transport = FakeTransport(responses=[FakeResponse(json_dict=_ok_payload())])
         provider = _provider(transport)
         pi = _provider_instrument()
         provider.fetch_ohlcv(pi, Timeframe("1d"), limit=10)
-        params = transport.calls[0]["params"]
-        assert params == {
+        call = transport.calls[0]
+        _assert_authorized(call)
+        assert call["params"] == {
             "symbol": "THYAO",
             "interval": "1day",
-            "exchange": "XIST",
+            "exchange": "BIST",
             "outputsize": 10,
             "order": "asc",
-            "timezone": "UTC",
             "adjust": "none",
-            "apikey": API_KEY,
         }
 
     def test_exchange_param_for_xnas(self):
@@ -492,6 +510,7 @@ class TestFetchOhlcvRequest:
         provider = _provider(transport)
         pi = _provider_instrument(venue="XNAS", symbol="AAPL")
         provider.fetch_ohlcv(pi, Timeframe("1d"))
+        _assert_authorized(transport.calls[0])
         assert transport.calls[0]["params"]["exchange"] == "NASDAQ"
 
     def test_split_adjusted_maps_to_splits(self):
@@ -535,6 +554,7 @@ class TestFetchOhlcvRequest:
         provider = _provider(transport)
         pi = _provider_instrument()
         provider.fetch_ohlcv(pi, Timeframe("1d"))
+        _assert_authorized(transport.calls[0])
         assert transport.calls[0]["url"] == "https://api.twelvedata.com/time_series"
 
     def test_timeout_passed_through(self):
@@ -542,6 +562,7 @@ class TestFetchOhlcvRequest:
         provider = _provider(transport, timeout=7.5)
         pi = _provider_instrument()
         provider.fetch_ohlcv(pi, Timeframe("1d"))
+        _assert_authorized(transport.calls[0])
         assert transport.calls[0]["timeout"] == 7.5
 
 
@@ -560,15 +581,30 @@ class TestFetchOhlcvNormalization:
         ]
 
     def test_index_utc_aware_ascending_unique(self):
-        transport = FakeTransport(responses=[FakeResponse(json_dict=_ok_payload())])
-        result = _provider(transport).fetch_ohlcv(
-            _provider_instrument(), Timeframe("1d"))
-        idx = result.candles.index
-        assert isinstance(idx, pd.DatetimeIndex)
-        assert idx.tz is not None
-        assert str(idx.tz) == "UTC"
-        assert idx.is_monotonic_increasing
-        assert not idx.duplicated().any()
+        """UTC-aware, sorted, deduplicated index.
+
+        Date-only daily values normalize to UTC midnight — a canonical
+        trading-day label, not the exact exchange session-open timestamp.
+        Both a BIST/XIST example and a US (NASDAQ) example must land on
+        ``2024-08-09 00:00:00+00:00``.
+        """
+        expected = pd.Timestamp("2024-08-09", tz="UTC")
+        for venue, symbol in [("XIST", "THYAO"), ("XNAS", "AAPL")]:
+            payload = _ok_payload(rows=[
+                ("2024-08-09", "100", "101", "99", "100.5", "5000"),
+                ("2024-08-12", "100.5", "102", "100", "101", "6000"),
+            ])
+            transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
+            result = _provider(transport).fetch_ohlcv(
+                _provider_instrument(venue, symbol), Timeframe("1d"))
+            idx = result.candles.index
+            assert isinstance(idx, pd.DatetimeIndex)
+            assert idx.tz is not None
+            assert str(idx.tz) == "UTC"
+            assert idx.is_monotonic_increasing
+            assert not idx.duplicated().any()
+            assert idx[0] == expected
+            assert str(idx[0]) == "2024-08-09 00:00:00+00:00"
 
     def test_float64_dtypes(self):
         transport = FakeTransport(responses=[FakeResponse(json_dict=_ok_payload())])
@@ -629,14 +665,26 @@ class TestFetchOhlcvNormalization:
 
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_malformed_datetime_rejected(self):
-        payload = _ok_payload(rows=[
-            ("not-a-date", "100", "101", "99", "100.5", "5000"),
-            ("2024-01-03", "100.5", "102", "100", "101", "6000"),
-        ])
-        transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
-        provider = _provider(transport)
-        with pytest.raises(InvalidResponseError):
-            provider.fetch_ohlcv(_provider_instrument(), Timeframe("1d"))
+        """Daily data accepts strict ``YYYY-MM-DD`` labels only.  Malformed
+        text and any time-bearing value (intraday timestamps, ISO strings,
+        offsets) are rejected, never silently assigned a timezone."""
+        for bad in [
+            "not-a-date",
+            "2024-08-09 14:30:00",
+            "2024-08-09T14:30:00Z",
+            "2024-08-09+03:00",
+            "2024/08/09",
+        ]:
+            payload = _ok_payload(rows=[
+                (bad, "100", "101", "99", "100.5", "5000"),
+                ("2024-01-03", "100.5", "102", "100", "101", "6000"),
+            ])
+            transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
+            provider = _provider(transport)
+            with pytest.raises(
+                InvalidResponseError, match="malformed or unexpected intraday"
+            ):
+                provider.fetch_ohlcv(_provider_instrument(), Timeframe("1d"))
 
     def test_last_candle_time_matches_index(self):
         transport = FakeTransport(responses=[FakeResponse(json_dict=_ok_payload())])
@@ -758,11 +806,13 @@ class TestFetchOhlcvErrors:
             _provider(transport).fetch_ohlcv(_provider_instrument(), Timeframe("1d"))
         _assert_redacted(exc_info.value)
 
-    def test_http_403_authentication_error(self):
+    def test_http_403_provider_unavailable_error(self):
+        """403 means the key/plan is valid but LACKS ACCESS to the
+        requested market — not an invalid credential (that is 401)."""
         transport = FakeTransport(responses=[
             FakeResponse(status_code=403, json_dict=_error_payload(403, "permission")),
         ])
-        with pytest.raises(AuthenticationError) as exc_info:
+        with pytest.raises(ProviderUnavailableError) as exc_info:
             _provider(transport).fetch_ohlcv(_provider_instrument(), Timeframe("1d"))
         _assert_redacted(exc_info.value)
 
@@ -815,13 +865,19 @@ class TestFetchOhlcvErrors:
             _provider(transport).fetch_ohlcv(_provider_instrument(), Timeframe("1d"))
         _assert_redacted(exc_info.value)
 
-    def test_error_body_code_on_http_200_rate_limit(self):
-        transport = FakeTransport(responses=[
-            FakeResponse(status_code=200, json_dict=_error_payload(429, "too many requests")),
-        ])
-        with pytest.raises(RateLimitError) as exc_info:
-            _provider(transport).fetch_ohlcv(_provider_instrument(), Timeframe("1d"))
-        _assert_redacted(exc_info.value)
+    def test_error_body_code_on_http_200_mapped(self):
+        """HTTP-200 error bodies map with the same rules, 403 included."""
+        for code, error_type in [
+            (429, RateLimitError),
+            (403, ProviderUnavailableError),
+        ]:
+            transport = FakeTransport(responses=[
+                FakeResponse(status_code=200, json_dict=_error_payload(code, "error")),
+            ])
+            with pytest.raises(error_type) as exc_info:
+                _provider(transport).fetch_ohlcv(
+                    _provider_instrument(), Timeframe("1d"))
+            _assert_redacted(exc_info.value)
 
     def test_http_500_provider_unavailable(self):
         transport = FakeTransport(responses=[
@@ -893,39 +949,68 @@ class TestSearchInstruments:
         assert len(results) == 1
         assert results[0].instrument.canonical_id == "EQUITY:XIST:THYAO"
 
-    def test_mic_code_preferred_over_exchange_name(self):
-        payload = _search_payload([
-            _search_row("AAPL", exchange="NASDAQ", mic_code="XNAS"),
-        ])
-        transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
-        results = _provider(transport).search_instruments("AAPL")
-        assert results[0].instrument.venue == "XNAS"
-        assert results[0].provider_instrument.provider_venue_id == "NASDAQ"
+    @pytest.mark.parametrize(
+        "conflict_exchange,aliases,expected_venue,expected_venue_id",
+        [
+            ("NYSE", ["XIST", "BIST"], "XIST", "BIST"),
+            ("NYSE", ["XNAS", "XNGS", "XNCM", "XNMS", "NASDAQ"], "XNAS", "NASDAQ"),
+            ("NASDAQ", ["XNYS", "NYSE"], "XNYS", "NYSE"),
+        ],
+    )
+    def test_search_venue_alias_normalization(
+        self, conflict_exchange, aliases, expected_venue, expected_venue_id
+    ):
+        """Every venue alias canonicalizes to the MIC table.
 
-    def test_exchange_name_fallback_when_mic_missing(self):
-        payload = _search_payload([
-            _search_row("BRK", exchange="NYSE", mic_code=None),
+        ``mic_code`` is authoritative — a conflicting ``exchange`` display
+        name is ignored — and the display name is consulted only when
+        ``mic_code`` is absent.  The required examples are covered here:
+        AAPL with ``mic_code="XNGS"`` -> XNAS, and THYAO with
+        ``exchange="XIST"`` (no ``mic_code``) -> XIST.
+        """
+        rows = []
+        expected: dict[str, str] = {}
+        for i, alias in enumerate(aliases):
+            mic_symbol = f"S{2 * i}A"
+            fb_symbol = f"S{2 * i}B"
+            rows.append(_search_row(
+                symbol=mic_symbol, mic_code=alias, exchange=conflict_exchange))
+            rows.append(_search_row(
+                symbol=fb_symbol, mic_code=None, exchange=alias))
+            expected[mic_symbol] = expected_venue
+            expected[fb_symbol] = expected_venue
+        if "XNGS" in aliases:
+            rows.append(_search_row(
+                symbol="AAPL", mic_code="XNGS", exchange=conflict_exchange))
+            expected["AAPL"] = expected_venue
+        if "XIST" in aliases:
+            rows.append(_search_row(
+                symbol="THYAO", mic_code=None, exchange="XIST"))
+            expected["THYAO"] = expected_venue
+        transport = FakeTransport(responses=[
+            FakeResponse(json_dict=_search_payload(rows)),
         ])
-        transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
-        results = _provider(transport).search_instruments("BRK")
-        assert results[0].instrument.venue == "XNYS"
-        assert results[0].provider_instrument.provider_venue_id == "NYSE"
+        results = _provider(transport).search_instruments("T")
+        found = {r.instrument.symbol: r.instrument.venue for r in results}
+        assert found == expected
+        assert {r.provider_instrument.provider_venue_id for r in results} == {
+            expected_venue_id
+        }
 
-    def test_unmappable_mic_skipped(self):
-        """mic_code is authoritative: an unsupported MIC is skipped even when
-        the exchange display name would map."""
-        payload = _search_payload([
-            _search_row("MSFT", exchange="NASDAQ", mic_code="XNGS"),
-        ])
-        transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
-        assert _provider(transport).search_instruments("MSFT") == []
-
-    def test_unmappable_exchange_skipped(self):
-        payload = _search_payload([
-            _search_row("ABI", exchange="Brussels", mic_code=None),
-        ])
-        transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
-        assert _provider(transport).search_instruments("ABI") == []
+    def test_search_unsupported_venue_skipped(self):
+        """Venues outside the table (unsupported MIC or display name) are
+        skipped — never guessed at.  ``mic_code`` remains authoritative:
+        an unsupported MIC is skipped even when the display name maps."""
+        for mic_code, exchange in [
+            ("XLON", "NASDAQ"),  # unsupported MIC, mappable display name
+            (None, "Brussels"),  # unsupported display name
+            ("XTSE", "Toronto"),  # both unsupported
+        ]:
+            payload = _search_payload([
+                _search_row(symbol="NOPE", mic_code=mic_code, exchange=exchange),
+            ])
+            transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
+            assert _provider(transport).search_instruments("NOPE") == []
 
     def test_missing_instrument_type_skipped(self):
         row = _search_row("THYAO")
@@ -1026,8 +1111,9 @@ class TestSearchInstruments:
         payload = _search_payload([_search_row("THYAO")])
         transport = FakeTransport(responses=[FakeResponse(json_dict=payload)])
         _provider(transport).search_instruments("THYAO")
-        assert transport.calls[0]["url"] == "https://api.twelvedata.com/symbol_search"
-        assert transport.calls[0]["params"]["apikey"] == API_KEY
+        call = transport.calls[0]
+        _assert_authorized(call)
+        assert call["url"] == "https://api.twelvedata.com/symbol_search"
 
     def test_empty_data_returns_empty_list(self):
         payload = _search_payload([])
