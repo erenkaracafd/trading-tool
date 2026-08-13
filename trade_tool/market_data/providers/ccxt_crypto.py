@@ -358,6 +358,13 @@ class CcxtCryptoProvider:
         received_at = datetime.now(timezone.utc)
 
         # -- build result -----------------------------------------------------
+        # Raw adapter output: this provider supplies only normalised OHLCV,
+        # identity, source, request/receive timestamps, final candle time, and
+        # adjustment.  Completion/freshness/gap values stay at their raw
+        # dataclass defaults (has_gaps=False, last_candle_complete=True,
+        # freshness=UNKNOWN) until MarketDataService validates and enriches
+        # the result.  Direct provider output must not be treated as
+        # session-aware metadata.
         return MarketDataResult(
             instrument=inst,
             timeframe=timeframe,
@@ -366,7 +373,5 @@ class CcxtCryptoProvider:
             requested_at=requested_at,
             received_at=received_at,
             last_candle_time=df.index[-1].to_pydatetime(),
-            has_gaps=False,
-            last_candle_complete=False,
             adjustment=AdjustmentPolicy.RAW,
         )
