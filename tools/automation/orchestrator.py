@@ -798,16 +798,22 @@ def _render_budget(value: float) -> str:
 
 
 # Keys whose string values inside model-usage evidence carry a canonical model
-# name and are checked against the forbidden substring.
-_MODEL_NAME_KEYS = frozenset({"model", "model_name", "canonical_model"})
+# name and are checked against the forbidden substring. Both snake_case and
+# camelCase spellings are recognized (compared lowercased): the real Claude
+# Code schema camelCases consistently, and ``canonicalModel`` was observed in
+# the real Issue #20 automation output.
+_MODEL_NAME_KEYS = frozenset(
+    {"model", "model_name", "modelname", "canonical_model", "canonicalmodel"}
+)
 
 
 def _usage_contains_forbidden(value: Any, needle: str) -> Optional[str]:
     """Recursively search model-usage evidence for the forbidden substring.
 
     Checks string values stored under keys named ``model`` / ``model_name`` /
-    ``canonical_model`` (case-insensitive) at any nesting depth. Returns the
-    offending string, or None when nothing matches.
+    ``modelname`` / ``canonical_model`` / ``canonicalmodel`` (case-insensitive,
+    so the camelCase ``canonicalModel`` is recognized too) at any nesting
+    depth. Returns the offending string, or None when nothing matches.
     """
     if isinstance(value, dict):
         for key, item in value.items():

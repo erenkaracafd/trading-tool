@@ -2816,6 +2816,25 @@ class TestModelUsageGate:
         assert reason is not None
         assert "forbidden model" in reason
 
+    def test_camel_case_canonical_model_blocks(self):
+        # The exact payload seen in the real Issue #20 automation output:
+        # the camelCase `canonicalModel` key must not evade the gate.
+        usage = '{"deepseek-v4-pro[1m]":{"canonicalModel":"deepseek-v4-flash"}}'
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
+    def test_camel_case_canonical_model_blocks_at_depth(self):
+        # The same camelCase key nested deeper (dict inside a list) is still
+        # recognized at every nesting depth.
+        usage = (
+            '{"deepseek-v4-pro[1m]":{"nested":[{"label":"usage",'
+            '"details":{"canonicalModel":"deepseek-v4-flash"}}]}}'
+        )
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
     def test_missing_usage_blocks(self):
         # Absent modelUsage/model_usage evidence fails closed (the key is
         # absent, so the gate reports malformed evidence rather than a block).
@@ -2881,6 +2900,18 @@ class TestModelUsageGate:
         code, state_dir = _run_with_claude_stream(
             tmp_path, _usage_stream('{"deepseek-v4-flash":{"model":"deepseek-v4-flash"}}')
         )
+        assert code == 2
+        assert read_state(state_dir)["total_cost_usd"] == 0.1
+        assert any(
+            "model-usage gate" in e.get("detail", "")
+            for e in read_state(state_dir)["evidence"]
+        )
+
+    def test_camel_case_canonical_model_blocks_run(self, tmp_path):
+        # The real Issue #20 camelCase payload BLOCKED at run level: exit 2
+        # with "model-usage gate" evidence, cost still accounted durably.
+        usage = '{"deepseek-v4-pro[1m]":{"canonicalModel":"deepseek-v4-flash"}}'
+        code, state_dir = _run_with_claude_stream(tmp_path, _usage_stream(usage))
         assert code == 2
         assert read_state(state_dir)["total_cost_usd"] == 0.1
         assert any(
