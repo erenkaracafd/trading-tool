@@ -1,0 +1,27 @@
+{
+  "repo_root_hint": "trading-tool",
+  "queue_label": "automation-ready",
+  "pause_label": "automation-paused",
+  "permission_mode": "auto",
+  "claude_timeout_seconds": 3600,
+  "max_turns": 100,
+  "max_corrections": 2,
+  "auto_merge": false,
+  "max_budget_usd": null,
+  "idle_sleep_seconds": 300,
+  "python_executable": ".venv/Scripts/python.exe",
+  "protected_paths": [
+    ".github/**",
+    ".claude/**",
+    "CLAUDE.md",
+    "ARCHITECTURE.md",
+    "requirements*.txt",
+    "requirements*.in",
+    "pyproject.toml",
+    "Pipfile*",
+    "poetry.lock",
+    "uv.lock",
+    "tools/automation/**"
+  ],
+  "protected_trades_hash": "4244808462b50b38dad6b9d66dde60a71e3beff0d7243fbd4649cfb29017a271"
+}

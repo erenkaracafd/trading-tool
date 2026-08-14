@@ -23,3 +23,6 @@ htmlcov/
 .env
 .streamlit/secrets.toml
 .claude/settings.local.json
+
+# Local automation state/logs (never committed)
+tools/automation/state/
