@@ -1084,6 +1084,21 @@ class Orchestrator:
                 self._persist_state()
                 self._print("prior blocked run's PR is already merged; starting fresh")
                 return
+            # Compatibility with the original false-negative validator: it
+            # blocked Issue #14 before persisting pr_number.  A CLOSED issue
+            # proves that this stale run no longer owns queued work, so a clean
+            # checkout may safely start a fresh cycle without asking the user
+            # to delete durable state by hand.
+            if (
+                pr_number is None
+                and isinstance(issue_number, int)
+                and not isinstance(issue_number, bool)
+                and self._issue_state(issue_number) == "CLOSED"
+            ):
+                self.state = self._fresh_state()
+                self._persist_state()
+                self._print("prior blocked issue is already closed; starting fresh")
+                return
             raise StopRun(
                 "prior run ended BLOCKED; inspect logs under "
                 f"{self.fs.logs_dir}; clear run_state.json to restart"
@@ -1887,6 +1902,16 @@ class Orchestrator:
         try:
             result = self.gh.run(
                 "pr", "view", str(number), "--json", "state",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+            return _parse_pr_state(result)
+        except AutomationError:
+            return None
+
+    def _issue_state(self, number: int) -> Optional[str]:
+        try:
+            result = self.gh.run(
+                "issue", "view", str(number), "--json", "state",
                 timeout=self.policy.claude_timeout_seconds,
             )
             return _parse_pr_state(result)
