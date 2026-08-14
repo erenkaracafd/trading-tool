@@ -51,7 +51,10 @@ human is offline.
   (`python -m venv .venv` + dependencies installed — nothing extra is
   needed by the automation itself, standard library only).
 - `gh` CLI authenticated: `gh auth login` (or a `GH_TOKEN`/`GITHUB_TOKEN`
-  environment variable that `gh` picks up).
+  environment variable that `gh` picks up). The orchestrator resolves the
+  repository slug once at startup (`gh repo view --json nameWithOwner`) and
+  anchors every subsequent gh command with `--repo <slug>` and the repository
+  root as working directory, so it runs correctly from any directory.
 - `claude` CLI on `PATH` with permission to run `/work-issue`.
 - Optional: `OPENAI_API_KEY` for the SHA-bound project-manager review. When
   it is unset the reviewer is skipped, `auto_merge` can never merge, and the
@@ -136,7 +139,9 @@ On restart:
 Defaults (all tunable without code changes):
 
 - `queue_label`: `automation-ready`; `pause_label`: `automation-paused`
-- `permission_mode`: `auto`; `max_turns`: 100; optional `budget_ceiling`
+- `permission_mode`: `auto`; `max_turns`: 100; `max_budget_usd`: `null`
+  (set to a positive finite number to cap claude spend via
+  `--max-budget-usd`; `null` = feature off)
 - `claude_timeout_seconds`: 3600; `idle_sleep_seconds`: 300
 - `max_corrections`: 2 (CHANGES_REQUESTED loops)
 - `auto_merge`: `false` — enable only after the draft-PR flow has been
@@ -155,9 +160,13 @@ Defaults (all tunable without code changes):
 4. `git switch main` + `git pull --ff-only origin main` (fail closed on
    divergence).
 5. `claude -p "Run the /work-issue skill for issue N" --permission-mode auto
-   --output-format stream-json --max-turns 100` as an argument array —
-   never via a shell; no `--bare`, no `bypassPermissions`. Timeout, non-zero
-   exit, or unparseable output → `BLOCKED`.
+   --output-format stream-json --verbose --max-turns 100` (plus
+   `--max-budget-usd <n>` when `max_budget_usd` is set) as an argument array
+   — never via a shell; no `--bare`, no `bypassPermissions`. Timeout, non-zero
+   exit, or an invalid stream (`--output-format stream-json` must end with a
+   successful `result` event: every line parses as JSON, no result event
+   reports an error, the last result event has `subtype: "success"`) →
+   `BLOCKED`.
 6. Independent validation (11 checks, each recorded as evidence) → any
    failure `BLOCKED`.
 7. Optional SHA-bound reviewer (`OPENAI_API_KEY`): the reviewer must echo
@@ -167,7 +176,11 @@ Defaults (all tunable without code changes):
    round re-runs all validation plus a new SHA-bound review; no progress →
    `BLOCKED`).
 9. Merge gate: protected paths → `auto_merge` → SHA-bound `APPROVE` → fresh
-   head-SHA check immediately before `gh pr merge --merge` (never squash or
-   rebase) → verify GitHub reports `MERGED` → `git switch main` +
+   head-SHA check → `gh pr ready <n>` (draft PRs cannot merge) → re-fetch and
+   revalidate (state `OPEN`, head SHA == reviewed SHA, headRefName == current
+   branch) → `gh pr merge <n> --merge --match-head-commit <reviewed_sha>`
+   (never squash or rebase; the CLI flag binds the merge to the reviewed head
+   commit) → verify GitHub reports `MERGED` → `git switch main` +
    `git pull --ff-only`. Any gate not passed stops at `READY_FOR_HUMAN` with
-   a local report.
+   a local report; any failure inside the ready/revalidate/merge steps is
+   `BLOCKED`.

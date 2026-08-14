@@ -29,6 +29,7 @@ import enum
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -160,7 +161,7 @@ class Policy:
     python_executable: str
     protected_paths: Tuple[str, ...]
     protected_trades_hash: str
-    budget_ceiling: Optional[int] = None
+    max_budget_usd: Optional[float] = None
     reviewer_model: Optional[str] = None
 
     @classmethod
@@ -202,15 +203,23 @@ class Policy:
         for path in data["protected_paths"]:
             if not isinstance(path, str):
                 raise ConfigError("policy protected_paths must be a list of strings")
-        optional = {"budget_ceiling": int, "reviewer_model": str}
+        if "budget_ceiling" in data:
+            raise ConfigError(
+                "policy key 'budget_ceiling' is obsolete; use 'max_budget_usd'"
+            )
+        optional = {"max_budget_usd": (int, float), "reviewer_model": str}
         for key, typ in optional.items():
-            if key in data and not check(data[key], typ):
-                raise ConfigError(
-                    f"policy key {key!r} has wrong type: {type(data[key]).__name__}"
-                )
-        budget = data.get("budget_ceiling")
-        if budget is not None and budget <= 0:
-            raise ConfigError("policy budget_ceiling must be positive when set")
+            if key in data and data[key] is not None:
+                value = data[key]
+                if not isinstance(value, typ) or isinstance(value, bool):
+                    raise ConfigError(
+                        f"policy key {key!r} has wrong type: {type(value).__name__}"
+                    )
+        budget = data.get("max_budget_usd")
+        if budget is not None and (not math.isfinite(float(budget)) or budget <= 0):
+            raise ConfigError(
+                "policy max_budget_usd must be a finite number > 0 when set"
+            )
         return cls(
             repo_root_hint=data["repo_root_hint"],
             queue_label=data["queue_label"],
@@ -224,7 +233,7 @@ class Policy:
             python_executable=data["python_executable"],
             protected_paths=tuple(data["protected_paths"]),
             protected_trades_hash=trades_hash,
-            budget_ceiling=data.get("budget_ceiling"),
+            max_budget_usd=data.get("max_budget_usd"),
             reviewer_model=data.get("reviewer_model"),
         )
 
@@ -303,13 +312,30 @@ class GitAdapter:
 
 
 class GhAdapter:
-    """Thin wrapper building `gh` argument arrays for the shared runner."""
+    """Thin wrapper building `gh` argument arrays anchored to a repository.
 
-    def __init__(self, runner: SubprocessRunner):
+    Every call runs with cwd == repo root and, once the repository slug is
+    known, carries ``--repo <slug>`` right after the ``gh`` binary. The
+    bootstrap call that resolves the slug (``gh repo view --json
+    nameWithOwner``) is the only one allowed without ``--repo``.
+    """
+
+    def __init__(
+        self,
+        runner: SubprocessRunner,
+        repo_root: Optional[Path] = None,
+        repo_slug: Optional[str] = None,
+    ):
         self._runner = runner
+        self._repo_root = str(repo_root) if repo_root is not None else None
+        self.repo_slug = repo_slug
 
     def run(self, *args: Any, timeout: Optional[float] = None) -> CommandResult:
-        return self._runner.run(["gh", *args], timeout=timeout)
+        argv = ["gh"]
+        if self.repo_slug:
+            argv += ["--repo", self.repo_slug]
+        argv += [str(a) for a in args]
+        return self._runner.run(argv, cwd=self._repo_root, timeout=timeout)
 
 
 class FsAdapter:
@@ -451,27 +477,93 @@ def _closes_match(body: str, issue_number: int) -> bool:
     return re.search(rf"(?i)\bcloses\s+#{issue_number}\b", body) is not None
 
 
-def _parse_claude_stream(stdout: str) -> Tuple[Optional[str], bool]:
-    """Extract the session id from stream-json lines.
+@dataclass
+class ClaudeStreamResult:
+    ok: bool
+    reason: str
+    session_id: Optional[str] = None
+    total_cost_usd: Optional[float] = None
+    num_turns: Optional[int] = None
 
-    Returns (session_id, ok) where ok is False when no line parsed as JSON
-    (malformed/missing output — fail closed).
+
+def _parse_claude_stream(stdout: str) -> ClaudeStreamResult:
+    """Strictly parse `claude --output-format stream-json` output.
+
+    Rules (fail closed on any violation):
+    - every non-empty output line must parse as JSON (object);
+    - at least one ``type == "result"`` event must exist;
+    - no result event may report ``is_error`` truthy;
+    - the LAST result event must be successful (``is_error`` falsy and
+      ``subtype == "success"``); unknown extra fields are ignored, error
+      semantics are not;
+    - ``session_id`` / ``total_cost_usd`` / ``num_turns`` are captured from
+      the successful result event when present.
     """
     session_id: Optional[str] = None
-    parsed_any = False
+    last_result: Optional[dict] = None
     for line in stdout.splitlines():
         if not line.strip():
             continue
         try:
             obj = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(obj, dict):
-            parsed_any = True
-            sid = obj.get("session_id")
-            if session_id is None and isinstance(sid, str) and sid:
-                session_id = sid
-    return session_id, parsed_any
+            return ClaudeStreamResult(ok=False, reason="non-JSON line in claude output")
+        if not isinstance(obj, dict):
+            return ClaudeStreamResult(
+                ok=False, reason="non-object JSON line in claude output"
+            )
+        if obj.get("type") == "result":
+            last_result = obj
+            if obj.get("is_error"):
+                return ClaudeStreamResult(
+                    ok=False, reason="claude result event reported an error"
+                )
+        sid = obj.get("session_id")
+        if session_id is None and isinstance(sid, str) and sid:
+            session_id = sid
+    if last_result is None:
+        return ClaudeStreamResult(
+            ok=False, reason="no result event in claude output (missing or truncated)"
+        )
+    if last_result.get("subtype") != "success":
+        return ClaudeStreamResult(
+            ok=False,
+            reason=f"claude result event not successful (subtype={last_result.get('subtype')!r})",
+        )
+    total = last_result.get("total_cost_usd")
+    turns = last_result.get("num_turns")
+    return ClaudeStreamResult(
+        ok=True,
+        reason="",
+        session_id=session_id,
+        total_cost_usd=(
+            total
+            if isinstance(total, (int, float)) and not isinstance(total, bool)
+            else None
+        ),
+        num_turns=(
+            turns
+            if isinstance(turns, int) and not isinstance(turns, bool)
+            else None
+        ),
+    )
+
+
+def _parse_name_with_owner(result: CommandResult) -> Optional[str]:
+    """Extract ``nameWithOwner`` from `gh repo view --json nameWithOwner`."""
+    if not result.ok():
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        return None
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("nameWithOwner"), str)
+        and data["nameWithOwner"]
+    ):
+        return data["nameWithOwner"]
+    return None
 
 
 def _parse_pr_list(result: CommandResult) -> List[dict]:
@@ -609,7 +701,9 @@ class Orchestrator:
         )
         self.runner = runner if runner is not None else SubprocessRunner()
         self.git = git if git is not None else GitAdapter(self.runner, self.root)
-        self.gh = gh if gh is not None else GhAdapter(self.runner)
+        self.gh = (
+            gh if gh is not None else GhAdapter(self.runner, repo_root=self.root)
+        )
         self.fs = fs if fs is not None else FsAdapter(self.state_dir)
         self.sleep_fn = sleep_fn
         self.which_fn = which_fn
@@ -720,6 +814,27 @@ class Orchestrator:
             raise StartupError(
                 f"gh is not authenticated: {(auth.stderr or auth.stdout).strip()[:200]}"
             )
+        # Resolve the repository slug once; every later gh call is anchored
+        # with `--repo <slug>` and cwd == repo root. This bootstrap call is
+        # the only gh command allowed without `--repo`.
+        try:
+            repo_view = self.gh.run(
+                "repo", "view", "--json", "nameWithOwner",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+        except AutomationError as exc:
+            raise StartupError(f"gh repo view failed: {exc}") from exc
+        if not repo_view.ok():
+            raise StartupError(
+                f"gh repo view failed: {(repo_view.stderr or repo_view.stdout).strip()[:200]}"
+            )
+        slug = _parse_name_with_owner(repo_view)
+        if slug is None or "/" not in slug:
+            raise StartupError(
+                "gh repo view returned malformed output (nameWithOwner missing or invalid)"
+            )
+        self.gh.repo_slug = slug
+        self._log(f"gh anchored to {slug}")
         try:
             top_result = self.git.run(
                 "rev-parse", "--show-toplevel", timeout=self.policy.claude_timeout_seconds
@@ -1024,10 +1139,15 @@ class Orchestrator:
             "claude", "-p", prompt,
             "--permission-mode", self.policy.permission_mode,
             "--output-format", "stream-json",
+            "--verbose",
             "--max-turns", str(self.policy.max_turns),
         ]
-        if self.policy.budget_ceiling is not None and self.policy.budget_ceiling > 0:
-            args += ["--set-token-budget", str(self.policy.budget_ceiling)]
+        if self.policy.max_budget_usd is not None:
+            budget = self.policy.max_budget_usd
+            budget_text = (
+                str(int(budget)) if float(budget).is_integer() else str(budget)
+            )
+            args += ["--max-budget-usd", budget_text]
         self._log(
             f"invoking claude (timeout {self.policy.claude_timeout_seconds}s, "
             f"max_turns {self.policy.max_turns})"
@@ -1044,13 +1164,6 @@ class Orchestrator:
         except AutomationError as exc:
             self._block(f"claude invocation failed: {_reviewer.redact(str(exc))}")
         duration = time.monotonic() - started
-        session_id, parsed_any = _parse_claude_stream(result.stdout)
-        self.state["claude"] = {
-            "exit_code": result.returncode,
-            "duration_seconds": round(duration, 3),
-            "session_id": session_id,
-            "attempt": (self.state.get("corrections") or 0) + 1,
-        }
         if result.stderr.strip():
             self._log("claude stderr: " + result.stderr[:500])
         if result.stdout.strip():
@@ -1060,10 +1173,25 @@ class Orchestrator:
                 f"claude exited with code {result.returncode}: "
                 f"{(result.stderr or result.stdout)[:400]}"
             )
-        if not parsed_any:
-            self._block("claude produced no parseable stream-json output (malformed/missing)")
+        stream = _parse_claude_stream(result.stdout)
+        if not stream.ok:
+            self._block(
+                f"claude produced invalid stream-json output: {stream.reason}"
+            )
+        self.state["claude"] = {
+            "exit_code": result.returncode,
+            "duration_seconds": round(duration, 3),
+            "session_id": stream.session_id,
+            "total_cost_usd": stream.total_cost_usd,
+            "num_turns": stream.num_turns,
+            "attempt": (self.state.get("corrections") or 0) + 1,
+        }
         self._persist_state()
-        self._log(f"claude ok: exit 0, {duration:.1f}s, session {session_id or 'unknown'}")
+        self._log(
+            f"claude ok: exit 0, {duration:.1f}s, "
+            f"session {stream.session_id or 'unknown'}, "
+            f"cost ${stream.total_cost_usd or 0.0}, turns {stream.num_turns or '?'}"
+        )
 
     # -- independent deterministic validation ------------------------------
 
@@ -1422,8 +1550,48 @@ class Orchestrator:
             self._finish_ready("head SHA changed after review; merge refused (stale approval)")
             return
 
+        # Draft PRs cannot merge: mark the PR ready only now, after every
+        # deterministic gate and the SHA-bound review passed.
+        ready_result = self.gh.run(
+            "pr", "ready", str(v.pr.number),
+            timeout=self.policy.claude_timeout_seconds,
+        )
+        if not ready_result.ok():
+            self._block(
+                f"gh pr ready failed: {ready_result.stderr.strip()[:300]}"
+            )
+        self._evidence("pr_marked_ready", True, f"PR #{v.pr.number} marked ready")
+
+        # Re-fetch and revalidate immediately before merging: state OPEN,
+        # head SHA still == reviewed head SHA, headRefName == current branch.
+        merge_state = self._fetch_pr_merge_state(v.pr.number)
+        branch = self.state.get("branch") or v.branch
+        revalidated = (
+            merge_state is not None
+            and merge_state["state"] == "OPEN"
+            and merge_state["head_sha"].lower() == v.head_sha.lower()
+            and merge_state["head_ref"] == branch
+            and not merge_state["is_draft"]
+        )
+        self._evidence(
+            "ready_revalidation",
+            revalidated,
+            f"after gh pr ready: state={merge_state['state'] if merge_state else '?'}, "
+            f"head {merge_state['head_sha'][:16] if merge_state else '?'} "
+            f"vs reviewed {v.head_sha[:16]}, "
+            f"headRefName {merge_state['head_ref'] if merge_state else '?'} vs {branch!r}, "
+            f"isDraft {merge_state['is_draft'] if merge_state else '?'}",
+        )
+        if not revalidated:
+            self._block(
+                "PR revalidation after `gh pr ready` failed "
+                "(state/head SHA/head ref/draft); merge refused"
+            )
+
+        # Merge bound to the reviewed head commit (CLI-enforced race check).
         merge_result = self.gh.run(
             "pr", "merge", str(v.pr.number), "--merge",
+            "--match-head-commit", v.head_sha,
             timeout=self.policy.claude_timeout_seconds,
         )
         if not merge_result.ok():
@@ -1473,6 +1641,46 @@ class Orchestrator:
             return _parse_pr_state(result)
         except AutomationError:
             return None
+
+    def _fetch_pr_merge_state(self, number: int) -> Optional[dict]:
+        """Re-fetch a PR right before merging (`gh pr view --json
+        state,isDraft,headRefOid,headRefName`). Returns None on any failure
+        so the caller fails closed."""
+        try:
+            result = self.gh.run(
+                "pr", "view", str(number),
+                "--json", "state,isDraft,headRefOid,headRefName",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+        except AutomationError:
+            return None
+        if not result.ok():
+            return None
+        try:
+            data = json.loads(result.stdout)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        state = data.get("state")
+        is_draft = data.get("isDraft")
+        head_sha = data.get("headRefOid")
+        head_ref = data.get("headRefName")
+        if not (
+            isinstance(state, str)
+            and isinstance(is_draft, bool)
+            and isinstance(head_sha, str)
+            and head_sha
+            and isinstance(head_ref, str)
+            and head_ref
+        ):
+            return None
+        return {
+            "state": state,
+            "is_draft": is_draft,
+            "head_sha": head_sha,
+            "head_ref": head_ref,
+        }
 
     def _finish_ready(self, reason: str) -> None:
         self._evidence("merge_gate", False, reason)
@@ -1543,7 +1751,7 @@ class Orchestrator:
         self._print(
             f"  2. invoke `claude -p 'Run the /work-issue skill for issue {issue.number}.' "
             f"--permission-mode {self.policy.permission_mode} --output-format stream-json "
-            f"--max-turns {self.policy.max_turns}`"
+            f"--verbose --max-turns {self.policy.max_turns}`"
         )
         self._print(
             "  3. validate: branch/clean tree/upstream/draft PR with 'Closes #"

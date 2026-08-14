@@ -7,6 +7,7 @@
   "max_turns": 100,
   "max_corrections": 2,
   "auto_merge": false,
+  "max_budget_usd": null,
   "idle_sleep_seconds": 300,
   "python_executable": ".venv/Scripts/python.exe",
   "protected_paths": [
