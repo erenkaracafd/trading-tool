@@ -1,0 +1,1615 @@
+"""Automation MVP: unattended issue-to-draft-PR orchestrator (issue #12).
+
+Selects exactly one GitHub issue labelled `automation-ready`, runs the
+repository's `/work-issue` skill through `claude -p`, independently validates
+the resulting branch and draft PR, optionally requests a SHA-bound
+project-manager review (OpenAI Responses API), and either stops at
+READY_FOR_HUMAN or merges behind an explicit, disabled-by-default
+`auto_merge` policy setting.
+
+Design contract:
+- Standard library only. No trading-runtime imports; `tools/automation` is
+  fully independent of `trade_tool`.
+- Every external process goes through small injectable adapters
+  (`SubprocessRunner`, `GitAdapter`, `GhAdapter`, `FsAdapter`); tests use
+  fakes and make zero network / subprocess / gh / claude / openai calls.
+- All subprocesses use argument arrays; `shell=True` is never used, and
+  untrusted issue titles/bodies are never interpolated into a shell string.
+- Every log/state write is passed through `redact()` so token-like values
+  are never stored.
+- The run state machine is fail-closed: any unexpected situation leads to
+  the terminal BLOCKED state and manual inspection; nothing is ever guessed.
+- Never stash, reset, clean, overwrite, or force-push.
+"""
+
+from __future__ import annotations
+
+import argparse
+import enum
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
+
+try:
+    from tools.automation import reviewer as _reviewer  # package import
+except ImportError:  # pragma: no cover - plain-script execution path
+    import reviewer as _reviewer  # type: ignore[no-redef]
+
+
+# ---------------------------------------------------------------------------
+# Errors (all fail closed)
+# ---------------------------------------------------------------------------
+
+class AutomationError(Exception):
+    """Base class for automation failures."""
+
+
+class ConfigError(AutomationError):
+    """Invalid or missing policy configuration."""
+
+
+class LockError(AutomationError):
+    """The single-worker lock directory is already held."""
+
+
+class StateError(AutomationError):
+    """Durable state is missing, malformed, or ambiguous."""
+
+
+class StartupError(AutomationError):
+    """Environment checks failed before any work could start."""
+
+
+class SelectionError(AutomationError):
+    """The queued-issue query returned malformed or unusable data."""
+
+
+class MalformedError(AutomationError):
+    """A git/gh response could not be parsed deterministically."""
+
+
+class CommandError(AutomationError):
+    """A subprocess could not be started."""
+
+
+class CommandTimeoutError(AutomationError):
+    """A subprocess exceeded its timeout."""
+
+
+class StateTransitionError(AutomationError):
+    """An illegal state-machine transition was attempted."""
+
+
+class RunBlocked(Exception):
+    """The run reached the fail-closed terminal BLOCKED state."""
+
+
+class StopRun(Exception):
+    """The run stopped cleanly (terminal state resume, nothing to do)."""
+
+
+# ---------------------------------------------------------------------------
+# Run state machine (pure, fail-closed)
+# ---------------------------------------------------------------------------
+
+class RunState(enum.Enum):
+    IDLE = "idle"
+    STARTING = "starting"
+    SELECTING = "selecting"
+    SYNCING = "syncing"
+    INVOKING_CLAUDE = "invoking_claude"
+    VALIDATING = "validating"
+    REVIEWING = "reviewing"
+    CORRECTING = "correcting"
+    MERGE_GATING = "merge_gating"
+    READY_FOR_HUMAN = "ready_for_human"
+    MERGED = "merged"
+    PAUSED = "paused"
+    BLOCKED = "blocked"
+
+
+TERMINAL_STATES = frozenset({RunState.READY_FOR_HUMAN, RunState.MERGED, RunState.BLOCKED})
+
+# Pre-issue stages that carry no issue identity: resuming from one of these
+# is unambiguous.
+RESUMABLE_PRE_ISSUE = frozenset({RunState.IDLE, RunState.STARTING, RunState.SELECTING, RunState.PAUSED})
+
+TRANSITIONS: Dict[RunState, frozenset] = {
+    RunState.IDLE: frozenset({RunState.STARTING, RunState.SELECTING, RunState.PAUSED, RunState.BLOCKED}),
+    RunState.STARTING: frozenset({RunState.SELECTING, RunState.BLOCKED}),
+    RunState.SELECTING: frozenset({RunState.SYNCING, RunState.IDLE, RunState.PAUSED, RunState.BLOCKED}),
+    RunState.PAUSED: frozenset({RunState.IDLE, RunState.BLOCKED}),
+    RunState.SYNCING: frozenset({RunState.INVOKING_CLAUDE, RunState.BLOCKED}),
+    RunState.INVOKING_CLAUDE: frozenset({RunState.VALIDATING, RunState.BLOCKED}),
+    RunState.VALIDATING: frozenset({RunState.REVIEWING, RunState.BLOCKED}),
+    RunState.REVIEWING: frozenset({RunState.CORRECTING, RunState.MERGE_GATING, RunState.BLOCKED}),
+    RunState.CORRECTING: frozenset({RunState.INVOKING_CLAUDE, RunState.BLOCKED}),
+    RunState.MERGE_GATING: frozenset({RunState.READY_FOR_HUMAN, RunState.MERGED, RunState.BLOCKED}),
+    RunState.READY_FOR_HUMAN: frozenset(),
+    RunState.MERGED: frozenset({RunState.SELECTING, RunState.BLOCKED}),
+    RunState.BLOCKED: frozenset(),
+}
+
+
+# ---------------------------------------------------------------------------
+# Policy
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Policy:
+    repo_root_hint: str
+    queue_label: str
+    pause_label: str
+    permission_mode: str
+    claude_timeout_seconds: int
+    max_turns: int
+    max_corrections: int
+    auto_merge: bool
+    idle_sleep_seconds: int
+    python_executable: str
+    protected_paths: Tuple[str, ...]
+    protected_trades_hash: str
+    budget_ceiling: Optional[int] = None
+    reviewer_model: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Policy":
+        if not isinstance(data, dict):
+            raise ConfigError("policy must be a JSON object")
+
+        def check(value: Any, typ: type) -> bool:
+            return isinstance(value, typ) and not (typ is int and isinstance(value, bool))
+
+        required = {
+            "repo_root_hint": str,
+            "queue_label": str,
+            "pause_label": str,
+            "permission_mode": str,
+            "claude_timeout_seconds": int,
+            "max_turns": int,
+            "max_corrections": int,
+            "auto_merge": bool,
+            "idle_sleep_seconds": int,
+            "python_executable": str,
+            "protected_paths": list,
+            "protected_trades_hash": str,
+        }
+        for key, typ in required.items():
+            if key not in data:
+                raise ConfigError(f"policy key missing: {key!r}")
+            if not check(data[key], typ):
+                raise ConfigError(
+                    f"policy key {key!r} has wrong type: {type(data[key]).__name__}"
+                )
+        trades_hash = data["protected_trades_hash"]
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", trades_hash):
+            raise ConfigError("policy protected_trades_hash must be a 64-char hex SHA-256")
+        if data["claude_timeout_seconds"] <= 0 or data["idle_sleep_seconds"] <= 0:
+            raise ConfigError("policy claude_timeout_seconds/idle_sleep_seconds must be positive")
+        if data["max_turns"] < 1 or data["max_corrections"] < 0:
+            raise ConfigError("policy requires max_turns >= 1 and max_corrections >= 0")
+        for path in data["protected_paths"]:
+            if not isinstance(path, str):
+                raise ConfigError("policy protected_paths must be a list of strings")
+        optional = {"budget_ceiling": int, "reviewer_model": str}
+        for key, typ in optional.items():
+            if key in data and not check(data[key], typ):
+                raise ConfigError(
+                    f"policy key {key!r} has wrong type: {type(data[key]).__name__}"
+                )
+        budget = data.get("budget_ceiling")
+        if budget is not None and budget <= 0:
+            raise ConfigError("policy budget_ceiling must be positive when set")
+        return cls(
+            repo_root_hint=data["repo_root_hint"],
+            queue_label=data["queue_label"],
+            pause_label=data["pause_label"],
+            permission_mode=data["permission_mode"],
+            claude_timeout_seconds=data["claude_timeout_seconds"],
+            max_turns=data["max_turns"],
+            max_corrections=data["max_corrections"],
+            auto_merge=data["auto_merge"],
+            idle_sleep_seconds=data["idle_sleep_seconds"],
+            python_executable=data["python_executable"],
+            protected_paths=tuple(data["protected_paths"]),
+            protected_trades_hash=trades_hash,
+            budget_ceiling=data.get("budget_ceiling"),
+            reviewer_model=data.get("reviewer_model"),
+        )
+
+
+POLICY_PATH = Path(__file__).resolve().parent / "policy.json"
+
+
+def load_policy(path: Optional[Path] = None) -> Policy:
+    """Load and validate the policy file (path resolved relative to this module).
+
+    Missing or malformed policy raises a typed ConfigError (fail closed).
+    """
+    policy_file = Path(path) if path is not None else POLICY_PATH
+    try:
+        text = policy_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"cannot read policy file {policy_file}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"malformed policy JSON in {policy_file}: {exc}") from exc
+    return Policy.from_dict(data)
+
+
+# ---------------------------------------------------------------------------
+# Adapters (injectable; tests use fakes)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CommandResult:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+    def ok(self) -> bool:
+        return self.returncode == 0
+
+
+class SubprocessRunner:
+    """Runs argument arrays via subprocess.run; never uses a shell."""
+
+    def run(
+        self,
+        args: Sequence[Any],
+        cwd: Optional[Any] = None,
+        timeout: Optional[float] = None,
+    ) -> CommandResult:
+        try:
+            proc = subprocess.run(
+                [str(a) for a in args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=str(cwd) if cwd is not None else None,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CommandTimeoutError(
+                f"command timed out after {timeout}s: {args[0]}"
+            ) from exc
+        except OSError as exc:
+            raise CommandError(f"cannot run {args[0]!r}: {exc}") from exc
+        return CommandResult(proc.returncode, proc.stdout, proc.stderr)
+
+
+class GitAdapter:
+    """Thin wrapper building `git` argument arrays for the shared runner."""
+
+    def __init__(self, runner: SubprocessRunner, cwd: Path):
+        self._runner = runner
+        self._cwd = str(cwd)
+
+    def run(self, *args: Any, timeout: Optional[float] = None) -> CommandResult:
+        return self._runner.run(["git", *args], cwd=self._cwd, timeout=timeout)
+
+
+class GhAdapter:
+    """Thin wrapper building `gh` argument arrays for the shared runner."""
+
+    def __init__(self, runner: SubprocessRunner):
+        self._runner = runner
+
+    def run(self, *args: Any, timeout: Optional[float] = None) -> CommandResult:
+        return self._runner.run(["gh", *args], timeout=timeout)
+
+
+class FsAdapter:
+    """File IO: exclusive lock dir, atomic writes, JSON state, SHA-256."""
+
+    def __init__(self, state_dir: Path):
+        self.state_dir = Path(state_dir)
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.state_dir / "logs"
+
+    @property
+    def lock_path(self) -> Path:
+        return self.state_dir / "run.lock"
+
+    def ensure_dirs(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+
+    def acquire_lock(self) -> None:
+        """Create the lock directory exclusively; fail closed if it exists."""
+        try:
+            os.mkdir(self.lock_path)
+        except FileExistsError as exc:
+            raise LockError(
+                f"lock directory exists ({self.lock_path}): another automation run "
+                "is in progress, or a stale lock needs manual cleanup"
+            ) from exc
+
+    def release_lock(self) -> None:
+        try:
+            os.rmdir(self.lock_path)
+        except OSError:
+            # A stale lock fail-closes the NEXT run; never guess here.
+            pass
+
+    def exists(self, path: Any) -> bool:
+        return Path(path).exists()
+
+    def read_text(self, path: Any) -> str:
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    def read_json(self, path: Any) -> Optional[dict]:
+        p = Path(path)
+        if not p.exists():
+            return None
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise StateError(f"cannot read state file {p}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise StateError(f"state file {p} is not a JSON object")
+        return data
+
+    def atomic_write_text(self, path: Any, text: str) -> None:
+        """Write via a temp file in the same directory + os.replace.
+
+        A crash mid-write leaves the previous file intact.
+        """
+        p = Path(path)
+        tmp = p.with_name(p.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, p)
+
+    def sha256_file(self, path: Any) -> str:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Domain data
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Issue:
+    number: int
+    title: str
+    body: str
+    labels: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PRData:
+    number: int
+    title: str
+    body: str
+    state: str
+    is_draft: bool
+    head_ref_name: str
+    head_sha: str
+    url: str
+    files: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    branch: str
+    head_sha: str
+    pr: PRData
+    diff: str
+    evidence: List[dict]
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers
+# ---------------------------------------------------------------------------
+
+_VERDICT_APPROVE_RE = re.compile(r"(?i)\bverdict\s*[:\-]?\s*\bAPPROVE\b")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _label_names(labels: Any) -> List[str]:
+    """Normalize `gh --json labels` values (objects with `name`, or strings)."""
+    if not isinstance(labels, list):
+        return []
+    names: List[str] = []
+    for label in labels:
+        if isinstance(label, str):
+            names.append(label)
+        elif isinstance(label, dict) and isinstance(label.get("name"), str):
+            names.append(label["name"])
+    return names
+
+
+def _closes_match(body: str, issue_number: int) -> bool:
+    return re.search(rf"(?i)\bcloses\s+#{issue_number}\b", body) is not None
+
+
+def _parse_claude_stream(stdout: str) -> Tuple[Optional[str], bool]:
+    """Extract the session id from stream-json lines.
+
+    Returns (session_id, ok) where ok is False when no line parsed as JSON
+    (malformed/missing output — fail closed).
+    """
+    session_id: Optional[str] = None
+    parsed_any = False
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            parsed_any = True
+            sid = obj.get("session_id")
+            if session_id is None and isinstance(sid, str) and sid:
+                session_id = sid
+    return session_id, parsed_any
+
+
+def _parse_pr_list(result: CommandResult) -> List[dict]:
+    if not result.ok():
+        raise MalformedError(
+            f"gh pr list failed (exit {result.returncode}): {(result.stderr or result.stdout).strip()[:200]}"
+        )
+    try:
+        data = json.loads(result.stdout)
+    except ValueError as exc:
+        raise MalformedError("gh pr list returned non-JSON output") from exc
+    if not isinstance(data, list):
+        raise MalformedError("gh pr list did not return a JSON array")
+    out: List[dict] = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise MalformedError("malformed PR record: not an object")
+        for key, typ in (
+            ("number", int),
+            ("isDraft", bool),
+            ("state", str),
+            ("title", str),
+            ("body", str),
+            ("headRefName", str),
+            ("headRefOid", str),
+        ):
+            value = item.get(key)
+            if not isinstance(value, typ) or (typ is int and isinstance(value, bool)):
+                raise MalformedError(
+                    f"malformed PR record: {key!r} missing or wrong type"
+                )
+        out.append(item)
+    return out
+
+
+def _parse_pr_view(result: CommandResult) -> PRData:
+    if not result.ok():
+        raise MalformedError(
+            f"gh pr view failed (exit {result.returncode}): {(result.stderr or result.stdout).strip()[:200]}"
+        )
+    try:
+        data = json.loads(result.stdout)
+    except ValueError as exc:
+        raise MalformedError("gh pr view returned non-JSON output") from exc
+    if not isinstance(data, dict):
+        raise MalformedError("gh pr view did not return a JSON object")
+    for key, typ in (
+        ("number", int),
+        ("title", str),
+        ("body", str),
+        ("state", str),
+        ("isDraft", bool),
+        ("headRefName", str),
+        ("headRefOid", str),
+        ("url", str),
+    ):
+        value = data.get(key)
+        if not isinstance(value, typ) or (typ is int and isinstance(value, bool)):
+            raise MalformedError(f"malformed PR view: {key!r} missing or wrong type")
+    files = data.get("files")
+    if not isinstance(files, list):
+        raise MalformedError("malformed PR view: files field missing or wrong type")
+    paths: List[str] = []
+    for entry in files:
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            paths.append(entry["path"])
+        elif isinstance(entry, str):
+            paths.append(entry)
+        else:
+            raise MalformedError("malformed PR view: bad file entry")
+    return PRData(
+        number=data["number"],
+        title=data["title"],
+        body=data["body"],
+        state=data["state"],
+        is_draft=data["isDraft"],
+        head_ref_name=data["headRefName"],
+        head_sha=data["headRefOid"],
+        url=data["url"],
+        files=tuple(paths),
+    )
+
+
+def _parse_pr_state(result: CommandResult) -> Optional[str]:
+    if not result.ok():
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("state"), str):
+        return data["state"]
+    return None
+
+
+def _normalize_findings(blockers: Sequence[str]) -> Tuple[str, ...]:
+    return tuple(sorted({str(b).strip().lower() for b in blockers}))
+
+
+def _is_protected(path: str, patterns: Sequence[str]) -> bool:
+    """True when the path matches any protected pattern (fnmatch; `**` ~ `*`)."""
+    return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+
+
+def _default_review_request(api_key: str, payload: dict, timeout: float) -> _reviewer.ReviewResult:
+    return _reviewer.request_review(api_key, payload, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator
+# ---------------------------------------------------------------------------
+
+class Orchestrator:
+    """Fail-closed issue-to-draft-PR orchestrator with injectable adapters."""
+
+    def __init__(
+        self,
+        root: Path,
+        policy: Policy,
+        *,
+        runner: Optional[Any] = None,
+        git: Optional[Any] = None,
+        gh: Optional[Any] = None,
+        fs: Optional[FsAdapter] = None,
+        state_dir: Optional[Path] = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        which_fn: Callable[[str], Optional[str]] = shutil.which,
+        review_request: Optional[Callable[[str, dict, float], _reviewer.ReviewResult]] = None,
+        print_fn: Callable[[str], None] = print,
+    ):
+        self.root = Path(root).resolve()
+        self.policy = policy
+        self.state_dir = (
+            Path(state_dir) if state_dir is not None else self.root / "tools" / "automation" / "state"
+        )
+        self.runner = runner if runner is not None else SubprocessRunner()
+        self.git = git if git is not None else GitAdapter(self.runner, self.root)
+        self.gh = gh if gh is not None else GhAdapter(self.runner)
+        self.fs = fs if fs is not None else FsAdapter(self.state_dir)
+        self.sleep_fn = sleep_fn
+        self.which_fn = which_fn
+        self.print_fn = print_fn
+        self._review_request = (
+            review_request if review_request is not None else _default_review_request
+        )
+        self.run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        self.state_path = self.state_dir / "run_state.json"
+        self.pause_path = self.state_dir / "PAUSE"
+        self.state: Dict[str, Any] = self._fresh_state()
+        self._log_file: Optional[Any] = None
+
+    # -- state helpers ------------------------------------------------------
+
+    def _fresh_state(self) -> Dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "stage": RunState.IDLE.value,
+            "started_at": _now_iso(),
+            "updated_at": _now_iso(),
+            "issue_number": None,
+            "head_sha": None,
+            "pr_number": None,
+            "branch": None,
+            "corrections": 0,
+            "session_id": None,
+            "claude": None,
+            "review": None,
+            "evidence": [],
+            "interrupted": False,
+        }
+
+    def stage(self) -> RunState:
+        try:
+            return RunState(self.state["stage"])
+        except (ValueError, KeyError):
+            return RunState.BLOCKED
+
+    def _persist_state(self) -> None:
+        self.state["updated_at"] = _now_iso()
+        self.fs.atomic_write_text(
+            self.state_path, _reviewer.redact(json.dumps(self.state, indent=2))
+        )
+
+    def _transition(self, target: RunState) -> None:
+        current = self.stage()
+        allowed = TRANSITIONS.get(current, frozenset())
+        if target not in allowed:
+            raise StateTransitionError(
+                f"illegal transition {current.value} -> {target.value}"
+            )
+        self.state["stage"] = target.value
+        self._persist_state()
+        self._log(f"stage: {current.value} -> {target.value}")
+
+    def _block(self, reason: str) -> NoReturn:
+        self.state["evidence"].append(
+            {"check": "block", "passed": False, "detail": reason, "ts": _now_iso()}
+        )
+        try:
+            self._transition(RunState.BLOCKED)
+        except StateTransitionError:
+            self.state["stage"] = RunState.BLOCKED.value
+            self._persist_state()
+        self._log(f"BLOCKED: {reason}")
+        raise RunBlocked(reason)
+
+    def _evidence(self, name: str, passed: bool, detail: str) -> None:
+        self.state["evidence"].append(
+            {"check": name, "passed": bool(passed), "detail": detail, "ts": _now_iso()}
+        )
+        self._persist_state()
+
+    def _log(self, message: str) -> None:
+        line = f"{_now_iso()} {_reviewer.redact(message)}"
+        if self._log_file is not None:
+            try:
+                self._log_file.write(line + "\n")
+                self._log_file.flush()
+            except OSError:
+                pass
+        self._print(line)
+
+    def _print(self, message: str) -> None:
+        self.print_fn(message)
+
+    def _sleep(self) -> None:
+        self.sleep_fn(self.policy.idle_sleep_seconds)
+
+    def _venv_python(self) -> str:
+        p = Path(self.policy.python_executable)
+        return str(p if p.is_absolute() else self.root / p)
+
+    # -- environment checks (read-only) ------------------------------------
+
+    def _check_environment(self) -> None:
+        missing = [tool for tool in ("git", "gh", "claude") if not self.which_fn(tool)]
+        if missing:
+            raise StartupError(
+                f"required tools not found on PATH: {', '.join(missing)}"
+            )
+        try:
+            auth = self.gh.run("auth", "status", timeout=self.policy.claude_timeout_seconds)
+        except AutomationError as exc:
+            raise StartupError(f"gh auth check failed: {exc}") from exc
+        if not auth.ok():
+            raise StartupError(
+                f"gh is not authenticated: {(auth.stderr or auth.stdout).strip()[:200]}"
+            )
+        try:
+            top_result = self.git.run(
+                "rev-parse", "--show-toplevel", timeout=self.policy.claude_timeout_seconds
+            )
+            origin_result = self.git.run(
+                "remote", "get-url", "origin", timeout=self.policy.claude_timeout_seconds
+            )
+        except AutomationError as exc:
+            raise StartupError(f"git repo check failed: {exc}") from exc
+        if not top_result.ok():
+            raise StartupError("not inside a git checkout (git rev-parse --show-toplevel failed)")
+        top = Path(top_result.stdout.strip())
+        if top.resolve() != self.root:
+            raise StartupError(f"git toplevel {top} does not match expected repo {self.root}")
+        origin_url = origin_result.stdout.strip() if origin_result.ok() else ""
+        hint = self.policy.repo_root_hint.lower()
+        if not (hint in origin_url.lower() or top.name.lower() == hint):
+            raise StartupError(
+                f"checkout does not look like {self.policy.repo_root_hint!r}: "
+                f"toplevel={top}, origin={origin_url or '(none)'}"
+            )
+        try:
+            status = self.git.run(
+                "status", "--porcelain", timeout=self.policy.claude_timeout_seconds
+            )
+        except AutomationError as exc:
+            raise StartupError(f"git status check failed: {exc}") from exc
+        if not status.ok() or status.stdout.strip():
+            raise StartupError(
+                "working tree is not clean (git status --porcelain non-empty); refusing to start"
+            )
+
+    # -- startup / resume ---------------------------------------------------
+
+    def _startup(self) -> None:
+        self._check_environment()
+        self.fs.ensure_dirs()
+        try:
+            self.fs.acquire_lock()
+        except LockError as exc:
+            raise StartupError(str(exc)) from exc
+        self._resume_or_fresh()
+        self._log_file = open(
+            self.fs.logs_dir / f"run-{self.state['run_id']}.log", "a", encoding="utf-8"
+        )
+        self._log(f"startup ok (run_id {self.state['run_id']})")
+        self._transition(RunState.STARTING)
+
+    def _adopt_state(self, data: dict) -> None:
+        fresh = self._fresh_state()
+        for key in fresh:
+            if key in data:
+                fresh[key] = data[key]
+        self.state = fresh
+
+    def _resume_or_fresh(self) -> None:
+        try:
+            data = self.fs.read_json(self.state_path)
+        except StateError as exc:
+            self._mark_ambiguous(f"run_state.json unreadable: {exc}", None)
+        if data is None:
+            self._persist_state()
+            self._print(f"fresh start; run_id {self.state['run_id']}")
+            return
+        stage = data.get("stage")
+        run_id = data.get("run_id")
+        issue_number = data.get("issue_number")
+        if not isinstance(stage, str) or not isinstance(run_id, str) or not run_id:
+            self._mark_ambiguous("run_state.json missing run_id/stage", issue_number)
+        try:
+            prior = RunState(stage)
+        except ValueError:
+            self._mark_ambiguous(f"run_state.json has unknown stage {stage!r}", issue_number)
+        self._adopt_state(data)
+        if prior == RunState.BLOCKED:
+            raise StopRun(
+                "prior run ended BLOCKED; inspect logs under "
+                f"{self.fs.logs_dir}; clear run_state.json to restart"
+            )
+        if prior in (RunState.READY_FOR_HUMAN, RunState.MERGED):
+            pr_number = data.get("pr_number")
+            if isinstance(pr_number, int) and self._pr_state(pr_number) == "MERGED":
+                self.state = self._fresh_state()
+                self._persist_state()
+                self._print("prior run's PR is already merged; starting fresh")
+                return
+            raise StopRun(
+                f"prior run ended {prior.value}; report under {self.fs.logs_dir}; "
+                "human review required. Merge (or close) the PR, then clear "
+                "run_state.json to restart unattended processing"
+            )
+        if prior in RESUMABLE_PRE_ISSUE and issue_number is None:
+            self.state["stage"] = RunState.IDLE.value
+            self._persist_state()
+            self._print(f"resuming from unambiguous stage {prior.value}")
+            return
+        self._mark_ambiguous(
+            f"ambiguous prior state: stage {stage!r} with issue {issue_number!r}", issue_number
+        )
+
+    def _mark_ambiguous(self, detail: str, issue_number: Any) -> NoReturn:
+        self.state["stage"] = RunState.BLOCKED.value
+        self.state["issue_number"] = issue_number
+        self.state["evidence"].append(
+            {"check": "resume", "passed": False, "detail": detail, "ts": _now_iso()}
+        )
+        try:
+            self._persist_state()
+        except Exception:
+            pass
+        raise StartupError(f"{detail}; manual inspection required (state marked BLOCKED)")
+
+    # -- main loop ----------------------------------------------------------
+
+    def run(self, once: bool = False, dry_run: bool = False) -> int:
+        if dry_run:
+            return self._run_dry()
+        try:
+            try:
+                self._startup()
+            except StopRun as exc:
+                self._print(str(exc))
+                return 0
+            except StartupError as exc:
+                self._print(f"startup failure: {exc}")
+                self._log(str(exc))
+                return 1
+            self._loop(once)
+            return 0
+        except RunBlocked as exc:
+            self._print(f"run BLOCKED: {exc}")
+            return 2
+        except KeyboardInterrupt:
+            self.state["interrupted"] = True
+            try:
+                self._persist_state()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except OSError:
+                pass
+            self._log_file = None
+        try:
+            self.fs.release_lock()
+        except Exception:
+            pass
+
+    def _loop(self, once: bool) -> None:
+        while True:
+            self._transition(RunState.SELECTING)
+            try:
+                issue, status = self._select_issue()
+            except SelectionError as exc:
+                self._block(f"queue selection failed: {exc}")
+            if status == "pause":
+                self._transition(RunState.PAUSED)
+                self._log(
+                    "paused: not selecting new work (remove PAUSE file or "
+                    f"{self.policy.pause_label!r} label to resume)"
+                )
+                if once:
+                    return
+                self._transition(RunState.IDLE)
+                self._sleep()
+                continue
+            if issue is None:
+                self._transition(RunState.IDLE)
+                self._log("no queued issue")
+                if once:
+                    return
+                self._sleep()
+                continue
+            self._process_issue(issue)
+            if once:
+                # --once: stop after the first fully processed issue regardless
+                # of outcome (READY_FOR_HUMAN, BLOCKED, or MERGED). Correction
+                # attempts happen inside _process_issue and are unaffected.
+                return
+            if self.stage() in (RunState.READY_FOR_HUMAN, RunState.BLOCKED):
+                return
+            # stage == MERGED: loop to select the next queued issue
+
+    # -- queue selection ----------------------------------------------------
+
+    def _repo_has_label(self, name: str) -> bool:
+        result = self.gh.run(
+            "api", f"repos/:owner/:repo/labels/{name}",
+            timeout=self.policy.claude_timeout_seconds,
+        )
+        return result.ok()
+
+    def _select_issue(self) -> Tuple[Optional[Issue], str]:
+        """Return the lowest-numbered open issue with the queue label.
+
+        ``status`` is one of "selected", "empty", "pause".
+        """
+        if self.fs.exists(self.pause_path):
+            self._log("pause requested: PAUSE file present")
+            return None, "pause"
+        try:
+            if self._repo_has_label(self.policy.pause_label):
+                self._log(f"pause requested: repo label {self.policy.pause_label!r} present")
+                return None, "pause"
+        except AutomationError:
+            self._log(f"could not check pause label {self.policy.pause_label!r}; continuing")
+        result = self.gh.run(
+            "issue", "list", "--label", self.policy.queue_label, "--state", "open",
+            "--json", "number,title,body,labels",
+            timeout=self.policy.claude_timeout_seconds,
+        )
+        issues = self._parse_issue_list(result)
+        if not issues:
+            return None, "empty"
+        issue = min(issues, key=lambda item: item.number)
+        self._log(f"selected queued issue #{issue.number}: {issue.title}")
+        return issue, "selected"
+
+    def _parse_issue_list(self, result: CommandResult) -> List[Issue]:
+        if not result.ok():
+            raise SelectionError(
+                f"gh issue list failed (exit {result.returncode}): "
+                f"{(result.stderr or result.stdout).strip()[:200]}"
+            )
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as exc:
+            raise SelectionError("gh issue list returned non-JSON output") from exc
+        if not isinstance(data, list):
+            raise SelectionError("gh issue list did not return a JSON array")
+        issues: List[Issue] = []
+        for item in data:
+            if not isinstance(item, dict):
+                raise SelectionError("malformed issue record: not an object")
+            number = item.get("number")
+            title = item.get("title")
+            body = item.get("body")
+            if (
+                not isinstance(number, int)
+                or isinstance(number, bool)
+                or not isinstance(title, str)
+                or not isinstance(body, str)
+            ):
+                raise SelectionError(
+                    "malformed issue record: number/title/body missing or wrong type"
+                )
+            names = _label_names(item.get("labels"))
+            if self.policy.queue_label in names:
+                issues.append(Issue(number, title, body, tuple(names)))
+        return issues
+
+    # -- git sync (before each issue) --------------------------------------
+
+    def _ensure_main(self) -> None:
+        try:
+            current = self.git.run(
+                "branch", "--show-current", timeout=self.policy.claude_timeout_seconds
+            )
+            if current.ok() and current.stdout.strip() != "main":
+                switched = self.git.run(
+                    "switch", "main", timeout=self.policy.claude_timeout_seconds
+                )
+                if not switched.ok():
+                    self._block(
+                        f"cannot switch to main: {switched.stderr.strip()[:200]}"
+                    )
+            pulled = self.git.run(
+                "pull", "--ff-only", "origin", "main",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+            if not pulled.ok():
+                self._block(
+                    "git pull --ff-only origin main failed (divergence or network): "
+                    f"{pulled.stderr.strip()[:200]}"
+                )
+        except AutomationError as exc:
+            self._block(f"git sync failed: {exc}")
+        self._log("on main; pull --ff-only origin main succeeded")
+
+    # -- claude invocation --------------------------------------------------
+
+    def _invoke_claude(
+        self, issue: Issue, blockers: Optional[Sequence[str]] = None
+    ) -> None:
+        prompt = f"Run the /work-issue skill for issue {issue.number}."
+        if blockers:
+            pr_number = self.state.get("pr_number")
+            prompt += (
+                f"\nThe project-manager review of PR #{pr_number if pr_number else '?'} "
+                f"for issue {issue.number} returned CHANGES_REQUESTED. Address ONLY the "
+                "concrete blockers below; keep the existing branch and PR and update "
+                "them in place:"
+                + "".join(f"\n- {b}" for b in blockers)
+            )
+        args = [
+            "claude", "-p", prompt,
+            "--permission-mode", self.policy.permission_mode,
+            "--output-format", "stream-json",
+            "--max-turns", str(self.policy.max_turns),
+        ]
+        if self.policy.budget_ceiling is not None and self.policy.budget_ceiling > 0:
+            args += ["--set-token-budget", str(self.policy.budget_ceiling)]
+        self._log(
+            f"invoking claude (timeout {self.policy.claude_timeout_seconds}s, "
+            f"max_turns {self.policy.max_turns})"
+        )
+        started = time.monotonic()
+        try:
+            result = self.runner.run(
+                args, cwd=self.root, timeout=self.policy.claude_timeout_seconds
+            )
+        except CommandTimeoutError:
+            self._block(
+                f"claude timed out after {self.policy.claude_timeout_seconds}s"
+            )
+        except AutomationError as exc:
+            self._block(f"claude invocation failed: {_reviewer.redact(str(exc))}")
+        duration = time.monotonic() - started
+        session_id, parsed_any = _parse_claude_stream(result.stdout)
+        self.state["claude"] = {
+            "exit_code": result.returncode,
+            "duration_seconds": round(duration, 3),
+            "session_id": session_id,
+            "attempt": (self.state.get("corrections") or 0) + 1,
+        }
+        if result.stderr.strip():
+            self._log("claude stderr: " + result.stderr[:500])
+        if result.stdout.strip():
+            self._log("claude stdout: " + result.stdout[:800])
+        if result.returncode != 0:
+            self._block(
+                f"claude exited with code {result.returncode}: "
+                f"{(result.stderr or result.stdout)[:400]}"
+            )
+        if not parsed_any:
+            self._block("claude produced no parseable stream-json output (malformed/missing)")
+        self._persist_state()
+        self._log(f"claude ok: exit 0, {duration:.1f}s, session {session_id or 'unknown'}")
+
+    # -- independent deterministic validation ------------------------------
+
+    def _validate(self, issue: Issue) -> ValidationResult:
+        evidence: List[dict] = []
+        cmd_timeout = self.policy.claude_timeout_seconds
+
+        def check(name: str, passed: bool, detail: str) -> None:
+            evidence.append(
+                {"check": name, "passed": bool(passed), "detail": detail, "ts": _now_iso()}
+            )
+
+        branch = ""
+        try:
+            result = self.git.run("branch", "--show-current", timeout=cmd_timeout)
+            branch = result.stdout.strip() if result.ok() else ""
+        except AutomationError as exc:
+            check("branch_is_not_main", False, f"git error: {exc}")
+        check("branch_is_not_main", bool(branch) and branch != "main", f"current branch: {branch!r}")
+
+        try:
+            status = self.git.run("status", "--porcelain", timeout=cmd_timeout)
+            porcelain = status.stdout.strip() if status.ok() else "<unreadable>"
+        except AutomationError as exc:
+            porcelain = f"<git error: {exc}>"
+        check("working_tree_clean", porcelain == "", "porcelain: " + (porcelain or "(empty)"))
+
+        local_sha = ""
+        try:
+            upstream_result = self.git.run(
+                "rev-parse", "--abbrev-ref", "@{u}", timeout=cmd_timeout
+            )
+            upstream = upstream_result.stdout.strip() if upstream_result.ok() else None
+            if upstream:
+                upstream_sha_result = self.git.run("rev-parse", "@{u}", timeout=cmd_timeout)
+                local_result = self.git.run("rev-parse", "HEAD", timeout=cmd_timeout)
+                upstream_sha = upstream_sha_result.stdout.strip() if upstream_sha_result.ok() else ""
+                local_sha = local_result.stdout.strip() if local_result.ok() else ""
+                check(
+                    "upstream_exists",
+                    bool(upstream_sha),
+                    f"upstream branch: {upstream!r}",
+                )
+                check(
+                    "local_head_matches_upstream",
+                    bool(local_sha and upstream_sha)
+                    and upstream_sha.lower() == local_sha.lower(),
+                    f"local {local_sha[:12]} vs upstream {upstream_sha[:12]}",
+                )
+            else:
+                check("upstream_exists", False, "branch has no upstream (@{u} failed)")
+                check("local_head_matches_upstream", False, "no upstream to compare")
+        except AutomationError as exc:
+            check("upstream_exists", False, f"git error: {exc}")
+            check("local_head_matches_upstream", False, "no upstream to compare")
+
+        prs: List[dict] = []
+        try:
+            prs = _parse_pr_list(
+                self.gh.run(
+                    "pr", "list", "--state", "open",
+                    "--json", "number,isDraft,state,title,body,headRefName,headRefOid",
+                    timeout=cmd_timeout,
+                )
+            )
+        except AutomationError as exc:
+            check("exactly_one_draft_pr", False, str(exc))
+        candidates = [
+            p
+            for p in prs
+            if p["isDraft"] and p["state"] == "OPEN" and _closes_match(p["body"], issue.number)
+        ]
+        check(
+            "exactly_one_draft_pr",
+            len(candidates) == 1,
+            f"{len(candidates)} open draft PR(s) with 'Closes #{issue.number}'",
+        )
+
+        pr: Optional[PRData] = None
+        if len(candidates) == 1:
+            try:
+                pr = _parse_pr_view(
+                    self.gh.run(
+                        "pr", "view", str(candidates[0]["number"]),
+                        "--json", "number,isDraft,state,headRefName,headRefOid,title,body,url,files",
+                        timeout=cmd_timeout,
+                    )
+                )
+            except AutomationError as exc:
+                check("pr_head_ref_matches_branch", False, str(exc))
+                check("pr_head_sha_matches_local", False, str(exc))
+                check("pr_body_has_reviewer_approve", False, str(exc))
+        if pr is not None:
+            check(
+                "pr_head_ref_matches_branch",
+                pr.head_ref_name == branch,
+                f"PR head {pr.head_ref_name!r} vs branch {branch!r}",
+            )
+            check(
+                "pr_head_sha_matches_local",
+                bool(local_sha) and pr.head_sha.lower() == local_sha.lower(),
+                f"PR head {pr.head_sha[:12]} vs local {local_sha[:12]}",
+            )
+            verdict_ok = _VERDICT_APPROVE_RE.search(pr.body) is not None
+            check(
+                "pr_body_has_reviewer_approve",
+                verdict_ok,
+                "PR body records 'verdict: APPROVE'"
+                if verdict_ok
+                else "PR body has no 'verdict: APPROVE'",
+            )
+        else:
+            check("pr_head_ref_matches_branch", False, "no PR to check")
+            check("pr_head_sha_matches_local", False, "no PR to check")
+            check("pr_body_has_reviewer_approve", False, "no PR to check")
+
+        try:
+            compile_result = self.runner.run(
+                [self._venv_python(), "-m", "compileall", "-q",
+                 str(self.root / "tools"), str(self.root / "trade_tool"),
+                 str(self.root / "tests"), str(self.root / "app.py")],
+                cwd=self.root,
+                timeout=cmd_timeout,
+            )
+            check("compileall_passes", compile_result.ok(), f"compileall exit {compile_result.returncode}")
+        except AutomationError as exc:
+            check("compileall_passes", False, str(exc))
+
+        try:
+            pytest_result = self.runner.run(
+                [self._venv_python(), "-m", "pytest", "-q"],
+                cwd=self.root,
+                timeout=cmd_timeout,
+            )
+            tail = (pytest_result.stdout or pytest_result.stderr or "").strip().splitlines()
+            last = f"; last line: {tail[-1][:120]}" if tail else ""
+            check(
+                "full_pytest_passes",
+                pytest_result.ok(),
+                f"pytest exit {pytest_result.returncode}{last}",
+            )
+        except AutomationError as exc:
+            check("full_pytest_passes", False, str(exc))
+
+        try:
+            actual = self.fs.sha256_file(self.root / "trades.json")
+            check(
+                "trades_json_hash_matches",
+                actual.lower() == self.policy.protected_trades_hash.lower(),
+                f"actual {actual[:16]}... vs protected {self.policy.protected_trades_hash[:16]}...",
+            )
+        except OSError as exc:
+            check("trades_json_hash_matches", False, f"cannot read trades.json: {exc}")
+
+        self.state["evidence"].extend(evidence)
+        if not all(entry["passed"] for entry in evidence):
+            self._persist_state()
+            self._block("deterministic validation failed")
+
+        assert pr is not None  # guaranteed: any failure above blocks
+        diff = ""
+        try:
+            diff_result = self.git.run("diff", "main...HEAD", timeout=cmd_timeout)
+            diff = diff_result.stdout if diff_result.ok() else ""
+        except AutomationError:
+            diff = ""
+        self.state["head_sha"] = local_sha
+        self.state["branch"] = branch
+        self.state["pr_number"] = pr.number
+        self._persist_state()
+        self._log(f"validation passed: {len(evidence)} checks")
+        return ValidationResult(
+            branch=branch, head_sha=local_sha, pr=pr, diff=diff, evidence=evidence
+        )
+
+    # -- project-manager review ---------------------------------------------
+
+    def _review(self, issue: Issue, v: ValidationResult) -> Tuple[Optional[str], bool, Optional[_reviewer.ReviewResult]]:
+        """Run the SHA-bound review; returns (verdict, requested, result).
+
+        Returns (None, False, None) when OPENAI_API_KEY is unset. Any
+        unusable response or head-SHA mismatch blocks the run.
+        """
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            self.state["evidence"].append(
+                {
+                    "check": "project_manager_review",
+                    "passed": True,
+                    "detail": "skipped: OPENAI_API_KEY not set (reviewer disabled)",
+                    "ts": _now_iso(),
+                }
+            )
+            self._log("project-manager review: skipped (OPENAI_API_KEY not set)")
+            self._persist_state()
+            return None, False, None
+        claude_md = self.fs.read_text(self.root / "CLAUDE.md")
+        architecture = self.fs.read_text(self.root / "ARCHITECTURE.md")
+        payload = _reviewer.build_payload(
+            issue_number=issue.number,
+            issue_title=issue.title,
+            issue_body=issue.body,
+            pr_number=v.pr.number,
+            pr_title=v.pr.title,
+            pr_url=v.pr.url,
+            head_sha=v.head_sha,
+            diff=v.diff,
+            evidence=v.evidence,
+            claude_md=claude_md,
+            architecture=_reviewer.extract_safety_and_workflow(architecture),
+            model=self.policy.reviewer_model,
+        )
+        self._log("requesting project-manager review (SHA-bound)...")
+        try:
+            result = self._review_request(api_key, payload, timeout=self.policy.claude_timeout_seconds)
+        except Exception as exc:
+            self._block(f"review request failed: {_reviewer.redact(str(exc))}")
+        self.state["review"] = {
+            "valid": result.valid,
+            "verdict": result.verdict,
+            "head_sha": result.head_sha,
+            "blockers": list(result.blockers),
+            "reason": result.reason,
+            "raw": result.raw,
+            "ts": _now_iso(),
+        }
+        self._persist_state()
+        if not result.valid:
+            self._block(f"project-manager review invalid or refused: {result.reason}")
+        if result.head_sha is None or result.head_sha.lower() != v.head_sha.lower():
+            self._block(
+                f"review head-SHA mismatch: reviewer echoed {result.head_sha!r}, "
+                f"run head is {v.head_sha[:16]}..."
+            )
+        self._log(f"project-manager review: {result.verdict} for {v.head_sha[:16]}...")
+        return result.verdict, True, result
+
+    # -- issue processing and correction loop --------------------------------
+
+    def _process_issue(self, issue: Issue) -> None:
+        self.state["issue_number"] = issue.number
+        self.state["corrections"] = 0
+        self.state["head_sha"] = None
+        self.state["pr_number"] = None
+        self._persist_state()
+
+        self._transition(RunState.SYNCING)
+        self._ensure_main()
+
+        self._transition(RunState.INVOKING_CLAUDE)
+        self._invoke_claude(issue)
+
+        self._transition(RunState.VALIDATING)
+        validation = self._validate(issue)
+
+        self._transition(RunState.REVIEWING)
+        verdict, requested, result = self._review(issue, validation)
+
+        previous_findings: Optional[Tuple[str, ...]] = None
+        while verdict == "CHANGES_REQUESTED":
+            if self.state["corrections"] >= self.policy.max_corrections:
+                self._block(
+                    f"CHANGES_REQUESTED after {self.state['corrections']} correction(s); "
+                    f"max_corrections={self.policy.max_corrections} exhausted"
+                )
+            self._transition(RunState.CORRECTING)
+            self.state["corrections"] += 1
+            self._persist_state()
+            self._transition(RunState.INVOKING_CLAUDE)
+            self._invoke_claude(issue, blockers=(result.blockers if result else ()))
+            self._transition(RunState.VALIDATING)
+            corrected = self._validate(issue)
+            self._transition(RunState.REVIEWING)
+            verdict, requested, result = self._review(issue, corrected)
+            if corrected.head_sha.lower() == validation.head_sha.lower():
+                self._block("correction produced no new head SHA (no progress)")
+            findings = _normalize_findings(result.blockers) if result else ()
+            if previous_findings is not None and findings == previous_findings:
+                self._block("reviewer repeated identical findings after correction (no progress)")
+            previous_findings = findings
+            validation = corrected
+
+        if verdict == "BLOCKED":
+            self._block("project-manager reviewer returned BLOCKED")
+        self._merge_gate(issue, validation, verdict, requested)
+
+    # -- merge gate ----------------------------------------------------------
+
+    def _merge_gate(
+        self,
+        issue: Issue,
+        v: ValidationResult,
+        verdict: Optional[str],
+        review_requested: bool,
+    ) -> None:
+        del issue  # identifiers are recorded in state; unused here
+        self._transition(RunState.MERGE_GATING)
+
+        protected = [f for f in v.pr.files if _is_protected(f, self.policy.protected_paths)]
+        self._evidence(
+            "protected_paths_check",
+            not protected,
+            "protected paths touched: " + (", ".join(protected) if protected else "none"),
+        )
+        if protected:
+            self._finish_ready(
+                f"merge refused: PR touches protected path(s): {', '.join(protected)}"
+            )
+            return
+
+        self._evidence(
+            "auto_merge",
+            self.policy.auto_merge,
+            "auto_merge enabled in policy" if self.policy.auto_merge else "auto_merge disabled in policy",
+        )
+        if not self.policy.auto_merge:
+            self._finish_ready(
+                f"auto_merge is disabled; draft PR #{v.pr.number} left for human review"
+            )
+            return
+
+        self._evidence(
+            "reviewer_approval",
+            review_requested and verdict == "APPROVE",
+            f"verdict: {verdict or 'unavailable'} (must be APPROVE and SHA-bound)",
+        )
+        if not review_requested or verdict != "APPROVE":
+            self._finish_ready(
+                "merge requires a SHA-bound reviewer APPROVE; not satisfied"
+            )
+            return
+
+        try:
+            fresh = _parse_pr_view(
+                self.gh.run(
+                    "pr", "view", str(v.pr.number),
+                    "--json", "number,isDraft,state,headRefName,headRefOid,title,body,url,files",
+                    timeout=self.policy.claude_timeout_seconds,
+                )
+            )
+        except AutomationError:
+            fresh = None
+        local_sha = self._local_head_sha()
+        sha_ok = (
+            fresh is not None
+            and fresh.head_sha.lower() == v.head_sha.lower()
+            and local_sha.lower() == v.head_sha.lower()
+        )
+        self._evidence(
+            "head_sha_still_matches",
+            sha_ok,
+            f"PR head {fresh.head_sha[:16] if fresh else '?'} / local {local_sha[:16]} "
+            f"vs reviewed {v.head_sha[:16]}",
+        )
+        if not sha_ok:
+            self._finish_ready("head SHA changed after review; merge refused (stale approval)")
+            return
+
+        merge_result = self.gh.run(
+            "pr", "merge", str(v.pr.number), "--merge",
+            timeout=self.policy.claude_timeout_seconds,
+        )
+        if not merge_result.ok():
+            self._block(
+                f"gh pr merge failed: {merge_result.stderr.strip()[:300]}"
+            )
+        merged_state = self._pr_state(v.pr.number)
+        if merged_state != "MERGED":
+            self._block(
+                f"GitHub does not report PR #{v.pr.number} as MERGED (state={merged_state!r})"
+            )
+        try:
+            switched = self.git.run(
+                "switch", "main", timeout=self.policy.claude_timeout_seconds
+            )
+            if not switched.ok():
+                self._block(f"git switch main failed: {switched.stderr.strip()[:200]}")
+            pulled = self.git.run(
+                "pull", "--ff-only", "origin", "main",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+            if not pulled.ok():
+                self._block(
+                    f"git pull --ff-only origin main failed after merge: {pulled.stderr.strip()[:200]}"
+                )
+        except AutomationError as exc:
+            self._block(f"post-merge sync failed: {exc}")
+        self._evidence("merge_completed", True, f"PR #{v.pr.number} merged (normal merge commit)")
+        self._transition(RunState.MERGED)
+        self._log(f"merged PR #{v.pr.number}; local main updated via ff-only pull")
+
+    def _local_head_sha(self) -> str:
+        try:
+            result = self.git.run(
+                "rev-parse", "HEAD", timeout=self.policy.claude_timeout_seconds
+            )
+            return result.stdout.strip() if result.ok() else ""
+        except AutomationError:
+            return ""
+
+    def _pr_state(self, number: int) -> Optional[str]:
+        try:
+            result = self.gh.run(
+                "pr", "view", str(number), "--json", "state",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+            return _parse_pr_state(result)
+        except AutomationError:
+            return None
+
+    def _finish_ready(self, reason: str) -> None:
+        self._evidence("merge_gate", False, reason)
+        self._transition(RunState.READY_FOR_HUMAN)
+        self._write_report()
+        self._log(f"READY_FOR_HUMAN: {reason}")
+
+    def _write_report(self) -> None:
+        s = self.state
+        lines = [
+            "# Automation run report",
+            "",
+            f"- run_id: {s['run_id']}",
+            f"- stage: {s['stage']}",
+            f"- issue: #{s['issue_number']}",
+            f"- branch: {s['branch']}",
+            f"- head_sha: {s['head_sha']}",
+            f"- pr: #{s['pr_number']}",
+            f"- started: {s['started_at']}",
+            "",
+            "## Validation evidence",
+        ]
+        for entry in s["evidence"]:
+            mark = "PASS" if entry.get("passed") else "FAIL"
+            lines.append(f"- [{mark}] {entry.get('check')}: {entry.get('detail')}")
+        review = s.get("review")
+        if review:
+            lines.append("")
+            lines.append(
+                f"## Project-manager review: {review.get('verdict')} "
+                f"(head_sha {review.get('head_sha')})"
+            )
+        lines.append("")
+        lines.append("## Next steps (human)")
+        lines.append(
+            "- Review the draft PR locally or on GitHub; run the independent "
+            "trading-reviewer if needed, then merge or close it."
+        )
+        lines.append(
+            "- To restart unattended processing after the PR is merged (or closed), "
+            "clear run_state.json (or let resume detect the merged PR)."
+        )
+        path = self.fs.logs_dir / f"report-{s['run_id']}.md"
+        self.fs.atomic_write_text(path, _reviewer.redact("\n".join(lines) + "\n"))
+        self._log(f"report written: {path}")
+
+    # -- dry run --------------------------------------------------------------
+
+    def _run_dry(self) -> int:
+        try:
+            self._check_environment()
+        except StartupError as exc:
+            self._print(f"startup failure: {exc}")
+            return 1
+        self._print(f"repo: {self.root}")
+        self._print(f"policy: {POLICY_PATH} (auto_merge={self.policy.auto_merge})")
+        try:
+            issue, status = self._select_issue()
+        except SelectionError as exc:
+            self._print(f"queue check failed: {exc}")
+            return 1
+        if status == "pause" or issue is None:
+            self._print("no queued issue (queue empty or paused); nothing to do")
+            return 0
+        self._print(f"queued issue: #{issue.number} - {issue.title}")
+        self._print("plan:")
+        self._print("  1. switch to main and `git pull --ff-only origin main`")
+        self._print(
+            f"  2. invoke `claude -p 'Run the /work-issue skill for issue {issue.number}.' "
+            f"--permission-mode {self.policy.permission_mode} --output-format stream-json "
+            f"--max-turns {self.policy.max_turns}`"
+        )
+        self._print(
+            "  3. validate: branch/clean tree/upstream/draft PR with 'Closes #"
+            f"{issue.number}'/verdict APPROVE/compileall/full pytest/trades.json hash"
+        )
+        if os.environ.get("OPENAI_API_KEY"):
+            self._print("  4. request SHA-bound project-manager review (OPENAI_API_KEY set)")
+        else:
+            self._print("  4. project-manager review disabled (OPENAI_API_KEY not set)")
+        if self.policy.auto_merge:
+            self._print(
+                "  5. auto_merge enabled: merge only after all gates + SHA-bound APPROVE "
+                "(protected paths never merged)"
+            )
+        else:
+            self._print("  5. auto_merge disabled: stop at READY_FOR_HUMAN (no merge)")
+        self._print("dry run: no lock, no state, no mutations")
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="automation-orchestrator",
+        description=(
+            "Unattended issue-to-draft-PR orchestrator for the trading-tool repository. "
+            "Fail-closed: any unexpected situation stops the run."
+        ),
+    )
+    parser.add_argument(
+        "--repo", default=os.getcwd(),
+        help="path to the trading-tool checkout (default: current directory)",
+    )
+    parser.add_argument(
+        "--once", action="store_true",
+        help="process at most one queued issue, then exit",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="validate environment, select the next issue, print the plan; no mutations",
+    )
+    args = parser.parse_args(argv)
+
+    root = Path(args.repo)
+    if not root.is_dir():
+        print(f"fatal: --repo {args.repo} is not a directory", file=sys.stderr)
+        return 1
+    try:
+        policy = load_policy()
+    except ConfigError as exc:
+        print(f"fatal: {exc}", file=sys.stderr)
+        return 1
+    orchestrator = Orchestrator(root, policy)
+    try:
+        return orchestrator.run(once=args.once, dry_run=args.dry_run)
+    except KeyboardInterrupt:
+        print(
+            "\ninterrupted: lock released, durable state preserved; "
+            "resume semantics apply on restart",
+            file=sys.stderr,
+        )
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
