@@ -15,6 +15,7 @@ from trade_tool.instruments import (
     AdjustmentPolicy,
     AssetClass,
     Instrument,
+    InstrumentSearchResult,
     MarketType,
     ProviderInstrument,
     Timeframe,
@@ -95,6 +96,16 @@ def _pi(instrument=None, provider="TEST_PROVIDER",
     )
 
 
+def _search_result(instrument=None, provider="SP", display_name="BTC/USDT"):
+    """Build a valid ``InstrumentSearchResult`` for *provider*."""
+    inst = instrument or _sample_instrument()
+    return InstrumentSearchResult(
+        instrument=inst,
+        provider_instrument=_pi(instrument=inst, provider=provider),
+        display_name=display_name,
+    )
+
+
 def _timed_result(venue="BINANCE", timeframe="1h", last_candle_time=None,
                   received_at=None, timestamps=None, *,
                   has_gaps=False, last_candle_complete=True,
@@ -148,17 +159,22 @@ class FakeProvider:
         resolve_return=None,         # ProviderInstrument | None, or exception
         fetch_return=None,           # MarketDataResult, or exception
         supported_tfs=frozenset({Timeframe("1h")}),
+        supports_search=False,
+        search_return=None,          # list[InstrumentSearchResult], or exc
     ):
         self._provider_id = provider_id
         self._asset_classes = asset_classes
         self._resolve_return = resolve_return
         self._fetch_return = fetch_return
         self._supported_tfs = supported_tfs
+        self._supports_search = supports_search
+        self._search_return = search_return
 
         # call tracking
         self.resolve_calls: list[Instrument] = []
         self.fetch_calls: list[tuple] = []
         self.supported_tf_calls: list[ProviderInstrument] = []
+        self.search_calls: list[tuple] = []
 
     @property
     def provider_id(self) -> str:
@@ -169,10 +185,14 @@ class FakeProvider:
         return ProviderCapabilities(
             provider=self._provider_id,
             asset_classes=self._asset_classes,
+            supports_search=self._supports_search,
         )
 
     def search_instruments(self, query, asset_class=None):
-        raise NotImplementedError("search not supported")
+        self.search_calls.append((query, asset_class))
+        if isinstance(self._search_return, Exception):
+            raise self._search_return
+        return self._search_return
 
     def resolve_instrument(self, instrument):
         self.resolve_calls.append(instrument)
@@ -1372,6 +1392,313 @@ class TestMultiProviderResolution:
         assert r1.provider == "CRYPTO_P"
         r2 = svc.resolve_provider_instrument(inst_equity)
         assert r2.provider == "EQUITY_P"
+
+
+# ===================================================================
+# MarketDataService — search_instruments (Phase 2A7A)
+# ===================================================================
+
+
+class TestMarketDataServiceSearch:
+    """search_instruments delegation, validation, dedup, and ordering."""
+
+    def _service(self, providers):
+        return MarketDataService(
+            providers=providers,
+            route_policy=RoutePolicy(rules=()),
+        )
+
+    def _search_provider(self, provider_id, results, *,
+                         asset_classes=frozenset({AssetClass.CRYPTO}),
+                         supports_search=True):
+        return FakeProvider(
+            provider_id=provider_id,
+            asset_classes=asset_classes,
+            supports_search=supports_search,
+            search_return=results,
+        )
+
+    # -- input validation -----------------------------------------------------
+
+    def test_rejects_empty_query(self):
+        svc = self._service({})
+        for bad in ["", "   ", "\t\n"]:
+            with pytest.raises(ValueError, match="query"):
+                svc.search_instruments(bad)
+
+    def test_rejects_non_string_query(self):
+        svc = self._service({})
+        for bad in [None, 42, ["BTC"]]:
+            with pytest.raises(TypeError, match="query"):
+                svc.search_instruments(bad)  # type: ignore[arg-type]
+
+    def test_rejects_invalid_asset_class(self):
+        svc = self._service({})
+        with pytest.raises(TypeError, match="asset_class"):
+            svc.search_instruments("btc", asset_class="CRYPTO")  # type: ignore[arg-type]
+
+    def test_rejects_invalid_limit(self):
+        svc = self._service({})
+        for bad in [0, -1, True, False, 1.5, "25"]:
+            with pytest.raises(ValueError, match="limit"):
+                svc.search_instruments("btc", limit=bad)  # type: ignore[arg-type]
+
+    # -- capability filtering -------------------------------------------------
+
+    def test_provider_without_search_capability_not_called(self):
+        ok = self._search_provider("OK", [_search_result(provider="OK")])
+        no_search = self._search_provider(
+            "NO_SEARCH", NetworkError("must not be called"),
+            supports_search=False,
+        )
+        svc = self._service({"OK": ok, "NO_SEARCH": no_search})
+        results = svc.search_instruments("btc")
+        assert len(results) == 1
+        assert results[0].provider_instrument.provider == "OK"
+        assert no_search.search_calls == []
+
+    def test_asset_class_filter_skips_non_declaring_providers(self):
+        crypto = self._search_provider(
+            "CRYPTO_P", [_search_result(provider="CRYPTO_P")],
+            asset_classes=frozenset({AssetClass.CRYPTO}),
+        )
+        equity = self._search_provider(
+            "EQUITY_P",
+            [_search_result(instrument=_equity_instrument(),
+                            provider="EQUITY_P", display_name="THYAO")],
+            asset_classes=frozenset({AssetClass.EQUITY}),
+        )
+        svc = self._service({"CRYPTO_P": crypto, "EQUITY_P": equity})
+        results = svc.search_instruments("t", asset_class=AssetClass.CRYPTO)
+        assert [r.provider_instrument.provider for r in results] == ["CRYPTO_P"]
+        assert equity.search_calls == []
+
+    def test_asset_class_filter_selects_declaring_provider(self):
+        crypto = self._search_provider("CRYPTO_P", [])
+        equity = self._search_provider(
+            "EQUITY_P",
+            [_search_result(instrument=_equity_instrument(),
+                            provider="EQUITY_P", display_name="THYAO")],
+            asset_classes=frozenset({AssetClass.EQUITY}),
+        )
+        svc = self._service({"CRYPTO_P": crypto, "EQUITY_P": equity})
+        results = svc.search_instruments("t", asset_class=AssetClass.EQUITY)
+        assert [r.provider_instrument.provider for r in results] == ["EQUITY_P"]
+        assert crypto.search_calls == []
+
+    # -- deterministic iteration ----------------------------------------------
+
+    def test_provider_iteration_sorted_by_provider_id(self):
+        order = []
+
+        def make(pid):
+            def search(query, asset_class=None):
+                order.append(pid)
+                return []
+            fp = FakeProvider(provider_id=pid, supports_search=True)
+            fp.search_instruments = search  # type: ignore[method-assign]
+            return fp
+
+        svc = self._service({
+            "ZED": make("ZED"),
+            "ALPHA": make("ALPHA"),
+            "MIKE": make("MIKE"),
+        })
+        svc.search_instruments("btc")
+        assert order == ["ALPHA", "MIKE", "ZED"]
+
+    # -- delegation -----------------------------------------------------------
+
+    def test_query_and_filter_passed_verbatim(self):
+        fp = self._search_provider("FP", [])
+        svc = self._service({"FP": fp})
+        svc.search_instruments("  btc usd ", asset_class=AssetClass.CRYPTO)
+        assert fp.search_calls == [("  btc usd ", AssetClass.CRYPTO)]
+
+    def test_no_filter_passes_none(self):
+        fp = self._search_provider("FP", [])
+        svc = self._service({"FP": fp})
+        svc.search_instruments("btc")
+        assert fp.search_calls == [("btc", None)]
+
+    def test_each_provider_called_at_most_once(self):
+        fp = self._search_provider("FP", [_search_result(provider="FP")])
+        svc = self._service({"FP": fp})
+        svc.search_instruments("btc")
+        assert len(fp.search_calls) == 1
+
+    # -- global limit ---------------------------------------------------------
+
+    def test_limit_applied_after_sorting(self):
+        inst_btc = _sample_instrument()  # canonical ID sorts before ETH
+        inst_eth = _sample_instrument(symbol="ETH", base="ETH")
+        fp = self._search_provider("FP", [
+            _search_result(instrument=inst_eth, provider="FP",
+                           display_name="ETH"),
+            _search_result(instrument=inst_btc, provider="FP",
+                           display_name="BTC"),
+        ])
+        svc = self._service({"FP": fp})
+        results = svc.search_instruments("t", limit=1)
+        assert len(results) == 1
+        assert results[0].instrument == inst_btc
+
+    def test_limit_larger_than_results_returns_all(self):
+        fp = self._search_provider("FP", [
+            _search_result(provider="FP"),
+            _search_result(instrument=_sample_instrument(symbol="ETH",
+                                                         base="ETH"),
+                           provider="FP", display_name="ETH"),
+        ])
+        svc = self._service({"FP": fp})
+        assert len(svc.search_instruments("t", limit=10)) == 2
+
+    def test_default_limit_25(self):
+        results = [
+            _search_result(
+                instrument=_sample_instrument(symbol=f"T{i:02d}",
+                                              base=f"T{i:02d}"),
+                provider="FP", display_name=f"T{i:02d}",
+            )
+            for i in range(30)
+        ]
+        fp = self._search_provider("FP", results)
+        svc = self._service({"FP": fp})
+        assert len(svc.search_instruments("t")) == 25
+
+    # -- deterministic ordering ------------------------------------------------
+
+    def test_sort_by_canonical_id_then_provider_id(self):
+        inst_btc = _sample_instrument()
+        inst_eth = _sample_instrument(symbol="ETH", base="ETH")
+        fp_a = self._search_provider("A", [
+            _search_result(instrument=inst_btc, provider="A",
+                           display_name="Beta"),
+            _search_result(instrument=inst_eth, provider="A",
+                           display_name="Alpha"),
+        ])
+        fp_b = self._search_provider("B", [
+            _search_result(instrument=inst_btc, provider="B",
+                           display_name="Alpha"),
+        ])
+        svc = self._service({"B": fp_b, "A": fp_a})
+        results = svc.search_instruments("t")
+        assert [(r.instrument.canonical_id,
+                 r.provider_instrument.provider) for r in results] == [
+            ("CRYPTO:BINANCE:SPOT:BTC-USDT", "A"),
+            ("CRYPTO:BINANCE:SPOT:BTC-USDT", "B"),
+            ("CRYPTO:BINANCE:SPOT:ETH-USDT", "A"),
+        ]
+
+    # -- deduplication --------------------------------------------------------
+
+    def test_duplicate_mapping_collapsed(self):
+        inst = _sample_instrument()
+        fp = self._search_provider("FP", [
+            _search_result(instrument=inst, provider="FP",
+                           display_name="First"),
+            _search_result(instrument=inst, provider="FP",
+                           display_name="Second"),
+        ])
+        svc = self._service({"FP": fp})
+        results = svc.search_instruments("btc")
+        assert len(results) == 1
+        assert results[0].display_name == "First"  # first occurrence kept
+
+    def test_same_instrument_from_two_providers_not_collapsed(self):
+        inst = _sample_instrument()
+        fp_a = self._search_provider("A", [
+            _search_result(instrument=inst, provider="A",
+                           display_name="A-side"),
+        ])
+        fp_b = self._search_provider("B", [
+            _search_result(instrument=inst, provider="B",
+                           display_name="B-side"),
+        ])
+        svc = self._service({"A": fp_a, "B": fp_b})
+        results = svc.search_instruments("btc")
+        assert [(r.provider_instrument.provider, r.display_name)
+                for r in results] == [("A", "A-side"), ("B", "B-side")]
+
+    # -- malformed provider output --------------------------------------------
+
+    def test_non_list_result_raises(self):
+        fp = self._search_provider("FP", {"not": "a list"})
+        svc = self._service({"FP": fp})
+        with pytest.raises(InvalidResponseError, match="FP"):
+            svc.search_instruments("btc")
+
+    def test_non_search_result_item_raises(self):
+        fp = self._search_provider("FP", ["not-a-result"])
+        svc = self._service({"FP": fp})
+        with pytest.raises(InvalidResponseError,
+                           match="InstrumentSearchResult"):
+            svc.search_instruments("btc")
+
+    def test_wrong_provider_id_raises(self):
+        fp = self._search_provider("FP", [_search_result(provider="OTHER")])
+        svc = self._service({"FP": fp})
+        with pytest.raises(InvalidResponseError, match="provider="):
+            svc.search_instruments("btc")
+
+    def test_instrument_mapping_mismatch_raises(self):
+        """Bypass ``__post_init__`` to build an inconsistent mapping."""
+        inst_btc = _sample_instrument()
+        inst_eth = _sample_instrument(symbol="ETH", base="ETH")
+        bad = InstrumentSearchResult.__new__(InstrumentSearchResult)
+        object.__setattr__(bad, "instrument", inst_btc)
+        object.__setattr__(bad, "provider_instrument",
+                           _pi(instrument=inst_eth, provider="FP"))
+        object.__setattr__(bad, "display_name", "Broken")
+        fp = self._search_provider("FP", [bad])
+        svc = self._service({"FP": fp})
+        with pytest.raises(InvalidResponseError, match="instead of"):
+            svc.search_instruments("btc")
+
+    def test_asset_class_mismatch_raises(self):
+        """CRYPTO-declaring provider returning an EQUITY result."""
+        fp = self._search_provider("FP", [
+            _search_result(instrument=_equity_instrument(), provider="FP",
+                           display_name="THYAO"),
+        ])
+        svc = self._service({"FP": fp})
+        with pytest.raises(InvalidResponseError, match="equity"):
+            svc.search_instruments("t", asset_class=AssetClass.CRYPTO)
+
+    # -- error propagation ----------------------------------------------------
+
+    def test_provider_error_propagates_unchanged(self):
+        fp = self._search_provider("FP", NetworkError("boom"))
+        svc = self._service({"FP": fp})
+        with pytest.raises(NetworkError, match="boom"):
+            svc.search_instruments("btc")
+
+    def test_non_market_data_exception_propagates(self):
+        fp = self._search_provider("FP", RuntimeError("kaboom"))
+        svc = self._service({"FP": fp})
+        with pytest.raises(RuntimeError, match="kaboom"):
+            svc.search_instruments("btc")
+
+    def test_later_providers_not_called_after_error(self):
+        boom = self._search_provider("AAA", NetworkError("boom"))
+        after = self._search_provider("ZZZ", [])
+        svc = self._service({"ZZZ": after, "AAA": boom})
+        with pytest.raises(NetworkError):
+            svc.search_instruments("btc")
+        assert after.search_calls == []
+
+    # -- no eligible provider -------------------------------------------------
+
+    def test_no_search_capable_provider_returns_empty(self):
+        fp = self._search_provider("FP", NetworkError("never called"),
+                                   supports_search=False)
+        svc = self._service({"FP": fp})
+        assert svc.search_instruments("btc") == []
+        assert fp.search_calls == []
+
+    def test_empty_registry_returns_empty(self):
+        svc = self._service({})
+        assert svc.search_instruments("btc") == []
 
 
 # ===================================================================

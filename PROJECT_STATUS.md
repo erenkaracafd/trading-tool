@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-14
-**Base commit:** `main` at `25feef643df7a3200adcb1ad4e12988cb7c2e3f0`
+**Dated:** 2026-08-15
+**Base commit:** `main` at `9f0b3851dc75fca398d253316702dae0be882a4e`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1165 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1267 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -38,6 +38,11 @@
   (legacy `DataFetcher` plus `CcxtCryptoProvider`).
 - Deterministic routing and service: `trade_tool/market_data/service.py`
   (`RoutePolicy`, `RouteRule`, `MarketDataService`, `DEFAULT_ROUTE_POLICY`).
+- Deterministic service-level instrument search (Phase 2A7A):
+  `MarketDataService.search_instruments` — capability-gated delegation to
+  registered providers with per-result validation, exact-mapping
+  deduplication, deterministic ordering, and a single global limit.
+  Foundation capability only; not wired into any UI.
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -66,8 +71,9 @@ equities at this checkpoint.
 - No authoritative equity holiday calendar, session-aware freshness, or gap derivation
   exists: `sessions.py` provides conservative weekday templates only, and
   `MarketDataService` enriches timing metadata for known 24/7 venues only.
-- No service-level search delegation exists (`MarketDataService` defers search), and no
-  dynamic watchlist UI or persistence exists.
+- Service-level search delegation now exists (`MarketDataService.search_instruments`)
+  as a foundation capability; search remains not user-visible, and no dynamic
+  watchlist UI or persistence exists.
 - No data-result caching, rate-budget, or scanner orchestration exists.
 - Live-provider behavior is not covered by the offline CI suite; all provider tests
   use injected fakes.
@@ -79,8 +85,8 @@ equities at this checkpoint.
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
 
 - Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
-  universes (the implemented 2A3A–D slices cover routing/service/compatibility wiring
-  only).
+  universes (the implemented 2A3A–D and 2A7A slices cover routing/service/compatibility
+  wiring and service-level search delegation only).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
@@ -95,6 +101,8 @@ requires an explicit planning decision (issue or ADR) before implementation may 
 The repository runs a bounded unattended issue-to-PR queue — see
 [`tools/automation/README.md`](tools/automation/README.md) for full mechanics:
 
+- Automation V2.1 is merged (PR #23): Pro-only model pin, bounded spend per run,
+  optional shutdown.
 - Only issues labelled `automation-ready` are selected, lowest-numbered first.
 - Work is bounded: `max_issues_per_run = 3`, stops when the queue is empty or paused.
 - Fail-closed by design: dirty tree, missing tools, ambiguous state, or any validation

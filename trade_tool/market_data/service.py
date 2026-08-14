@@ -1,6 +1,7 @@
 """Market-data service — routing, resolution, and data-fetch orchestration.
 
 Phase 2A3A: ``RouteRule``, ``RoutePolicy``, and ``MarketDataService``.
+Phase 2A7A: deterministic service-level instrument search.
 No concrete provider imports.  No string-parsing compatibility layer.
 """
 
@@ -14,6 +15,7 @@ from trade_tool.instruments import (
     AdjustmentPolicy,
     AssetClass,
     Instrument,
+    InstrumentSearchResult,
     ProviderInstrument,
     Timeframe,
 )
@@ -241,13 +243,15 @@ class MarketDataService:
       non-empty candle set, ``last_candle_time`` consistency) before use.
     * Enrich timing metadata (candle completion, freshness, gaps) for
       known 24/7 venues on an immutable wrapper.
+    * Delegate ``search_instruments`` to capability-declared providers in
+      deterministic order, validating, deduplicating, and sorting results.
     * Propagate provider errors without translation.
 
     Non-responsibilities (deferred):
 
     * Data-result caching (Phase 2A3+).
     * Session-awareness for non-24/7 venues (Phase 2A5+).
-    * Search delegation.
+    * Search-result caching.
     * Provider fallback.
     * String-symbol parsing.
     * Any knowledge of ``WATCHLIST`` or concrete providers.
@@ -466,6 +470,139 @@ class MarketDataService:
         provider_id = self._route_policy.select_provider(instrument)
         self._get_provider(provider_id)  # validate existence
         return self._resolve_provider_instrument(instrument, provider_id)
+
+    def search_instruments(
+        self,
+        query: str,
+        asset_class: AssetClass | None = None,
+        limit: int = 25,
+    ) -> list[InstrumentSearchResult]:
+        """Search capability-declared providers for *query*.
+
+        Providers are consulted in deterministic ``provider_id`` order.
+        Only providers whose capabilities declare ``supports_search`` are
+        called; when *asset_class* is supplied, providers that do not
+        declare it are skipped.  *query* and *asset_class* are passed
+        through verbatim, and each eligible provider is called at most
+        once.  Every returned item is validated (type, provider identity,
+        instrument/mapping consistency, asset-class filter) before results
+        are deduplicated on ``(canonical_id, provider_id)``, sorted by
+        canonical ID, provider ID, then display name, and truncated to a
+        single global *limit*.
+
+        Args:
+            query: Search text (non-empty; passed to providers unchanged).
+            asset_class: Optional asset-class filter.
+            limit: Maximum number of results to return.
+
+        Returns:
+            Validated, deduplicated, sorted search results (at most
+            *limit* entries).
+
+        Raises:
+            TypeError: invalid argument types.
+            ValueError: *query* is empty/whitespace-only or *limit* is not
+                a positive integer.
+            InvalidResponseError: provider returned a non-list result, a
+                non-``InstrumentSearchResult`` item, an item whose
+                provider or instrument mapping does not match, or an item
+                violating the requested asset-class filter.
+            ``MarketDataError`` subclasses: propagated from providers.
+        """
+        # -- argument validation ----------------------------------------------
+        if not isinstance(query, str):
+            raise TypeError(
+                f"query must be str, got {type(query).__name__!r}"
+            )
+        if not query.strip():
+            raise ValueError(
+                f"query must be a non-empty string, got {query!r}"
+            )
+        if asset_class is not None and not isinstance(asset_class, AssetClass):
+            raise TypeError(
+                f"asset_class must be AssetClass or None, "
+                f"got {type(asset_class).__name__!r}"
+            )
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError(
+                f"limit must be a positive int, got {limit!r}"
+            )
+
+        # -- collect and validate provider results ----------------------------
+        results: list[InstrumentSearchResult] = []
+        for provider_id in sorted(self._providers):
+            capabilities = self._providers[provider_id].capabilities
+            if not capabilities.supports_search:
+                continue
+            if (
+                asset_class is not None
+                and asset_class not in capabilities.asset_classes
+            ):
+                continue
+
+            # Provider exceptions propagate unchanged — no retry, no
+            # fallback, no silent partial results.
+            provider_results = self._providers[provider_id].search_instruments(
+                query, asset_class
+            )
+
+            if not isinstance(provider_results, list):
+                raise InvalidResponseError(
+                    f"Provider {provider_id!r} returned "
+                    f"{type(provider_results).__name__!r} instead of a "
+                    f"list of search results"
+                )
+            for item in provider_results:
+                if not isinstance(item, InstrumentSearchResult):
+                    raise InvalidResponseError(
+                        f"Provider {provider_id!r} returned a search item "
+                        f"of type {type(item).__name__!r}, expected "
+                        f"InstrumentSearchResult"
+                    )
+                if item.provider_instrument.provider != provider_id:
+                    raise InvalidResponseError(
+                        f"Provider {provider_id!r} returned a search "
+                        f"result with provider="
+                        f"{item.provider_instrument.provider!r}"
+                    )
+                if item.provider_instrument.instrument != item.instrument:
+                    raise InvalidResponseError(
+                        f"Provider {provider_id!r} returned a search "
+                        f"result whose ProviderInstrument maps "
+                        f"{item.provider_instrument.instrument.canonical_id!r} "
+                        f"instead of {item.instrument.canonical_id!r}"
+                    )
+                if (
+                    asset_class is not None
+                    and item.instrument.asset_class != asset_class
+                ):
+                    raise InvalidResponseError(
+                        f"Provider {provider_id!r} returned a "
+                        f"{item.instrument.asset_class.value!r} instrument "
+                        f"for a {asset_class.value!r} search"
+                    )
+                results.append(item)
+
+        # -- deduplicate exact provider mappings ------------------------------
+        seen: set[tuple[str, str]] = set()
+        deduped: list[InstrumentSearchResult] = []
+        for item in results:
+            key = (
+                item.instrument.canonical_id,
+                item.provider_instrument.provider,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(item)
+
+        # -- deterministic ordering + global limit ----------------------------
+        deduped.sort(key=lambda r: (
+            r.instrument.canonical_id,
+            r.provider_instrument.provider,
+            r.display_name,
+        ))
+        return deduped[:limit]
 
     # -- internal -------------------------------------------------------------
 
