@@ -58,7 +58,8 @@ equities at this checkpoint.
 
 ## Truthful limitations (verified at this checkpoint)
 
-- Twelve Data adapter is daily (`1d`) only; XIST is an end-of-day market.
+- Twelve Data adapter is daily (`1d`) only; Twelve Data's current
+  zero-cost/free-validation access for XIST is treated as EOD/daily.
 - Only the official XIST trial symbol (`THYAO`) was intended for free validation of the
   Twelve Data plan (Issue #8 decision record); no paid-plan assumptions belong here.
 - `RAW` and `SPLIT_ADJUSTED` are mapped; `TOTAL_RETURN` is unsupported.

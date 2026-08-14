@@ -1911,7 +1911,7 @@ slice names differ, this mapping is authoritative:
 | 2A3 Dynamic instrument/watchlist selection | 2A3A routing service (`fc3c8c2`), 2A3B CCXT provider (`2cc33c7`), 2A3C pipeline routing (`be5b4b1`), 2A3D CLI/Streamlit wiring (`cfd71f3`) | **Partial.** Routing/service/compatibility wiring only. Search, dynamic watchlists, scan universes are NOT implemented |
 | 2A4 Market sessions and capabilities | 2A4A timing/freshness contracts (`97558fb`), 2A4B service enrichment (`b79dfe6`, `7382d24`; PRs #3/#5), 2A4C remove CCXT timing guesses (`6ca260b`; PR #7) | **Partial.** 24/7 timing/freshness implemented. Session-aware freshness for non-24/7 venues (holidays, half-days) NOT implemented |
 | 2A5 First equity provider | 2A5A Twelve Data daily equity adapter (`a5e617f`; PR #9), 2A5B equity session metadata (`674d305`; PR #11) | **Partial.** Daily-only adapter; intraday equity history (original scorecard: mandatory) NOT implemented — documented deviation in `PHASE_2A0_DESIGN.md` |
-| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`b485445`; PR #19) | **Partial.** Offline characterization complete. Original 2A6's search + dynamic watchlist UI integration NOT implemented |
+| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`25feef6`; PR #19, head commit `b485445`) | **Partial.** Offline characterization complete. Original 2A6's search + dynamic watchlist UI integration NOT implemented |
 
 Automation infrastructure is orthogonal: PRs #13 (MVP) and #17 (V2) built the bounded
 unattended issue queue (see Automation Governance below).
@@ -1952,12 +1952,14 @@ the full operating manual. Its governance rules:
   `pytest` suite and `compileall` must pass, the protected `trades.json` hash must be
   unchanged, and the head SHA must be re-verified immediately before merging.
 * Protected paths — including `.github/**`, `.claude/**`, `CLAUDE.md`,
-  `ARCHITECTURE.md`, dependency files, and `tools/automation/**` — are never
-  auto-merged. A PR touching a protected path stops at `READY_FOR_HUMAN`; human
-  review/merge is required.
+  `ARCHITECTURE.md`, dependency files, and `tools/automation/**` — may be modified
+  when an explicitly approved issue allows it, but they are never auto-merged. A PR
+  touching a protected path stops at `READY_FOR_HUMAN`; human review and merge are
+  required.
 * Automation changes workflow mechanics only. It never changes architectural authority,
-  trading semantics, or any rule in this document. This document (like all protected
-  paths) cannot be modified by the unattended queue.
+  trading semantics, or any rule in this document. The unattended queue touches
+  protected paths only when an explicitly approved issue authorizes the change; the
+  merge of such PRs always remains a human decision.
 
 ## 40. Final Principle
 

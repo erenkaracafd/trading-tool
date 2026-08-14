@@ -5,8 +5,10 @@
 **Historical baseline:** commit `c4d5c48`, 299 tests, clean tree
 **Implementation checkpoint (2026-08-14):** `main` at `25feef6`, 1165 tests passing — see §31 "Implementation Status and Errata" and [`PROJECT_STATUS.md`](PROJECT_STATUS.md)
 
-> This document is the approved Phase 2A design contract. Sections 1–30 are the
-> historical baseline as approved at `c4d5c48`; §31 records implementation status and
+> This document is the approved Phase 2A design contract. Sections 1–30 preserve the
+> historical contract as approved at `c4d5c48`, except for explicitly labelled
+> post-baseline amendments (e.g. §24.1 and ADR-14, added by later implementation
+> slices — they did not exist at `c4d5c48`). §31 records implementation status and
 > errata verified against the current codebase and git history.
 
 ---
@@ -879,8 +881,10 @@ references recorded there:
 
 **Selection rationale (from Issue #8):** start on Twelve Data Basic at **$0** as the
 validation runway; validate with US equities and Twelve Data's official XIST trial
-symbol `THYAO`; XIST is treated as EOD/daily, never real-time; any plan upgrade is a
-later, explicit business decision.
+symbol `THYAO`; Twelve Data's current zero-cost/free-validation access for XIST is
+treated as EOD/daily, never real-time (this is a statement about the current access
+tier, not about the exchange itself); any plan upgrade is a later, explicit business
+decision.
 
 **Honest deviation from this scorecard:** the original scorecard marked
 **Intraday OHLCV (≥1 year) as MANDATORY**. The zero-cost validation runway selected a
@@ -1062,8 +1066,9 @@ and no application feature can select an equity.
 **Behaviour changed:** Users search and add instruments without editing code.
 
 **Implementation status:** PARTIAL, implemented as slices **2A6A–B** — offline
-multi-market characterization only (`2c14ab3` routing characterization, `b485445`
-discovery/identity/adjustment characterization; PRs #15/#19). The original 2A6 goals
+multi-market characterization only (`2c14ab3` routing characterization,
+`25feef6` discovery/identity/adjustment characterization; PRs #15/#19, 2A6B head
+commit `b485445`). The original 2A6 goals
 (symbol search integrated into Streamlit, dynamic watchlist persistence) are **not
 implemented**: no Streamlit search UI exists, and no watchlist persistence store
 exists.
@@ -1230,8 +1235,10 @@ exists.
 daily-only adapter (see §24.1 and Issue #8 / PR #9).
 
 **Why:** A zero-cost validation runway with US equities and Twelve Data's official XIST
-trial symbol (`THYAO`), with XIST treated as EOD/daily. A paid intraday plan was
-explicitly deferred to a later business decision.
+trial symbol (`THYAO`), with Twelve Data's current zero-cost/free-validation XIST
+access treated as EOD/daily (a statement about the access tier, not about the
+exchange itself). A paid intraday plan was explicitly deferred to a later business
+decision.
 
 **Amendment to the approved scorecard (§24):** the original scorecard marked
 **Intraday OHLCV (≥1 year) as MANDATORY**. The implemented adapter is daily (`1d`)
@@ -1281,7 +1288,7 @@ facts are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 | 2A4A–C timing/session foundation | `97558fb` (direct commit), `b79dfe6` (PR #3), `7382d24` (PR #5), `6ca260b` (PR #7) | PARTIAL | `timing.py` (24/7) + service enrichment for known 24/7 venues. Session-aware freshness for non-24/7 venues NOT implemented |
 | 2A5A Twelve Data adapter | `a5e617f` (PR #9) | PARTIAL | Daily (`1d`) only — see §24.1 deviation. Not wired into application selection; no `DEFAULT_ROUTE_POLICY` route |
 | 2A5B equity session metadata | `674d305` (PR #11) | PARTIAL | Conservative weekday templates for XIST/XNAS/XNYS; holidays/half-days not represented |
-| 2A6A–B offline characterization | `2c14ab3` (PR #15), `b485445` (PR #19) | PARTIAL | `test_multi_market_characterization.py`, `test_multi_market_discovery_characterization.py`; fully offline. Search/watchlist UI integration (original 2A6) NOT implemented |
+| 2A6A–B offline characterization | `2c14ab3` (PR #15), `25feef6` (PR #19, head commit `b485445`) | PARTIAL | `test_multi_market_characterization.py`, `test_multi_market_discovery_characterization.py`; fully offline. Search/watchlist UI integration (original 2A6) NOT implemented |
 
 **Reconciliation of §2 constraints (what changed since design time):**
 
@@ -1304,8 +1311,10 @@ facts are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 * Phase 2A is not complete (see the outstanding items in `PROJECT_STATUS.md`).
 
 **Historical baselines preserved:** the design contract (Sections 1–30, `c4d5c48`,
-299 tests) remains the approved Phase 2A baseline; its wording is historical where it
-no longer matches the code, and the current baseline lives in `PROJECT_STATUS.md`.
+299 tests) remains the approved Phase 2A baseline, except for the explicitly labelled
+post-baseline amendments (e.g. §24.1 and ADR-14), which did not exist at `c4d5c48`.
+The original wording is historical where it no longer matches the code, and the
+current baseline lives in `PROJECT_STATUS.md`.
 
 ---
 
