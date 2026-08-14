@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import urllib.error
@@ -26,11 +27,13 @@ from tools.automation.orchestrator import (
     FsAdapter,
     GhAdapter,
     GitAdapter,
+    Issue,
     LockError,
     Orchestrator,
     POLICY_PATH,
     Policy,
     RunState,
+    ShutdownPlan,
     StateError,
     StateTransitionError,
     StartupError,
@@ -38,12 +41,15 @@ from tools.automation.orchestrator import (
     SubprocessRunner,
     TERMINAL_STATES,
     TRANSITIONS,
+    _model_usage_block_reason,
     _parse_claude_stream,
     _parse_name_with_owner,
     _parse_pr_list,
     _parse_pr_view,
+    _render_budget,
     _trading_reviewer_verdict,
     load_policy,
+    shutdown_plan,
 )
 
 SHA = "ab" * 20  # 40-char hex head SHA
@@ -70,11 +76,34 @@ PAUSE_ISSUE_CMD = gh_cmd(
     "--limit", "1", "--json", "number",
 )
 
+# V2.1: the successful result event MUST carry non-empty model-usage evidence
+# proving Pro-only execution (the installed Claude Code 2.1.227 result schema
+# carries `modelUsage`; `model_usage` is also accepted defensively).
 CLAUDE_STREAM = (
     '{"type":"system","subtype":"init","session_id":"sess_abc123","cwd":"/tmp"}\n'
     '{"type":"result","subtype":"success","is_error":false,"session_id":"sess_abc123",'
-    '"total_cost_usd":0.42,"num_turns":3}\n'
+    '"total_cost_usd":0.42,"num_turns":3,'
+    '"modelUsage":{"deepseek-v4-pro[1m]":{'
+    '"model":"deepseek-v4-pro[1m]","input_tokens":42,"output_tokens":7}}}\n'
 )
+
+PRIMARY_MODEL = "deepseek-v4-pro[1m]"
+AUXILIARY_MODEL = "deepseek-v4-pro"
+FORBIDDEN_SUBSTRING = "flash"
+PER_CALL_BUDGET = 10.0
+TOTAL_RUN_BUDGET = 40.0
+
+# The exact six environment overrides every owned `claude -p` child receives.
+CLAUDE_ENV_OVERRIDES = {
+    "ANTHROPIC_MODEL": PRIMARY_MODEL,
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": AUXILIARY_MODEL,
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": AUXILIARY_MODEL,
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": AUXILIARY_MODEL,
+    "ANTHROPIC_SMALL_FAST_MODEL": AUXILIARY_MODEL,
+    "CLAUDE_CODE_SUBAGENT_MODEL": AUXILIARY_MODEL,
+}
+
+START_PS1 = Path(__file__).resolve().parents[1] / "tools" / "automation" / "start.ps1"
 
 PROTECTED_PATHS = [
     ".github/**",
@@ -110,7 +139,7 @@ class RaisingRunner:
         self._exc = exc
         self.calls = []
 
-    def run(self, args, cwd=None, timeout=None):
+    def run(self, args, cwd=None, timeout=None, env=None):
         self.calls.append((tuple(str(a) for a in args), cwd, timeout))
         raise self._exc
 
@@ -120,7 +149,10 @@ class FakeCommandRunner:
 
     Exact-argument-key first, then longest registered prefix; list values are
     popped in call order. Any unexpected call raises AssertionError so an
-    under-scripted test fails loudly instead of silently passing.
+    under-scripted test fails loudly instead of silently passing. The child
+    environment passed for each call is recorded in the parallel ``self.envs``
+    list so tests can assert the Pro-only env pin without disturbing the
+    ``(key, cwd, timeout)`` 3-tuples in ``self.calls``.
     """
 
     def __init__(self, script=None):
@@ -128,10 +160,12 @@ class FakeCommandRunner:
         for key, results in (script or {}).items():
             self._script[tuple(str(a) for a in key)] = list(results)
         self.calls = []  # list of (key, cwd, timeout)
+        self.envs = []  # parallel list: env dict (or None) per call
 
-    def run(self, args, cwd=None, timeout=None):
+    def run(self, args, cwd=None, timeout=None, env=None):
         key = tuple(str(a) for a in args)
         self.calls.append((key, cwd, timeout))
+        self.envs.append(env)
         results = self._match(key)
         if results is None or not results:
             raise AssertionError(
@@ -169,6 +203,9 @@ def make_policy(tmp_path: Path, trades_content: bytes = b'{"portfolio": {}}', **
         "queue_label": "automation-ready",
         "pause_label": "automation-paused",
         "permission_mode": "auto",
+        "primary_model": PRIMARY_MODEL,
+        "auxiliary_model": AUXILIARY_MODEL,
+        "forbidden_model_substring": FORBIDDEN_SUBSTRING,
         "claude_timeout_seconds": 60,
         "max_turns": 100,
         "max_corrections": 2,
@@ -180,6 +217,8 @@ def make_policy(tmp_path: Path, trades_content: bytes = b'{"portfolio": {}}', **
         "python_executable": ".venv/Scripts/python.exe",
         "protected_paths": list(PROTECTED_PATHS),
         "protected_trades_hash": hashlib.sha256(trades_content).hexdigest(),
+        "max_budget_usd": PER_CALL_BUDGET,
+        "total_run_budget_usd": TOTAL_RUN_BUDGET,
     }
     base.update(overrides)
     return Policy.from_dict(base)
@@ -335,6 +374,8 @@ def build(
     sleep=None,
     which=None,
     runner=None,
+    per_call_budget_usd: float | None = None,
+    total_run_budget_usd: float | None = None,
 ):
     """Construct an orchestrator with fakes; returns (orch, runner, lines, state_dir)."""
     root = tmp_path / "repo"
@@ -351,6 +392,8 @@ def build(
         which_fn=which if which is not None else (lambda name: f"/fake/{name}"),
         review_request=review,
         print_fn=lines.append,
+        per_call_budget_usd=per_call_budget_usd,
+        total_run_budget_usd=total_run_budget_usd,
     )
     return orch, fake_runner, lines, state_dir
 
@@ -439,7 +482,11 @@ class TestPolicy:
         assert policy.max_issues_per_run == 3
         assert policy.stop_when_queue_empty is True
         assert policy.claude_heartbeat_seconds == 30
-        assert policy.max_budget_usd is None
+        assert policy.primary_model == PRIMARY_MODEL
+        assert policy.auxiliary_model == AUXILIARY_MODEL
+        assert policy.forbidden_model_substring == FORBIDDEN_SUBSTRING
+        assert policy.max_budget_usd == PER_CALL_BUDGET
+        assert policy.total_run_budget_usd == TOTAL_RUN_BUDGET
         assert policy.reviewer_model is None
 
     def test_missing_required_key_rejected(self):
@@ -528,15 +575,86 @@ class TestPolicy:
     def test_optional_overrides_accepted(self):
         data = make_policy_d()
         data["max_budget_usd"] = 5000
+        data["total_run_budget_usd"] = 6000
         data["reviewer_model"] = "gpt-4.1-mini"
         policy = Policy.from_dict(data)
         assert policy.max_budget_usd == 5000
+        assert policy.total_run_budget_usd == 6000
         assert policy.reviewer_model == "gpt-4.1-mini"
 
-    def test_null_budget_means_feature_off(self):
+    def test_null_budget_rejected(self):
+        # V2.1: budgets are mandatory; null no longer means "feature off".
         data = make_policy_d()
         data["max_budget_usd"] = None
-        assert Policy.from_dict(data).max_budget_usd is None
+        with pytest.raises(ConfigError, match="max_budget_usd"):
+            Policy.from_dict(data)
+
+    def test_blank_primary_model_rejected(self):
+        data = make_policy_d()
+        data["primary_model"] = "   "
+        with pytest.raises(ConfigError, match="non-empty"):
+            Policy.from_dict(data)
+
+    def test_blank_auxiliary_model_rejected(self):
+        data = make_policy_d()
+        data["auxiliary_model"] = ""
+        with pytest.raises(ConfigError, match="non-empty"):
+            Policy.from_dict(data)
+
+    def test_blank_forbidden_substring_rejected(self):
+        data = make_policy_d()
+        data["forbidden_model_substring"] = "  "
+        with pytest.raises(ConfigError, match="non-empty"):
+            Policy.from_dict(data)
+
+    def test_primary_model_containing_forbidden_substring_rejected(self):
+        data = make_policy_d()
+        data["primary_model"] = "deepseek-v4-flash"
+        with pytest.raises(ConfigError, match="forbidden"):
+            Policy.from_dict(data)
+
+    def test_auxiliary_model_containing_forbidden_substring_rejected(self):
+        data = make_policy_d()
+        data["auxiliary_model"] = "flash-pro"
+        with pytest.raises(ConfigError, match="forbidden"):
+            Policy.from_dict(data)
+
+    def test_forbidden_substring_check_is_case_insensitive(self):
+        data = make_policy_d()
+        data["primary_model"] = "deepseek-v4-Flash"
+        with pytest.raises(ConfigError, match="forbidden"):
+            Policy.from_dict(data)
+
+    def test_missing_model_key_rejected(self):
+        data = make_policy_d()
+        del data["primary_model"]
+        with pytest.raises(ConfigError, match="missing"):
+            Policy.from_dict(data)
+
+    def test_missing_total_run_budget_key_rejected(self):
+        data = make_policy_d()
+        del data["total_run_budget_usd"]
+        with pytest.raises(ConfigError, match="missing"):
+            Policy.from_dict(data)
+
+    def test_total_run_budget_non_positive_rejected(self):
+        data = make_policy_d()
+        data["total_run_budget_usd"] = 0
+        with pytest.raises(ConfigError, match="total_run_budget_usd"):
+            Policy.from_dict(data)
+
+    def test_total_run_budget_infinite_rejected(self):
+        data = make_policy_d()
+        data["total_run_budget_usd"] = float("inf")
+        with pytest.raises(ConfigError, match="total_run_budget_usd"):
+            Policy.from_dict(data)
+
+    def test_per_call_exceeding_total_run_rejected(self):
+        data = make_policy_d()
+        data["max_budget_usd"] = 50.0
+        data["total_run_budget_usd"] = 10.0
+        with pytest.raises(ConfigError, match="must not exceed"):
+            Policy.from_dict(data)
 
     def test_load_policy_from_file(self, tmp_path):
         path = tmp_path / "policy.json"
@@ -562,6 +680,9 @@ def make_policy_d() -> dict:
         "queue_label": "automation-ready",
         "pause_label": "automation-paused",
         "permission_mode": "auto",
+        "primary_model": PRIMARY_MODEL,
+        "auxiliary_model": AUXILIARY_MODEL,
+        "forbidden_model_substring": FORBIDDEN_SUBSTRING,
         "claude_timeout_seconds": 60,
         "max_turns": 100,
         "max_corrections": 2,
@@ -573,6 +694,8 @@ def make_policy_d() -> dict:
         "python_executable": ".venv/Scripts/python.exe",
         "protected_paths": list(PROTECTED_PATHS),
         "protected_trades_hash": "ab" * 32,
+        "max_budget_usd": PER_CALL_BUDGET,
+        "total_run_budget_usd": TOTAL_RUN_BUDGET,
     }
 
 
@@ -1570,10 +1693,12 @@ class TestClaudeInvocation:
 
         class HeartbeatRunner(FakeCommandRunner):
             def run_with_heartbeat(
-                self, args, cwd=None, timeout=None, *, heartbeat_seconds, heartbeat
+                self, args, cwd=None, timeout=None, *,
+                heartbeat_seconds, heartbeat, env=None
             ):
                 key = tuple(str(a) for a in args)
                 self.calls.append((key, cwd, timeout))
+                self.envs.append(env)
                 assert heartbeat_seconds == 30
                 heartbeat(30.2)
                 results = self._match(key)
@@ -1582,7 +1707,10 @@ class TestClaudeInvocation:
         runner = HeartbeatRunner(script)
         orch, _, lines, _ = build(tmp_path, script, runner=runner)
         assert orch.run(once=True) == 0
-        assert any("claude still running (30s elapsed)" in line for line in lines)
+        assert any(
+            "claude still running (30s elapsed; cumulative spend $0.00)" in line
+            for line in lines
+        )
 
     def test_claude_invoked_with_argument_array_no_shell(self, tmp_path):
         orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
@@ -1599,7 +1727,11 @@ class TestClaudeInvocation:
         assert "--bare" not in key and "--bypassPermissions" not in key
 
     def test_exact_claude_argv_with_verbose(self, tmp_path):
-        """The full documented argv, asserted exactly (finding 3)."""
+        """The full documented argv, asserted exactly (finding 3).
+
+        V2.1: `--model <primary>` and `--max-budget-usd <cap>` are always
+        present (Pro-only pin + bounded spend; no fallback, never unlimited).
+        """
         orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
         assert orch.run(once=True) == 0
         claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
@@ -1609,14 +1741,41 @@ class TestClaudeInvocation:
             "--output-format", "stream-json",
             "--verbose",
             "--max-turns", "100",
+            "--model", PRIMARY_MODEL,
+            "--max-budget-usd", _render_budget(PER_CALL_BUDGET),
         ]
         # The runner was given the repository root as cwd and the policy timeout.
         claude_record = [c for c in runner.calls if c[0][0] == "claude"][0]
         assert claude_record[1] == (tmp_path / "repo").resolve()
         assert claude_record[2] == 60
 
+    def test_model_flag_always_present_including_corrections(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
+        review, calls = echoing_review(
+            verdict="CHANGES_REQUESTED", blockers=("fix the fee bug",)
+        )
+        approve, _ = echoing_review(verdict="APPROVE")
+
+        def two_stage_review(api_key, payload, timeout):
+            if len(calls) == 0:
+                return review(api_key, payload, timeout)
+            return approve(api_key, payload, timeout)
+
+        script = happy_script(tmp_path / "repo", n_rounds=2)
+        _advance_shas(script, (SHA, OTHER_SHA))
+        orch, runner, _, _ = build(tmp_path, script, review=two_stage_review)
+        assert orch.run(once=True) == 0
+        claude_calls = [c[0] for c in runner.calls if c[0][0] == "claude"]
+        assert len(claude_calls) == 2  # initial + correction
+        for call in claude_calls:
+            idx = call.index("--model")
+            assert call[idx + 1] == PRIMARY_MODEL
+            assert "flash" not in " ".join(call).lower()
+
     def test_budget_flag_passed_when_configured(self, tmp_path):
-        policy = make_policy(tmp_path, max_budget_usd=5000)
+        policy = make_policy(
+            tmp_path, max_budget_usd=5000, total_run_budget_usd=6000
+        )
         orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"), policy=policy)
         assert orch.run(once=True) == 0
         claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
@@ -1624,7 +1783,9 @@ class TestClaudeInvocation:
         assert "5000" in claude_call
 
     def test_budget_flag_integer_rendered_without_decimal(self, tmp_path):
-        policy = make_policy(tmp_path, max_budget_usd=5000.0)
+        policy = make_policy(
+            tmp_path, max_budget_usd=5000.0, total_run_budget_usd=6000
+        )
         orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"), policy=policy)
         assert orch.run(once=True) == 0
         claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
@@ -1639,11 +1800,13 @@ class TestClaudeInvocation:
         idx = claude_call.index("--max-budget-usd")
         assert claude_call[idx + 1] == "1.25"
 
-    def test_no_budget_flag_when_unset(self, tmp_path):
+    def test_budget_flag_always_present_never_unlimited(self, tmp_path):
+        # V2.1: the flag is mandatory; an unattended run is never unbounded.
         orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
         assert orch.run(once=True) == 0
         claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
-        assert "--max-budget-usd" not in claude_call
+        idx = claude_call.index("--max-budget-usd")
+        assert claude_call[idx + 1] == _render_budget(PER_CALL_BUDGET)
         assert "--set-token-budget" not in claude_call
 
     def test_session_id_recorded_in_state(self, tmp_path):
@@ -1676,11 +1839,11 @@ class TestClaudeInvocation:
         script[("claude",)] = [fail(0)]  # unused: runner raises instead
 
         class TimeoutRunner(FakeCommandRunner):
-            def run(self, args, cwd=None, timeout=None):
+            def run(self, args, cwd=None, timeout=None, env=None):
                 key = tuple(str(a) for a in args)
                 if key[0] == "claude":
                     raise CommandTimeoutError("claude timed out")
-                return super().run(args, cwd=cwd, timeout=timeout)
+                return super().run(args, cwd=cwd, timeout=timeout, env=env)
 
         orch, runner, lines, state_dir = build(tmp_path, script, runner=TimeoutRunner(script))
         assert orch.run(once=True) == 2
@@ -1743,11 +1906,11 @@ class TestClaudeInvocation:
         script[("claude",)] = [fail(0)]
 
         class ErrorRunner(FakeCommandRunner):
-            def run(self, args, cwd=None, timeout=None):
+            def run(self, args, cwd=None, timeout=None, env=None):
                 key = tuple(str(a) for a in args)
                 if key[0] == "claude":
                     raise CommandError("cannot run claude")
-                return super().run(args, cwd=cwd, timeout=timeout)
+                return super().run(args, cwd=cwd, timeout=timeout, env=env)
 
         orch, runner, _, _ = build(tmp_path, script, runner=ErrorRunner(script))
         assert orch.run(once=True) == 2
@@ -2507,12 +2670,15 @@ class TestSecretsAndLogs:
     def test_state_and_logs_redact_token_like_values(self, tmp_path):
         secret_gh = "gho_AbCdEfGhIjKlM123456789"
         secret_key = "api_key=super-secret-value-12345"
-        # Strict stream parsing requires a successful final result event.
+        # Strict stream parsing requires a successful final result event
+        # carrying Pro-only model-usage evidence.
         secret_stream = (
             f'{{"type":"system","subtype":"init","session_id":"sess_sec","cwd":"/tmp"}}\n'
             f'{{"type":"note","note":"{secret_gh} {secret_key}"}}\n'
             '{"type":"result","subtype":"success","is_error":false,'
-            '"session_id":"sess_sec","total_cost_usd":0.01,"num_turns":1}\n'
+            '"session_id":"sess_sec","total_cost_usd":0.01,"num_turns":1,'
+            '"modelUsage":{"deepseek-v4-pro[1m]":{"model":"deepseek-v4-pro[1m]",'
+            '"input_tokens":1}}}\n'
         )
         script = happy_script(tmp_path / "repo")
         script[("claude",)] = [ok(secret_stream)]
@@ -2568,3 +2734,542 @@ class TestMain:
         assert policy.auto_merge is True
         assert policy.max_issues_per_run == 3
         assert policy.stop_when_queue_empty is True
+        assert policy.primary_model == PRIMARY_MODEL
+        assert policy.auxiliary_model == AUXILIARY_MODEL
+        assert policy.forbidden_model_substring == FORBIDDEN_SUBSTRING
+        assert policy.max_budget_usd == PER_CALL_BUDGET
+        assert policy.total_run_budget_usd == TOTAL_RUN_BUDGET
+
+
+# ===================================================================
+# V2.1: model-usage evidence gate (fail closed)
+# ===================================================================
+
+PRO_USAGE = (
+    '{"deepseek-v4-pro[1m]":{"model":"deepseek-v4-pro[1m]",'
+    '"input_tokens":42,"output_tokens":7}}'
+)
+
+
+def _run_with_claude_stream(tmp_path, stream_text):
+    """Run a full happy-issue run whose single claude call returns stream_text.
+
+    Returns (exit_code, state_dir).
+    """
+    script = happy_script(tmp_path / "repo")
+    script[("claude",)] = [ok(stream_text)]
+    orch, runner, _, state_dir = build(tmp_path, script)
+    code = orch.run(once=True)
+    return code, state_dir
+
+
+def _usage_stream(usage: str, key: str = "modelUsage") -> str:
+    """Successful result event whose usage evidence is the raw JSON `usage`."""
+    return (
+        '{"type":"system","subtype":"init","session_id":"s"}\n'
+        '{"type":"result","subtype":"success","is_error":false,'
+        '"session_id":"s","total_cost_usd":0.1,"num_turns":1,'
+        f'"{key}":{usage}}}\n'
+    )
+
+
+def _no_usage_stream() -> str:
+    return (
+        '{"type":"system","subtype":"init","session_id":"s"}\n'
+        '{"type":"result","subtype":"success","is_error":false,'
+        '"session_id":"s","total_cost_usd":0.1,"num_turns":1}\n'
+    )
+
+
+class TestModelUsageGate:
+    def test_pro_usage_passes(self):
+        assert _model_usage_block_reason(
+            _usage_stream(PRO_USAGE), FORBIDDEN_SUBSTRING
+        ) is None
+
+    def test_snake_case_model_usage_accepted(self):
+        assert _model_usage_block_reason(
+            _usage_stream(PRO_USAGE, key="model_usage"), FORBIDDEN_SUBSTRING
+        ) is None
+
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            '{"deepseek-v4-flash":{"model":"deepseek-v4-flash"}}',
+            '{"DeepSeek-V4-FLASH":{"model":"DeepSeek-V4-FLASH"}}',
+        ],
+    )
+    def test_forbidden_model_id_blocks(self, usage):
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
+    def test_nested_canonical_model_string_blocks(self):
+        usage = '{"deepseek-v4-pro[1m]":{"canonical_model":"deepseek-v4-flash"}}'
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
+    def test_nested_model_name_string_blocks(self):
+        usage = '{"deepseek-v4-pro[1m]":{"model_name":"flash-8b"}}'
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
+    def test_camel_case_canonical_model_blocks(self):
+        # The exact payload seen in the real Issue #20 automation output:
+        # the camelCase `canonicalModel` key must not evade the gate.
+        usage = '{"deepseek-v4-pro[1m]":{"canonicalModel":"deepseek-v4-flash"}}'
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
+    def test_camel_case_canonical_model_blocks_at_depth(self):
+        # The same camelCase key nested deeper (dict inside a list) is still
+        # recognized at every nesting depth.
+        usage = (
+            '{"deepseek-v4-pro[1m]":{"nested":[{"label":"usage",'
+            '"details":{"canonicalModel":"deepseek-v4-flash"}}]}}'
+        )
+        reason = _model_usage_block_reason(_usage_stream(usage), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "forbidden model" in reason
+
+    def test_missing_usage_blocks(self):
+        # Absent modelUsage/model_usage evidence fails closed (the key is
+        # absent, so the gate reports malformed evidence rather than a block).
+        reason = _model_usage_block_reason(_no_usage_stream(), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "model-usage evidence" in reason
+
+    def test_empty_usage_blocks(self):
+        reason = _model_usage_block_reason(_usage_stream("{}"), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "empty" in reason
+
+    def test_malformed_usage_blocks(self):
+        reason = _model_usage_block_reason(_usage_stream("[]"), FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "not a JSON object" in reason
+
+    def test_no_result_event_blocks(self):
+        reason = _model_usage_block_reason(
+            '{"type":"system","subtype":"init","session_id":"s"}\n',
+            FORBIDDEN_SUBSTRING,
+        )
+        assert reason is not None
+        assert "no result event" in reason
+
+    def test_non_success_result_blocks(self):
+        stream = (
+            '{"type":"result","subtype":"error","is_error":true,'
+            '"session_id":"s"}\n'
+        )
+        reason = _model_usage_block_reason(stream, FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "not successful" in reason
+
+    def test_non_json_line_blocks(self):
+        reason = _model_usage_block_reason("not json at all\n", FORBIDDEN_SUBSTRING)
+        assert reason is not None
+        assert "unreadable" in reason
+
+    # -- run-level: the gate blocks the whole run ---------------------------
+    def test_forbidden_model_usage_blocks_run(self, tmp_path):
+        code, state_dir = _run_with_claude_stream(
+            tmp_path, _usage_stream('{"deepseek-v4-flash":{"model":"deepseek-v4-flash"}}')
+        )
+        assert code == 2
+        assert any(
+            "model-usage gate" in e.get("detail", "")
+            for e in read_state(state_dir)["evidence"]
+        )
+
+    def test_missing_model_usage_blocks_run(self, tmp_path):
+        code, state_dir = _run_with_claude_stream(tmp_path, _no_usage_stream())
+        assert code == 2
+        assert any(
+            "model-usage gate" in e.get("detail", "")
+            for e in read_state(state_dir)["evidence"]
+        )
+
+    def test_gate_block_still_accounts_recoverable_cost(self, tmp_path):
+        # A model-usage-gate block has recoverable usage: cumulative spend
+        # ($0.10 here) must be durable BEFORE the terminal block, so the run
+        # ends BLOCKED with total_cost_usd == 0.1 persisted.
+        code, state_dir = _run_with_claude_stream(
+            tmp_path, _usage_stream('{"deepseek-v4-flash":{"model":"deepseek-v4-flash"}}')
+        )
+        assert code == 2
+        assert read_state(state_dir)["total_cost_usd"] == 0.1
+        assert any(
+            "model-usage gate" in e.get("detail", "")
+            for e in read_state(state_dir)["evidence"]
+        )
+
+    def test_camel_case_canonical_model_blocks_run(self, tmp_path):
+        # The real Issue #20 camelCase payload BLOCKED at run level: exit 2
+        # with "model-usage gate" evidence, cost still accounted durably.
+        usage = '{"deepseek-v4-pro[1m]":{"canonicalModel":"deepseek-v4-flash"}}'
+        code, state_dir = _run_with_claude_stream(tmp_path, _usage_stream(usage))
+        assert code == 2
+        assert read_state(state_dir)["total_cost_usd"] == 0.1
+        assert any(
+            "model-usage gate" in e.get("detail", "")
+            for e in read_state(state_dir)["evidence"]
+        )
+
+    def test_clean_pro_usage_passes_run(self, tmp_path):
+        code, state_dir = _run_with_claude_stream(tmp_path, _usage_stream(PRO_USAGE))
+        assert code == 0
+        assert read_state(state_dir)["stage"] == "ready_for_human"
+
+
+# ===================================================================
+# V2.1: Pro-only child environment
+# ===================================================================
+
+class TestClaudeEnv:
+    def test_child_env_pins_all_six_model_selection_variables(self, tmp_path):
+        orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
+        assert orch.run(once=True) == 0
+        claude_index = [i for i, c in enumerate(runner.calls) if c[0][0] == "claude"][0]
+        env = runner.envs[claude_index]
+        assert env is not None
+        for key, value in CLAUDE_ENV_OVERRIDES.items():
+            assert env.get(key) == value, key
+
+    def test_parent_os_environ_never_mutated(self, tmp_path, monkeypatch):
+        for key in CLAUDE_ENV_OVERRIDES:
+            monkeypatch.setenv(key, f"parent-value-{key}")
+        before = {key: os.environ.get(key) for key in CLAUDE_ENV_OVERRIDES}
+        orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
+        assert orch.run(once=True) == 0
+        after = {key: os.environ.get(key) for key in CLAUDE_ENV_OVERRIDES}
+        assert after == before
+        # The parent values are still the untouched originals.
+        for key, value in before.items():
+            assert value == f"parent-value-{key}", key
+
+    def test_env_values_never_logged_or_persisted(self, tmp_path, monkeypatch):
+        for key in CLAUDE_ENV_OVERRIDES:
+            monkeypatch.setenv(key, f"secret-value-{key}")
+        orch, runner, lines, state_dir = build(tmp_path, happy_script(tmp_path / "repo"))
+        assert orch.run(once=True) == 0
+        log_text = "\n".join(lines)
+        state_text = (state_dir / "run_state.json").read_text(encoding="utf-8")
+        for key in CLAUDE_ENV_OVERRIDES:
+            assert f"secret-value-{key}" not in log_text, key
+            assert key not in log_text, key
+            assert f"secret-value-{key}" not in state_text, key
+            assert key not in state_text, key
+
+
+# ===================================================================
+# V2.1: budget envelope
+# ===================================================================
+
+class TestBudgetEnvelope:
+    @pytest.mark.parametrize(
+        "kwargs,expected",
+        [
+            ({"per_call_budget_usd": 0}, "per-call"),
+            ({"per_call_budget_usd": -1}, "per-call"),
+            ({"per_call_budget_usd": float("inf")}, "per-call"),
+            ({"total_run_budget_usd": 0}, "total-run"),
+            ({"total_run_budget_usd": float("nan")}, "total-run"),
+            ({"per_call_budget_usd": 50.0, "total_run_budget_usd": 10.0},
+             "must not exceed"),
+        ],
+    )
+    def test_invalid_effective_budgets_refuse_startup(self, tmp_path, kwargs, expected):
+        orch, runner, lines, _ = build(tmp_path, {}, **kwargs)
+        assert orch.run(once=True) == 1
+        assert runner.calls == []  # refused before any command
+        assert any(expected in line for line in lines)
+
+    def test_clamp_caps_call_budget_to_remaining_run_budget(self, tmp_path):
+        orch, runner, _, state_dir = build(
+            tmp_path, happy_script(tmp_path / "repo"),
+            per_call_budget_usd=10.0, total_run_budget_usd=10.0,
+        )
+        # Prior durable spend leaves only $2.50 of the total-run budget.
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "run_state.json").write_text(
+            json.dumps({
+                "run_id": "prior-run-0001",
+                "stage": "selecting",
+                "started_at": "2026-08-15T00:00:00+00:00",
+                "updated_at": "2026-08-15T00:00:00+00:00",
+                "issue_number": None,
+                "head_sha": None,
+                "pr_number": None,
+                "branch": None,
+                "corrections": 0,
+                "session_id": None,
+                "claude": None,
+                "review": None,
+                "evidence": [],
+                "total_cost_usd": 7.5,
+                "interrupted": False,
+            }),
+            encoding="utf-8",
+        )
+        assert orch.run(once=True) == 0
+        claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
+        idx = claude_call.index("--max-budget-usd")
+        assert claude_call[idx + 1] == "2.5"
+
+    def test_run_budget_exhausted_stops_cleanly_before_next_issue(self, tmp_path):
+        orch, runner, lines, state_dir = build(
+            tmp_path, happy_script(tmp_path / "repo"),
+            total_run_budget_usd=10.0,
+        )
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "run_state.json").write_text(
+            json.dumps({
+                "run_id": "prior-run-0001",
+                "stage": "selecting",
+                "started_at": "2026-08-15T00:00:00+00:00",
+                "updated_at": "2026-08-15T00:00:00+00:00",
+                "issue_number": None,
+                "head_sha": None,
+                "pr_number": None,
+                "branch": None,
+                "corrections": 0,
+                "session_id": None,
+                "claude": None,
+                "review": None,
+                "evidence": [],
+                "total_cost_usd": 10.0,
+                "interrupted": False,
+            }),
+            encoding="utf-8",
+        )
+        assert orch.run(once=True) == 0
+        assert all(c[0][0] != "claude" for c in runner.calls)
+        assert any("budget" in line for line in lines)
+
+    def test_invoke_claude_refuses_when_budget_exhausted(self, tmp_path):
+        orch, runner, _, _ = build(tmp_path, {}, total_run_budget_usd=10.0)
+        orch.state["total_cost_usd"] = 10.0
+        with pytest.raises(StopRun):
+            orch._invoke_claude(Issue(7, "Title", "Body"))
+        assert runner.calls == []
+
+    def test_dry_run_needs_no_budgets(self, tmp_path):
+        root = tmp_path / "repo"
+        script = {
+            **env_script(root),
+            PAUSE_ISSUE_CMD: [ok("[]")],
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
+                "--json", "number,title,body,labels",
+            ): [ok(json.dumps([issue_json(7)]))],
+        }
+        # An invalid effective budget is skipped entirely for --dry-run.
+        orch, runner, lines, _ = build(tmp_path, script, per_call_budget_usd=0)
+        assert orch.run(dry_run=True) == 0
+        assert all(c[0][0] != "claude" for c in runner.calls)
+        assert any("per-call $0.00" in line for line in lines)
+
+
+# ===================================================================
+# V2.1: cumulative cost accounting
+# ===================================================================
+
+class TestCostAccounting:
+    def test_cost_accumulated_and_persisted(self, tmp_path):
+        orch, runner, _, state_dir = build(tmp_path, happy_script(tmp_path / "repo"))
+        assert orch.run(once=True) == 0
+        assert read_state(state_dir)["total_cost_usd"] == 0.42
+
+    def test_cost_accumulated_across_corrections(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
+        review, calls = echoing_review(
+            verdict="CHANGES_REQUESTED", blockers=("fix the fee bug",)
+        )
+        approve, _ = echoing_review(verdict="APPROVE")
+
+        def two_stage_review(api_key, payload, timeout):
+            if len(calls) == 0:
+                return review(api_key, payload, timeout)
+            return approve(api_key, payload, timeout)
+
+        script = happy_script(tmp_path / "repo", n_rounds=2)
+        _advance_shas(script, (SHA, OTHER_SHA))
+        orch, runner, _, state_dir = build(tmp_path, script, review=two_stage_review)
+        assert orch.run(once=True) == 0
+        assert read_state(state_dir)["total_cost_usd"] == pytest.approx(0.84)
+
+    def test_non_zero_exit_cost_still_accounted_before_block(self, tmp_path):
+        script = happy_script(tmp_path / "repo")
+        script[("claude",)] = [fail(3, stdout=CLAUDE_STREAM)]
+        orch, runner, _, state_dir = build(tmp_path, script)
+        assert orch.run(once=True) == 2
+        # A failed terminal result still reported usage; spend is accounted.
+        assert read_state(state_dir)["total_cost_usd"] == 0.42
+
+    def test_missing_cost_accounts_as_zero(self, tmp_path):
+        stream = (
+            '{"type":"system","subtype":"init","session_id":"s"}\n'
+            '{"type":"result","subtype":"success","is_error":false,'
+            '"session_id":"s","num_turns":1,'
+            '"modelUsage":{"deepseek-v4-pro[1m]":{"model":"deepseek-v4-pro[1m]"}}}\n'
+        )
+        code, state_dir = _run_with_claude_stream(tmp_path, stream)
+        assert code == 0
+        assert read_state(state_dir)["total_cost_usd"] == 0.0
+
+    @pytest.mark.parametrize("cost", ['"abc"', '"NaN"', "-1", "1e999"])
+    def test_malformed_cost_blocks(self, tmp_path, cost):
+        stream = (
+            '{"type":"system","subtype":"init","session_id":"s"}\n'
+            '{"type":"result","subtype":"success","is_error":false,'
+            f'"session_id":"s","total_cost_usd":{cost},"num_turns":1,'
+            '"modelUsage":{"deepseek-v4-pro[1m]":{"model":"deepseek-v4-pro[1m]"}}}\n'
+        )
+        code, state_dir = _run_with_claude_stream(tmp_path, stream)
+        assert code == 2
+        assert any(
+            "malformed total_cost_usd" in e.get("detail", "")
+            for e in read_state(state_dir)["evidence"]
+        )
+
+    def test_cumulative_spend_survives_resume(self, tmp_path):
+        orch, runner, _, state_dir = build(tmp_path, happy_script(tmp_path / "repo"))
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "run_state.json").write_text(
+            json.dumps({
+                "run_id": "prior-run-0001",
+                "stage": "selecting",
+                "started_at": "2026-08-15T00:00:00+00:00",
+                "updated_at": "2026-08-15T00:00:00+00:00",
+                "issue_number": None,
+                "head_sha": None,
+                "pr_number": None,
+                "branch": None,
+                "corrections": 0,
+                "session_id": None,
+                "claude": None,
+                "review": None,
+                "evidence": [],
+                "total_cost_usd": 2.0,
+                "interrupted": False,
+            }),
+            encoding="utf-8",
+        )
+        assert orch.run(once=True) == 0
+        assert read_state(state_dir)["total_cost_usd"] == pytest.approx(2.42)
+
+
+# ===================================================================
+# V2.1: optional delayed Windows shutdown
+# ===================================================================
+
+class TestShutdownPlan:
+    def test_not_requested_never_schedules(self):
+        plan = shutdown_plan(False, 0, 120, "continuous")
+        assert plan.should_schedule is False
+        assert "not requested" in plan.reason
+
+    def test_only_continuous_mode_schedules(self):
+        for mode in ("once", "dry-run", "continuous-ish"):
+            plan = shutdown_plan(True, 0, 120, mode)
+            assert plan.should_schedule is False
+            assert "continuous" in plan.reason
+
+    @pytest.mark.parametrize("delay", [0, -5, 86401, 60.5, True])
+    def test_invalid_delay_never_schedules(self, delay):
+        plan = shutdown_plan(True, 0, delay, "continuous")
+        assert plan.should_schedule is False
+        assert "delay" in plan.reason
+
+    def test_exit_zero_schedules(self):
+        plan = shutdown_plan(True, 0, 120, "continuous")
+        assert plan.should_schedule is True
+        assert "scheduling" in plan.reason
+
+    def test_exit_two_schedules(self):
+        plan = shutdown_plan(True, 2, 120, "continuous")
+        assert plan.should_schedule is True
+
+    def test_exit_130_never_schedules(self):
+        plan = shutdown_plan(True, 130, 120, "continuous")
+        assert plan.should_schedule is False
+        assert "Ctrl+C" in plan.reason
+
+    def test_exit_one_never_schedules(self):
+        plan = shutdown_plan(True, 1, 120, "continuous")
+        assert plan.should_schedule is False
+        assert "startup" in plan.reason
+
+    def test_unknown_exit_code_never_schedules(self):
+        plan = shutdown_plan(True, 3, 120, "continuous")
+        assert plan.should_schedule is False
+        assert "unexpected" in plan.reason
+
+
+@pytest.fixture(scope="module")
+def start_ps1_text() -> str:
+    return START_PS1.read_text(encoding="utf-8")
+
+
+class TestStartPs1:
+    """Static assertions on start.ps1 — shutdown.exe is never executed."""
+
+    def test_declares_budget_and_shutdown_params(self, start_ps1_text):
+        assert "[double]$PerCallBudgetUsd" in start_ps1_text
+        assert "[double]$TotalRunBudgetUsd" in start_ps1_text
+        assert "[switch]$ShutdownAfterRun" in start_ps1_text
+        assert "[int]$ShutdownDelaySeconds = 120" in start_ps1_text
+
+    def test_continuous_run_requires_explicit_budgets(self, start_ps1_text):
+        assert (
+            "a continuous run requires -PerCallBudgetUsd and "
+            "-TotalRunBudgetUsd explicitly" in start_ps1_text
+        )
+
+    def test_budget_values_forwarded_to_orchestrator(self, start_ps1_text):
+        assert "--per-call-budget-usd" in start_ps1_text
+        assert "--total-run-budget-usd" in start_ps1_text
+
+    def test_budget_givenness_detected_via_bound_parameters(self, start_ps1_text):
+        # An unbound [double] parameter is 0.0 in PowerShell, never $null, so
+        # "was the parameter given?" must come from $PSBoundParameters.
+        assert "$PSBoundParameters.ContainsKey('PerCallBudgetUsd')" in start_ps1_text
+        assert "$PSBoundParameters.ContainsKey('TotalRunBudgetUsd')" in start_ps1_text
+
+    def test_only_given_budgets_validated_and_forwarded(self, start_ps1_text):
+        # Positive-finite validation and argv forwarding must gate on the Given
+        # flags, not on $null comparisons that never fire for [double].
+        assert "if ($perCallGiven -and -not (Test-PositiveFiniteDouble" in start_ps1_text
+        assert "if ($totalGiven -and -not (Test-PositiveFiniteDouble" in start_ps1_text
+        assert "if ($perCallGiven) { $scriptArgs += \"--per-call-budget-usd\"" in start_ps1_text
+        assert "if ($totalGiven) { $scriptArgs += \"--total-run-budget-usd\"" in start_ps1_text
+        # The obsolete $null-based detection must not creep back.
+        assert "$null -ne $PerCallBudgetUsd" not in start_ps1_text
+        assert "$null -ne $TotalRunBudgetUsd" not in start_ps1_text
+
+    def test_continuous_requires_both_given_flags(self, start_ps1_text):
+        assert "if (-not $perCallGiven -or -not $totalGiven)" in start_ps1_text
+        assert (
+            "a continuous run requires -PerCallBudgetUsd and "
+            "-TotalRunBudgetUsd explicitly" in start_ps1_text
+        )
+
+    def test_shutdown_incompatible_with_once_and_dry_run(self, start_ps1_text):
+        assert "$ShutdownAfterRun -and ($Once -or $DryRun)" in start_ps1_text
+
+    def test_delay_validated_within_bounds(self, start_ps1_text):
+        assert "$ShutdownDelaySeconds -lt 1 -or $ShutdownDelaySeconds -gt 86400" in start_ps1_text
+
+    def test_shutdown_scheduled_only_after_known_good_exit_codes(self, start_ps1_text):
+        assert "$exitCode -eq 0 -or $exitCode -eq 2" in start_ps1_text
+        assert "$exitCode -eq 130" in start_ps1_text
+        assert "$exitCode -eq 1" in start_ps1_text
+
+    def test_recovery_command_and_original_exit_code_preserved(self, start_ps1_text):
+        assert "shutdown.exe /a" in start_ps1_text
+        assert "shutdown.exe /s /t $ShutdownDelaySeconds" in start_ps1_text
+        assert "exit $exitCode" in start_ps1_text

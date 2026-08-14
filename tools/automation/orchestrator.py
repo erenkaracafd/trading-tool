@@ -6,6 +6,24 @@ the resulting branch and draft PR, optionally requests a SHA-bound
 project-manager review (OpenAI Responses API), and either stops at
 READY_FOR_HUMAN or merges behind explicit policy gates.
 
+Automation V2.1 envelope:
+- Pro-only model pin: every `claude -p` invocation passes
+  ``--model <primary_model>`` and a dedicated child environment that overrides
+  every model-selection variable (no fallback model). The terminal result's
+  model-usage evidence is required and fail-closed: any used model containing
+  the forbidden substring (case-insensitive) blocks; missing/malformed
+  evidence blocks too. The exact installed Claude Code result schema carries
+  ``modelUsage``, so evidence is available and mandatory.
+- Bounded spend: a positive finite per-call budget and a positive finite
+  total-run budget are mandatory. ``--max-budget-usd`` is always passed and
+  clamped to the remaining total-run budget; cumulative spend (Claude's
+  reported ``total_cost_usd`` — the automation's enforcement/accounting
+  signal, not provider invoice certainty) is persisted in durable state and
+  stops the run cleanly before a new issue when exhausted.
+- Optional delayed Windows shutdown is decided by ``start.ps1`` after the
+  orchestrator exits (exit 0 or 2 may schedule; 130 and 1 never do); the pure
+  ``shutdown_plan`` helper mirrors that rule for offline testing.
+
 Design contract:
 - Standard library only. No trading-runtime imports; `tools/automation` is
   fully independent of `trade_tool`.
@@ -163,7 +181,11 @@ class Policy:
     python_executable: str
     protected_paths: Tuple[str, ...]
     protected_trades_hash: str
-    max_budget_usd: Optional[float] = None
+    primary_model: str
+    auxiliary_model: str
+    forbidden_model_substring: str
+    max_budget_usd: float
+    total_run_budget_usd: float
     reviewer_model: Optional[str] = None
 
     @classmethod
@@ -171,7 +193,12 @@ class Policy:
         if not isinstance(data, dict):
             raise ConfigError("policy must be a JSON object")
 
-        def check(value: Any, typ: type) -> bool:
+        def check(value: Any, typ: Any) -> bool:
+            if isinstance(typ, tuple):
+                return any(
+                    isinstance(value, t) and not (t is int and isinstance(value, bool))
+                    for t in typ
+                )
             return isinstance(value, typ) and not (typ is int and isinstance(value, bool))
 
         required = {
@@ -190,6 +217,11 @@ class Policy:
             "python_executable": str,
             "protected_paths": list,
             "protected_trades_hash": str,
+            "primary_model": str,
+            "auxiliary_model": str,
+            "forbidden_model_substring": str,
+            "max_budget_usd": (int, float),
+            "total_run_budget_usd": (int, float),
         }
         for key, typ in required.items():
             if key not in data:
@@ -221,7 +253,7 @@ class Policy:
             raise ConfigError(
                 "policy key 'budget_ceiling' is obsolete; use 'max_budget_usd'"
             )
-        optional = {"max_budget_usd": (int, float), "reviewer_model": str}
+        optional = {"reviewer_model": str}
         for key, typ in optional.items():
             if key in data and data[key] is not None:
                 value = data[key]
@@ -229,10 +261,42 @@ class Policy:
                     raise ConfigError(
                         f"policy key {key!r} has wrong type: {type(value).__name__}"
                     )
-        budget = data.get("max_budget_usd")
-        if budget is not None and (not math.isfinite(float(budget)) or budget <= 0):
+        # Pro-only model pin: primary/auxiliary models must be non-empty and
+        # must never contain the forbidden substring (case-insensitive).
+        primary = data["primary_model"]
+        auxiliary = data["auxiliary_model"]
+        forbidden = data["forbidden_model_substring"]
+        if not primary.strip():
+            raise ConfigError("policy primary_model must be a non-empty string")
+        if not auxiliary.strip():
+            raise ConfigError("policy auxiliary_model must be a non-empty string")
+        if not forbidden.strip():
             raise ConfigError(
-                "policy max_budget_usd must be a finite number > 0 when set"
+                "policy forbidden_model_substring must be a non-empty string"
+            )
+        if forbidden.lower() in primary.lower():
+            raise ConfigError(
+                "policy primary_model must not contain the forbidden model substring"
+            )
+        if forbidden.lower() in auxiliary.lower():
+            raise ConfigError(
+                "policy auxiliary_model must not contain the forbidden model substring"
+            )
+        # Bounded spend: both budgets are required, positive, and finite; the
+        # per-call budget must not exceed the total-run budget.
+        budget = data["max_budget_usd"]
+        total_run = data["total_run_budget_usd"]
+        if not math.isfinite(float(budget)) or budget <= 0:
+            raise ConfigError(
+                "policy max_budget_usd must be a finite number > 0"
+            )
+        if not math.isfinite(float(total_run)) or total_run <= 0:
+            raise ConfigError(
+                "policy total_run_budget_usd must be a finite number > 0"
+            )
+        if budget > total_run:
+            raise ConfigError(
+                "policy max_budget_usd must not exceed total_run_budget_usd"
             )
         return cls(
             repo_root_hint=data["repo_root_hint"],
@@ -250,7 +314,11 @@ class Policy:
             python_executable=data["python_executable"],
             protected_paths=tuple(data["protected_paths"]),
             protected_trades_hash=trades_hash,
-            max_budget_usd=data.get("max_budget_usd"),
+            primary_model=primary,
+            auxiliary_model=auxiliary,
+            forbidden_model_substring=forbidden,
+            max_budget_usd=budget,
+            total_run_budget_usd=total_run,
             reviewer_model=data.get("reviewer_model"),
         )
 
@@ -297,6 +365,7 @@ class SubprocessRunner:
         args: Sequence[Any],
         cwd: Optional[Any] = None,
         timeout: Optional[float] = None,
+        env: Optional[Dict[str, str]] = None,
     ) -> CommandResult:
         try:
             proc = subprocess.run(
@@ -307,6 +376,7 @@ class SubprocessRunner:
                 errors="replace",
                 cwd=str(cwd) if cwd is not None else None,
                 timeout=timeout,
+                env=env,
             )
         except subprocess.TimeoutExpired as exc:
             raise CommandTimeoutError(
@@ -324,13 +394,15 @@ class SubprocessRunner:
         *,
         heartbeat_seconds: float,
         heartbeat: Callable[[float], None],
+        env: Optional[Dict[str, str]] = None,
     ) -> CommandResult:
         """Run a long command, emitting heartbeats and killing it on interrupt.
 
         ``communicate`` drains both pipes, so a verbose Claude process cannot
         deadlock on a full stdout/stderr buffer.  A new process group makes the
         child independently terminable when the foreground PowerShell receives
-        Ctrl+C.
+        Ctrl+C. ``env`` (when given) is passed straight to ``subprocess.Popen``
+        as the child's environment.
         """
         argv = [str(a) for a in args]
         popen_kwargs: Dict[str, Any] = {}
@@ -349,6 +421,7 @@ class SubprocessRunner:
                 encoding="utf-8",
                 errors="replace",
                 cwd=str(cwd) if cwd is not None else None,
+                env=env,
                 **popen_kwargs,
             )
         except OSError as exc:
@@ -635,6 +708,7 @@ class ClaudeStreamResult:
     session_id: Optional[str] = None
     total_cost_usd: Optional[float] = None
     num_turns: Optional[int] = None
+    cost_malformed: bool = False
 
 
 def _parse_claude_stream(stdout: str) -> ClaudeStreamResult:
@@ -649,6 +723,9 @@ def _parse_claude_stream(stdout: str) -> ClaudeStreamResult:
       semantics are not;
     - ``session_id`` / ``total_cost_usd`` / ``num_turns`` are captured from
       the successful result event when present.
+    - a PRESENT ``total_cost_usd`` that is non-numeric, non-finite, or
+      negative marks ``cost_malformed`` (fail closed); an absent cost is
+      simply ``None`` (logged as unknown, never a block by itself).
     """
     session_id: Optional[str] = None
     last_result: Optional[dict] = None
@@ -683,6 +760,16 @@ def _parse_claude_stream(stdout: str) -> ClaudeStreamResult:
         )
     total = last_result.get("total_cost_usd")
     turns = last_result.get("num_turns")
+    if "total_cost_usd" in last_result and (
+        not isinstance(total, (int, float))
+        or isinstance(total, bool)
+        or not math.isfinite(float(total))
+        or total < 0
+    ):
+        cost_malformed = True
+        total = None
+    else:
+        cost_malformed = False
     return ClaudeStreamResult(
         ok=True,
         reason="",
@@ -697,6 +784,157 @@ def _parse_claude_stream(stdout: str) -> ClaudeStreamResult:
             if isinstance(turns, int) and not isinstance(turns, bool)
             else None
         ),
+        cost_malformed=cost_malformed,
+    )
+
+
+def _render_budget(value: float) -> str:
+    """Render a budget value for the claude ``--max-budget-usd`` flag.
+
+    Integral values render without a decimal suffix (``10`` not ``10.0``);
+    fractional values keep their decimal form (``1.25``).
+    """
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+# Keys whose string values inside model-usage evidence carry a canonical model
+# name and are checked against the forbidden substring. Both snake_case and
+# camelCase spellings are recognized (compared lowercased): the real Claude
+# Code schema camelCases consistently, and ``canonicalModel`` was observed in
+# the real Issue #20 automation output.
+_MODEL_NAME_KEYS = frozenset(
+    {"model", "model_name", "modelname", "canonical_model", "canonicalmodel"}
+)
+
+
+def _usage_contains_forbidden(value: Any, needle: str) -> Optional[str]:
+    """Recursively search model-usage evidence for the forbidden substring.
+
+    Checks string values stored under keys named ``model`` / ``model_name`` /
+    ``modelname`` / ``canonical_model`` / ``canonicalmodel`` (case-insensitive,
+    so the camelCase ``canonicalModel`` is recognized too) at any nesting
+    depth. Returns the offending string, or None when nothing matches.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if (
+                isinstance(key, str)
+                and key.lower() in _MODEL_NAME_KEYS
+                and isinstance(item, str)
+                and needle in item.lower()
+            ):
+                return item
+            hit = _usage_contains_forbidden(item, needle)
+            if hit is not None:
+                return hit
+    elif isinstance(value, list):
+        for item in value:
+            hit = _usage_contains_forbidden(item, needle)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _model_usage_block_reason(stdout: str, forbidden: str) -> Optional[str]:
+    """Fail-closed model-usage gate on the successful final result event.
+
+    The exact installed Claude Code 2.1.227 result schema carries
+    ``modelUsage`` (also accepted as ``model_usage``), so evidence is required:
+    a non-empty dict whose keys are the used model IDs. Missing, empty, or
+    malformed evidence fails closed, as does any used model ID (or canonical
+    model string under the documented keys) containing the forbidden
+    substring (case-insensitive). Returns a blocking reason, or None when the
+    evidence proves Pro-only execution.
+    """
+    needle = forbidden.lower()
+    if not needle:
+        return None
+    last_result: Optional[dict] = None
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            return "model-usage evidence unreadable: non-JSON line in claude output"
+        if isinstance(obj, dict) and obj.get("type") == "result":
+            last_result = obj
+    if last_result is None:
+        return "model-usage evidence missing: no result event in claude output"
+    if last_result.get("is_error") or last_result.get("subtype") != "success":
+        return "model-usage evidence unavailable: result event not successful"
+    usage = last_result.get("modelUsage")
+    if usage is None:
+        usage = last_result.get("model_usage")
+    if not isinstance(usage, dict):
+        return "model-usage evidence malformed: not a JSON object"
+    if not usage:
+        return "model-usage evidence empty: no model recorded (fail closed)"
+    for model_id in usage:
+        text = model_id if isinstance(model_id, str) else str(model_id)
+        if needle in text.lower():
+            return f"forbidden model in model-usage evidence: {model_id!r}"
+    hit = _usage_contains_forbidden(usage, needle)
+    if hit is not None:
+        return f"forbidden model in model-usage evidence: {hit!r}"
+    return None
+
+
+@dataclass(frozen=True)
+class ShutdownPlan:
+    should_schedule: bool
+    reason: str
+
+
+def shutdown_plan(
+    requested: bool, exit_code: int, delay_seconds: int, mode: str
+) -> ShutdownPlan:
+    """Decide whether the launcher should schedule a Windows shutdown.
+
+    Shutdown is strictly opt-in (``requested``), valid only for a continuous
+    run (``mode == "continuous"``), and decided only after the orchestrator
+    process has exited with a KNOWN code. Exit codes 0 (normal completion,
+    queue exhaustion, READY_FOR_HUMAN) and 2 (runtime BLOCKED) may schedule a
+    shutdown so an unattended laptop does not stay on all night. Exit 130
+    (Ctrl+C) and exit 1 (startup/environment failure) never schedule one;
+    unknown exit codes never schedule one either. The delay must be a bounded
+    positive integer (1..86400 seconds). ``start.ps1`` mirrors this rule
+    inline; this pure helper exists so tests can exercise the decision
+    offline without ever executing shutdown.exe.
+    """
+    if not requested:
+        return ShutdownPlan(False, "shutdown not requested")
+    if mode != "continuous":
+        return ShutdownPlan(
+            False, f"shutdown is only valid for a continuous run (mode={mode!r})"
+        )
+    if (
+        isinstance(delay_seconds, bool)
+        or not isinstance(delay_seconds, int)
+        or not (1 <= delay_seconds <= 86400)
+    ):
+        return ShutdownPlan(
+            False, f"invalid shutdown delay: {delay_seconds!r} (must be 1..86400)"
+        )
+    if exit_code == 130:
+        return ShutdownPlan(
+            False, "interrupted by Ctrl+C (exit 130); shutdown never scheduled"
+        )
+    if exit_code == 1:
+        return ShutdownPlan(
+            False, "startup/environment failure (exit 1); shutdown never scheduled"
+        )
+    if exit_code == 0:
+        return ShutdownPlan(
+            True, "orchestrator completed normally (exit 0); scheduling shutdown"
+        )
+    if exit_code == 2:
+        return ShutdownPlan(
+            True, "orchestrator ended BLOCKED (exit 2); scheduling shutdown"
+        )
+    return ShutdownPlan(
+        False,
+        f"unexpected orchestrator exit code {exit_code}; shutdown never scheduled",
     )
 
 
@@ -857,6 +1095,8 @@ class Orchestrator:
         which_fn: Callable[[str], Optional[str]] = shutil.which,
         review_request: Optional[Callable[[str, dict, float], _reviewer.ReviewResult]] = None,
         print_fn: Callable[[str], None] = print,
+        per_call_budget_usd: Optional[float] = None,
+        total_run_budget_usd: Optional[float] = None,
     ):
         self.root = Path(root).resolve()
         self.policy = policy
@@ -880,6 +1120,18 @@ class Orchestrator:
         self.pause_path = self.state_dir / "PAUSE"
         self.state: Dict[str, Any] = self._fresh_state()
         self._log_file: Optional[Any] = None
+        # Effective budgets: CLI/launcher overrides win; the policy provides
+        # the required checked-in defaults.
+        self.per_call_budget_usd = (
+            policy.max_budget_usd
+            if per_call_budget_usd is None
+            else per_call_budget_usd
+        )
+        self.total_run_budget_usd = (
+            policy.total_run_budget_usd
+            if total_run_budget_usd is None
+            else total_run_budget_usd
+        )
 
     # -- state helpers ------------------------------------------------------
 
@@ -898,6 +1150,7 @@ class Orchestrator:
             "claude": None,
             "review": None,
             "evidence": [],
+            "total_cost_usd": 0.0,
             "interrupted": False,
         }
 
@@ -1138,11 +1391,42 @@ class Orchestrator:
 
     # -- main loop ----------------------------------------------------------
 
+    def _remaining_run_budget(self) -> float:
+        """Positive total-run budget still available for claude calls."""
+        return self.total_run_budget_usd - (self.state.get("total_cost_usd") or 0.0)
+
+    def _validate_effective_budgets(self) -> None:
+        """Refuse to start a real run without valid, finite, positive budgets.
+
+        Missing or invalid effective budgets are a startup failure (exit 1),
+        never a silent default; the per-call budget must not exceed the
+        total-run budget. ``--dry-run`` deliberately skips this gate.
+        """
+        for label, value in (
+            ("per-call", self.per_call_budget_usd),
+            ("total-run", self.total_run_budget_usd),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or value <= 0
+            ):
+                raise StartupError(
+                    f"effective {label} budget missing or invalid: "
+                    "must be a finite number > 0"
+                )
+        if self.per_call_budget_usd > self.total_run_budget_usd:
+            raise StartupError(
+                "effective per-call budget must not exceed the total-run budget"
+            )
+
     def run(self, once: bool = False, dry_run: bool = False) -> int:
         if dry_run:
             return self._run_dry()
         try:
             try:
+                self._validate_effective_budgets()
                 self._startup()
             except StopRun as exc:
                 self._print(str(exc))
@@ -1151,7 +1435,11 @@ class Orchestrator:
                 self._print(f"startup failure: {exc}")
                 self._log(str(exc))
                 return 1
-            self._loop(once)
+            try:
+                self._loop(once)
+            except StopRun as exc:
+                self._print(str(exc))
+                return 0
             return 0
         except RunBlocked as exc:
             self._print(f"run BLOCKED: {exc}")
@@ -1181,6 +1469,14 @@ class Orchestrator:
     def _loop(self, once: bool) -> None:
         processed = 0
         while True:
+            if self._remaining_run_budget() <= 0:
+                self._log(
+                    "total-run budget exhausted "
+                    f"(spent ${self.state.get('total_cost_usd') or 0.0:.2f} of "
+                    f"${self.total_run_budget_usd:.2f}); stopping before "
+                    "selecting the next issue"
+                )
+                return
             self._transition(RunState.SELECTING)
             try:
                 issue, status = self._select_issue()
@@ -1341,6 +1637,50 @@ class Orchestrator:
 
     # -- claude invocation --------------------------------------------------
 
+    def _claude_env(self) -> Dict[str, str]:
+        """Dedicated child environment for owned `claude -p` invocations.
+
+        Every model-selection variable this setup uses is pinned to the
+        policy's primary/auxiliary models; the parent ``os.environ`` is copied,
+        never mutated. No fallback model is configured.
+        """
+        auxiliary = self.policy.auxiliary_model
+        return {
+            **os.environ,
+            "ANTHROPIC_MODEL": self.policy.primary_model,
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": auxiliary,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": auxiliary,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": auxiliary,
+            "ANTHROPIC_SMALL_FAST_MODEL": auxiliary,
+            "CLAUDE_CODE_SUBAGENT_MODEL": auxiliary,
+        }
+
+    def _account_cost(self, stream: ClaudeStreamResult) -> None:
+        """Validate one invocation's reported cost and accumulate it durably.
+
+        Claude's reported ``total_cost_usd`` is the automation's enforcement /
+        accounting signal — not provider invoice certainty. A malformed,
+        non-finite, or negative reported cost is fail-closed (BLOCKED); a
+        merely absent cost contributes 0.0 and is logged as unknown (never
+        blocks). The cumulative spend lives in ``state["total_cost_usd"]`` and
+        survives resume via ``_adopt_state``.
+        """
+        if stream.cost_malformed:
+            self._block(
+                "claude reported malformed total_cost_usd "
+                "(non-numeric, non-finite, or negative); fail closed"
+            )
+        value = stream.total_cost_usd
+        if value is None:
+            self._log("claude total_cost_usd missing; accounting as $0.00 (unknown)")
+            added = 0.0
+        else:
+            added = value
+        self.state["total_cost_usd"] = (
+            self.state.get("total_cost_usd") or 0.0
+        ) + added
+        self._persist_state()
+
     def _invoke_claude(
         self, issue: Issue, blockers: Optional[Sequence[str]] = None
     ) -> None:
@@ -1354,22 +1694,35 @@ class Orchestrator:
                 "them in place:"
                 + "".join(f"\n- {b}" for b in blockers)
             )
+        # Bounded spend: never begin a call with no positive budget remaining;
+        # clamp the per-call cap to the remaining total-run budget.
+        remaining = self._remaining_run_budget()
+        if remaining <= 0:
+            raise StopRun(
+                "total-run budget exhausted "
+                f"(spent ${self.state.get('total_cost_usd') or 0.0:.2f} of "
+                f"${self.total_run_budget_usd:.2f}); stopping cleanly"
+            )
+        cap = min(self.per_call_budget_usd, remaining)
+        if cap <= 0:
+            raise StopRun(
+                "no positive budget remains for a claude call; stopping cleanly"
+            )
         args = [
             "claude", "-p", prompt,
             "--permission-mode", self.policy.permission_mode,
             "--output-format", "stream-json",
             "--verbose",
             "--max-turns", str(self.policy.max_turns),
+            "--model", self.policy.primary_model,
+            "--max-budget-usd", _render_budget(cap),
         ]
-        if self.policy.max_budget_usd is not None:
-            budget = self.policy.max_budget_usd
-            budget_text = (
-                str(int(budget)) if float(budget).is_integer() else str(budget)
-            )
-            args += ["--max-budget-usd", budget_text]
+        env = self._claude_env()
         self._log(
             f"invoking claude (timeout {self.policy.claude_timeout_seconds}s, "
-            f"max_turns {self.policy.max_turns})"
+            f"max_turns {self.policy.max_turns}, model {self.policy.primary_model}, "
+            f"call budget ${cap:.2f}, cumulative spend "
+            f"${self.state.get('total_cost_usd') or 0.0:.2f})"
         )
         started = time.monotonic()
         try:
@@ -1380,12 +1733,18 @@ class Orchestrator:
                     timeout=self.policy.claude_timeout_seconds,
                     heartbeat_seconds=self.policy.claude_heartbeat_seconds,
                     heartbeat=lambda elapsed: self._log(
-                        f"claude still running ({elapsed:.0f}s elapsed)"
+                        f"claude still running ({elapsed:.0f}s elapsed; "
+                        "cumulative spend "
+                        f"${self.state.get('total_cost_usd') or 0.0:.2f})"
                     ),
+                    env=env,
                 )
             else:  # backwards-compatible injectable test adapter
                 result = self.runner.run(
-                    args, cwd=self.root, timeout=self.policy.claude_timeout_seconds
+                    args,
+                    cwd=self.root,
+                    timeout=self.policy.claude_timeout_seconds,
+                    env=env,
                 )
         except CommandTimeoutError:
             self._block(
@@ -1398,16 +1757,30 @@ class Orchestrator:
             self._log("claude stderr tail: " + _tail(result.stderr))
         if result.stdout.strip():
             self._log("claude stdout tail: " + _tail(result.stdout))
+        stream = _parse_claude_stream(result.stdout)
         if result.returncode != 0:
+            # Best-effort cost accounting BEFORE blocking: a failed terminal
+            # result still reports usage, and cumulative spend must reflect it.
+            if stream.ok:
+                self._account_cost(stream)
             self._block(
                 f"claude exited with code {result.returncode}: "
                 f"{_tail(result.stderr or result.stdout)}"
             )
-        stream = _parse_claude_stream(result.stdout)
         if not stream.ok:
             self._block(
                 f"claude produced invalid stream-json output: {stream.reason}"
             )
+        # Cumulative spend first: a model-usage-gate block still has recoverable
+        # usage from a parsed stream, so the cost must be accounted before any
+        # terminal block (and _account_cost itself fails closed on malformed
+        # cost — either outcome is a terminal block with cost already durable).
+        self._account_cost(stream)
+        usage_block = _model_usage_block_reason(
+            result.stdout, self.policy.forbidden_model_substring
+        )
+        if usage_block is not None:
+            self._block(f"model-usage gate: {usage_block}")
         self.state["claude"] = {
             "exit_code": result.returncode,
             "duration_seconds": round(duration, 3),
@@ -1420,7 +1793,8 @@ class Orchestrator:
         self._log(
             f"claude ok: exit 0, {duration:.1f}s, "
             f"session {stream.session_id or 'unknown'}, "
-            f"cost ${stream.total_cost_usd or 0.0}, turns {stream.num_turns or '?'}"
+            f"cost ${stream.total_cost_usd or 0.0}, turns {stream.num_turns or '?'}, "
+            f"cumulative spend ${self.state.get('total_cost_usd') or 0.0:.2f}"
         )
 
     # -- independent deterministic validation ------------------------------
@@ -1976,6 +2350,7 @@ class Orchestrator:
             f"- head_sha: {s['head_sha']}",
             f"- pr: #{s['pr_number']}",
             f"- started: {s['started_at']}",
+            f"- cumulative spend: ${s.get('total_cost_usd') or 0.0}",
             "",
             "## Validation evidence",
         ]
@@ -2031,7 +2406,15 @@ class Orchestrator:
         self._print(
             f"  2. invoke `claude -p 'Run the /work-issue skill for issue {issue.number}.' "
             f"--permission-mode {self.policy.permission_mode} --output-format stream-json "
-            f"--verbose --max-turns {self.policy.max_turns}`"
+            f"--verbose --max-turns {self.policy.max_turns} "
+            f"--model {self.policy.primary_model} "
+            f"--max-budget-usd {_render_budget(self.per_call_budget_usd)}` "
+            "(Pro-only model pin + clamped per-call budget; never unlimited)"
+        )
+        self._print(
+            f"budgets: per-call ${self.per_call_budget_usd:.2f}, "
+            f"total-run ${self.total_run_budget_usd:.2f} "
+            "(claude-reported total_cost_usd is the enforcement signal)"
         )
         self._print(
             "  3. validate: branch/clean tree/upstream/draft PR with 'Closes #"
@@ -2083,6 +2466,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--dry-run", action="store_true",
         help="validate environment, select the next issue, print the plan; no mutations",
     )
+    parser.add_argument(
+        "--per-call-budget-usd", type=float, default=None,
+        help="per-Claude-call budget cap in USD (overrides policy.max_budget_usd)",
+    )
+    parser.add_argument(
+        "--total-run-budget-usd", type=float, default=None,
+        help="total-run budget in USD (overrides policy.total_run_budget_usd)",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.repo)
@@ -2094,7 +2485,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except ConfigError as exc:
         print(f"fatal: {exc}", file=sys.stderr)
         return 1
-    orchestrator = Orchestrator(root, policy)
+    orchestrator = Orchestrator(
+        root, policy,
+        per_call_budget_usd=args.per_call_budget_usd,
+        total_run_budget_usd=args.total_run_budget_usd,
+    )
     try:
         return orchestrator.run(once=args.once, dry_run=args.dry_run)
     except KeyboardInterrupt:
