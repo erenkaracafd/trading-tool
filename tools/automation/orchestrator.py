@@ -1,11 +1,10 @@
-"""Automation MVP: unattended issue-to-draft-PR orchestrator (issue #12).
+"""Bounded unattended /work-issue queue orchestrator.
 
 Selects exactly one GitHub issue labelled `automation-ready`, runs the
 repository's `/work-issue` skill through `claude -p`, independently validates
 the resulting branch and draft PR, optionally requests a SHA-bound
 project-manager review (OpenAI Responses API), and either stops at
-READY_FOR_HUMAN or merges behind an explicit, disabled-by-default
-`auto_merge` policy setting.
+READY_FOR_HUMAN or merges behind explicit policy gates.
 
 Design contract:
 - Standard library only. No trading-runtime imports; `tools/automation` is
@@ -157,6 +156,9 @@ class Policy:
     max_turns: int
     max_corrections: int
     auto_merge: bool
+    max_issues_per_run: int
+    stop_when_queue_empty: bool
+    claude_heartbeat_seconds: int
     idle_sleep_seconds: int
     python_executable: str
     protected_paths: Tuple[str, ...]
@@ -181,6 +183,9 @@ class Policy:
             "max_turns": int,
             "max_corrections": int,
             "auto_merge": bool,
+            "max_issues_per_run": int,
+            "stop_when_queue_empty": bool,
+            "claude_heartbeat_seconds": int,
             "idle_sleep_seconds": int,
             "python_executable": str,
             "protected_paths": list,
@@ -196,10 +201,19 @@ class Policy:
         trades_hash = data["protected_trades_hash"]
         if not re.fullmatch(r"[0-9a-fA-F]{64}", trades_hash):
             raise ConfigError("policy protected_trades_hash must be a 64-char hex SHA-256")
-        if data["claude_timeout_seconds"] <= 0 or data["idle_sleep_seconds"] <= 0:
-            raise ConfigError("policy claude_timeout_seconds/idle_sleep_seconds must be positive")
+        if (
+            data["claude_timeout_seconds"] <= 0
+            or data["claude_heartbeat_seconds"] <= 0
+            or data["idle_sleep_seconds"] <= 0
+        ):
+            raise ConfigError(
+                "policy claude_timeout_seconds/claude_heartbeat_seconds/"
+                "idle_sleep_seconds must be positive"
+            )
         if data["max_turns"] < 1 or data["max_corrections"] < 0:
             raise ConfigError("policy requires max_turns >= 1 and max_corrections >= 0")
+        if data["max_issues_per_run"] < 1:
+            raise ConfigError("policy max_issues_per_run must be >= 1")
         for path in data["protected_paths"]:
             if not isinstance(path, str):
                 raise ConfigError("policy protected_paths must be a list of strings")
@@ -229,6 +243,9 @@ class Policy:
             max_turns=data["max_turns"],
             max_corrections=data["max_corrections"],
             auto_merge=data["auto_merge"],
+            max_issues_per_run=data["max_issues_per_run"],
+            stop_when_queue_empty=data["stop_when_queue_empty"],
+            claude_heartbeat_seconds=data["claude_heartbeat_seconds"],
             idle_sleep_seconds=data["idle_sleep_seconds"],
             python_executable=data["python_executable"],
             protected_paths=tuple(data["protected_paths"]),
@@ -273,7 +290,7 @@ class CommandResult:
 
 
 class SubprocessRunner:
-    """Runs argument arrays via subprocess.run; never uses a shell."""
+    """Runs argument arrays without a shell and owns child-process cleanup."""
 
     def run(
         self,
@@ -298,6 +315,88 @@ class SubprocessRunner:
         except OSError as exc:
             raise CommandError(f"cannot run {args[0]!r}: {exc}") from exc
         return CommandResult(proc.returncode, proc.stdout, proc.stderr)
+
+    def run_with_heartbeat(
+        self,
+        args: Sequence[Any],
+        cwd: Optional[Any] = None,
+        timeout: Optional[float] = None,
+        *,
+        heartbeat_seconds: float,
+        heartbeat: Callable[[float], None],
+    ) -> CommandResult:
+        """Run a long command, emitting heartbeats and killing it on interrupt.
+
+        ``communicate`` drains both pipes, so a verbose Claude process cannot
+        deadlock on a full stdout/stderr buffer.  A new process group makes the
+        child independently terminable when the foreground PowerShell receives
+        Ctrl+C.
+        """
+        argv = [str(a) for a in args]
+        popen_kwargs: Dict[str, Any] = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=str(cwd) if cwd is not None else None,
+                **popen_kwargs,
+            )
+        except OSError as exc:
+            raise CommandError(f"cannot run {args[0]!r}: {exc}") from exc
+
+        started = time.monotonic()
+        deadline = started + timeout if timeout is not None else None
+        try:
+            while True:
+                elapsed = time.monotonic() - started
+                if deadline is not None and time.monotonic() >= deadline:
+                    self._terminate_process(proc)
+                    raise CommandTimeoutError(
+                        f"command timed out after {timeout}s: {args[0]}"
+                    )
+                wait_for = heartbeat_seconds
+                if deadline is not None:
+                    wait_for = min(wait_for, max(0.01, deadline - time.monotonic()))
+                try:
+                    stdout, stderr = proc.communicate(timeout=wait_for)
+                except subprocess.TimeoutExpired:
+                    heartbeat(time.monotonic() - started)
+                    continue
+                return CommandResult(proc.returncode, stdout or "", stderr or "")
+        except KeyboardInterrupt:
+            self._terminate_process(proc)
+            raise
+
+    @staticmethod
+    def _terminate_process(proc: Any) -> None:
+        """Best-effort graceful termination followed by a bounded kill."""
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+            return
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
 
 class GitAdapter:
@@ -457,13 +556,20 @@ class ValidationResult:
     pr: PRData
     diff: str
     evidence: List[dict]
+    trading_reviewer_verdict: str
 
 
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
 
-_VERDICT_APPROVE_RE = re.compile(r"(?i)\bverdict\s*[:\-]?\s*\bAPPROVE\b")
+_VERDICT_TOKEN_RE = re.compile(
+    r"\b(APPROVE|CHANGES_REQUESTED|BLOCKED)\b", re.IGNORECASE
+)
+_NEGATED_APPROVE_RE = re.compile(
+    r"\b(?:not|no|never|without)\s+(?:an?\s+)?(?:reviewer\s+)?approv(?:e|al)\b",
+    re.IGNORECASE,
+)
 
 
 def _now_iso() -> str:
@@ -485,6 +591,41 @@ def _label_names(labels: Any) -> List[str]:
 
 def _closes_match(body: str, issue_number: int) -> bool:
     return re.search(rf"(?i)\bcloses\s+#{issue_number}\b", body) is not None
+
+
+def _trading_reviewer_verdict(body: str) -> Optional[str]:
+    """Extract one unambiguous built-in trading-reviewer verdict.
+
+    Accepts both the canonical ``verdict: APPROVE`` form and the wording the
+    real `/work-issue` run used in PR #15 (``Independent trading-reviewer:
+    APPROVE (...)``).  Negative, conflicting, or merely conversational uses
+    of "approve" never count as approval.
+    """
+    found: List[str] = []
+    for raw in body.splitlines():
+        line = re.sub(r"^[\s>#*+\-`_]+", "", raw).strip().replace("`", "")
+        lowered = line.lower()
+        canonical = re.match(
+            r"^(?:reviewer\s+)?verdict\s*[:\-]\s*(.*)$", line, re.IGNORECASE
+        )
+        trading = "trading-reviewer" in lowered and ":" in line
+        if not canonical and not trading:
+            continue
+        value = canonical.group(1) if canonical else line.split(":", 1)[1]
+        if _NEGATED_APPROVE_RE.search(value):
+            return None
+        tokens = {match.upper() for match in _VERDICT_TOKEN_RE.findall(value)}
+        if len(tokens) != 1:
+            return None
+        found.append(next(iter(tokens)))
+    if not found or len(set(found)) != 1:
+        return None
+    return found[0]
+
+
+def _tail(text: str, limit: int = 2000) -> str:
+    clean = text.strip()
+    return clean if len(clean) <= limit else clean[-limit:]
 
 
 @dataclass
@@ -937,6 +1078,27 @@ class Orchestrator:
             self._mark_ambiguous(f"run_state.json has unknown stage {stage!r}", issue_number)
         self._adopt_state(data)
         if prior == RunState.BLOCKED:
+            pr_number = data.get("pr_number")
+            if isinstance(pr_number, int) and self._pr_state(pr_number) == "MERGED":
+                self.state = self._fresh_state()
+                self._persist_state()
+                self._print("prior blocked run's PR is already merged; starting fresh")
+                return
+            # Compatibility with the original false-negative validator: it
+            # blocked Issue #14 before persisting pr_number.  A CLOSED issue
+            # proves that this stale run no longer owns queued work, so a clean
+            # checkout may safely start a fresh cycle without asking the user
+            # to delete durable state by hand.
+            if (
+                pr_number is None
+                and isinstance(issue_number, int)
+                and not isinstance(issue_number, bool)
+                and self._issue_state(issue_number) == "CLOSED"
+            ):
+                self.state = self._fresh_state()
+                self._persist_state()
+                self._print("prior blocked issue is already closed; starting fresh")
+                return
             raise StopRun(
                 "prior run ended BLOCKED; inspect logs under "
                 f"{self.fs.logs_dir}; clear run_state.json to restart"
@@ -1017,6 +1179,7 @@ class Orchestrator:
             pass
 
     def _loop(self, once: bool) -> None:
+        processed = 0
         while True:
             self._transition(RunState.SELECTING)
             try:
@@ -1026,22 +1189,20 @@ class Orchestrator:
             if status == "pause":
                 self._transition(RunState.PAUSED)
                 self._log(
-                    "paused: not selecting new work (remove PAUSE file or "
-                    f"{self.policy.pause_label!r} label to resume)"
+                    "paused: not selecting new work (remove PAUSE file or close "
+                    f"the open issue labelled {self.policy.pause_label!r} to resume)"
                 )
-                if once:
-                    return
-                self._transition(RunState.IDLE)
-                self._sleep()
-                continue
+                return
             if issue is None:
                 self._transition(RunState.IDLE)
                 self._log("no queued issue")
-                if once:
+                if once or self.policy.stop_when_queue_empty:
                     return
                 self._sleep()
                 continue
             self._process_issue(issue)
+            if self.stage() == RunState.MERGED:
+                processed += 1
             if once:
                 # --once: stop after the first fully processed issue regardless
                 # of outcome (READY_FOR_HUMAN, BLOCKED, or MERGED). Correction
@@ -1049,24 +1210,44 @@ class Orchestrator:
                 return
             if self.stage() in (RunState.READY_FOR_HUMAN, RunState.BLOCKED):
                 return
+            if processed >= self.policy.max_issues_per_run:
+                self._log(
+                    f"run limit reached: {processed}/"
+                    f"{self.policy.max_issues_per_run} issue(s) merged"
+                )
+                return
             # stage == MERGED: loop to select the next queued issue
 
     # -- queue selection ----------------------------------------------------
 
-    def _repo_has_label(self, name: str) -> bool:
-        # Concrete endpoint from the validated slug: `gh api` never carries
-        # --repo, and `:owner/:repo` placeholders must not reach the CLI.
-        slug = self.gh.repo_slug
-        if not slug or "/" not in slug:
-            raise AutomationError(
-                "gh repo slug not resolved; cannot query pause label"
-            )
-        owner, repo = slug.split("/", 1)
+    def _remote_pause_requested(self) -> bool:
+        """Pause only when an OPEN issue carries the configured pause label.
+
+        Merely creating the repository label must not stop all automation.
+        """
         result = self.gh.run(
-            "api", f"repos/{owner}/{repo}/labels/{name}",
+            "issue", "list", "--label", self.policy.pause_label,
+            "--state", "open", "--limit", "1", "--json", "number",
             timeout=self.policy.claude_timeout_seconds,
         )
-        return result.ok()
+        if not result.ok():
+            raise AutomationError(
+                "remote pause query failed: " + _tail(result.stderr or result.stdout, 300)
+            )
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as exc:
+            raise AutomationError("remote pause query returned non-JSON output") from exc
+        if not isinstance(data, list):
+            raise AutomationError("remote pause query did not return a JSON array")
+        for item in data:
+            if not (
+                isinstance(item, dict)
+                and isinstance(item.get("number"), int)
+                and not isinstance(item.get("number"), bool)
+            ):
+                raise AutomationError("remote pause query returned a malformed issue")
+        return bool(data)
 
     def _select_issue(self) -> Tuple[Optional[Issue], str]:
         """Return the lowest-numbered open issue with the queue label.
@@ -1077,11 +1258,14 @@ class Orchestrator:
             self._log("pause requested: PAUSE file present")
             return None, "pause"
         try:
-            if self._repo_has_label(self.policy.pause_label):
-                self._log(f"pause requested: repo label {self.policy.pause_label!r} present")
+            if self._remote_pause_requested():
+                self._log(
+                    "pause requested: open issue labelled "
+                    f"{self.policy.pause_label!r} present"
+                )
                 return None, "pause"
-        except AutomationError:
-            self._log(f"could not check pause label {self.policy.pause_label!r}; continuing")
+        except AutomationError as exc:
+            raise SelectionError(str(exc)) from exc
         result = self.gh.run(
             "issue", "list", "--label", self.policy.queue_label, "--state", "open",
             "--json", "number,title,body,labels",
@@ -1189,9 +1373,20 @@ class Orchestrator:
         )
         started = time.monotonic()
         try:
-            result = self.runner.run(
-                args, cwd=self.root, timeout=self.policy.claude_timeout_seconds
-            )
+            if hasattr(self.runner, "run_with_heartbeat"):
+                result = self.runner.run_with_heartbeat(
+                    args,
+                    cwd=self.root,
+                    timeout=self.policy.claude_timeout_seconds,
+                    heartbeat_seconds=self.policy.claude_heartbeat_seconds,
+                    heartbeat=lambda elapsed: self._log(
+                        f"claude still running ({elapsed:.0f}s elapsed)"
+                    ),
+                )
+            else:  # backwards-compatible injectable test adapter
+                result = self.runner.run(
+                    args, cwd=self.root, timeout=self.policy.claude_timeout_seconds
+                )
         except CommandTimeoutError:
             self._block(
                 f"claude timed out after {self.policy.claude_timeout_seconds}s"
@@ -1200,13 +1395,13 @@ class Orchestrator:
             self._block(f"claude invocation failed: {_reviewer.redact(str(exc))}")
         duration = time.monotonic() - started
         if result.stderr.strip():
-            self._log("claude stderr: " + result.stderr[:500])
+            self._log("claude stderr tail: " + _tail(result.stderr))
         if result.stdout.strip():
-            self._log("claude stdout: " + result.stdout[:800])
+            self._log("claude stdout tail: " + _tail(result.stdout))
         if result.returncode != 0:
             self._block(
                 f"claude exited with code {result.returncode}: "
-                f"{(result.stderr or result.stdout)[:400]}"
+                f"{_tail(result.stderr or result.stdout)}"
             )
         stream = _parse_claude_stream(result.stdout)
         if not stream.ok:
@@ -1306,6 +1501,7 @@ class Orchestrator:
         )
 
         pr: Optional[PRData] = None
+        reviewer_verdict: Optional[str] = None
         if len(candidates) == 1:
             try:
                 pr = _parse_pr_view(
@@ -1318,8 +1514,15 @@ class Orchestrator:
             except AutomationError as exc:
                 check("pr_head_ref_matches_branch", False, str(exc))
                 check("pr_head_sha_matches_local", False, str(exc))
-                check("pr_body_has_reviewer_approve", False, str(exc))
+                check("pr_body_has_trading_reviewer_approve", False, str(exc))
         if pr is not None:
+            # Persist the recoverable identity before any later deterministic
+            # check can block. A false negative must still tell the operator
+            # exactly which branch, SHA, and PR Claude produced.
+            self.state["head_sha"] = local_sha or pr.head_sha
+            self.state["branch"] = branch or pr.head_ref_name
+            self.state["pr_number"] = pr.number
+            self._persist_state()
             check(
                 "pr_head_ref_matches_branch",
                 pr.head_ref_name == branch,
@@ -1330,18 +1533,22 @@ class Orchestrator:
                 bool(local_sha) and pr.head_sha.lower() == local_sha.lower(),
                 f"PR head {pr.head_sha[:12]} vs local {local_sha[:12]}",
             )
-            verdict_ok = _VERDICT_APPROVE_RE.search(pr.body) is not None
+            reviewer_verdict = _trading_reviewer_verdict(pr.body)
+            verdict_ok = reviewer_verdict == "APPROVE"
             check(
-                "pr_body_has_reviewer_approve",
+                "pr_body_has_trading_reviewer_approve",
                 verdict_ok,
-                "PR body records 'verdict: APPROVE'"
+                "PR body records an unambiguous trading-reviewer APPROVE"
                 if verdict_ok
-                else "PR body has no 'verdict: APPROVE'",
+                else (
+                    "PR body trading-reviewer verdict is "
+                    f"{reviewer_verdict or 'missing/ambiguous'}"
+                ),
             )
         else:
             check("pr_head_ref_matches_branch", False, "no PR to check")
             check("pr_head_sha_matches_local", False, "no PR to check")
-            check("pr_body_has_reviewer_approve", False, "no PR to check")
+            check("pr_body_has_trading_reviewer_approve", False, "no PR to check")
 
         try:
             compile_result = self.runner.run(
@@ -1399,7 +1606,12 @@ class Orchestrator:
         self._persist_state()
         self._log(f"validation passed: {len(evidence)} checks")
         return ValidationResult(
-            branch=branch, head_sha=local_sha, pr=pr, diff=diff, evidence=evidence
+            branch=branch,
+            head_sha=local_sha,
+            pr=pr,
+            diff=diff,
+            evidence=evidence,
+            trading_reviewer_verdict=reviewer_verdict or "",
         )
 
     # -- project-manager review ---------------------------------------------
@@ -1548,14 +1760,31 @@ class Orchestrator:
             )
             return
 
+        built_in_approved = v.trading_reviewer_verdict == "APPROVE"
         self._evidence(
-            "reviewer_approval",
-            review_requested and verdict == "APPROVE",
-            f"verdict: {verdict or 'unavailable'} (must be APPROVE and SHA-bound)",
+            "trading_reviewer_approval",
+            built_in_approved,
+            f"built-in trading-reviewer verdict: {v.trading_reviewer_verdict or 'unavailable'}",
         )
-        if not review_requested or verdict != "APPROVE":
+        if not built_in_approved:
             self._finish_ready(
-                "merge requires a SHA-bound reviewer APPROVE; not satisfied"
+                "merge requires built-in trading-reviewer APPROVE; not satisfied"
+            )
+            return
+
+        optional_review_ok = (not review_requested) or verdict == "APPROVE"
+        self._evidence(
+            "optional_project_manager_approval",
+            optional_review_ok,
+            (
+                "not configured; built-in trading-reviewer is the merge review gate"
+                if not review_requested
+                else f"SHA-bound project-manager verdict: {verdict or 'unavailable'}"
+            ),
+        )
+        if not optional_review_ok:
+            self._finish_ready(
+                "configured project-manager review did not return SHA-bound APPROVE"
             )
             return
 
@@ -1574,12 +1803,14 @@ class Orchestrator:
             fresh is not None
             and fresh.head_sha.lower() == v.head_sha.lower()
             and local_sha.lower() == v.head_sha.lower()
+            and _trading_reviewer_verdict(fresh.body) == "APPROVE"
         )
         self._evidence(
             "head_sha_still_matches",
             sha_ok,
             f"PR head {fresh.head_sha[:16] if fresh else '?'} / local {local_sha[:16]} "
-            f"vs reviewed {v.head_sha[:16]}",
+            f"vs reviewed {v.head_sha[:16]}; fresh trading-reviewer verdict "
+            f"{_trading_reviewer_verdict(fresh.body) if fresh else 'unavailable'}",
         )
         if not sha_ok:
             self._finish_ready("head SHA changed after review; merge refused (stale approval)")
@@ -1671,6 +1902,16 @@ class Orchestrator:
         try:
             result = self.gh.run(
                 "pr", "view", str(number), "--json", "state",
+                timeout=self.policy.claude_timeout_seconds,
+            )
+            return _parse_pr_state(result)
+        except AutomationError:
+            return None
+
+    def _issue_state(self, number: int) -> Optional[str]:
+        try:
+            result = self.gh.run(
+                "issue", "view", str(number), "--json", "state",
                 timeout=self.policy.claude_timeout_seconds,
             )
             return _parse_pr_state(result)
@@ -1771,7 +2012,11 @@ class Orchestrator:
             self._print(f"startup failure: {exc}")
             return 1
         self._print(f"repo: {self.root}")
-        self._print(f"policy: {POLICY_PATH} (auto_merge={self.policy.auto_merge})")
+        self._print(
+            f"policy: {POLICY_PATH} (auto_merge={self.policy.auto_merge}, "
+            f"max_issues_per_run={self.policy.max_issues_per_run}, "
+            f"stop_when_queue_empty={self.policy.stop_when_queue_empty})"
+        )
         try:
             issue, status = self._select_issue()
         except SelectionError as exc:
@@ -1795,15 +2040,22 @@ class Orchestrator:
         if os.environ.get("OPENAI_API_KEY"):
             self._print("  4. request SHA-bound project-manager review (OPENAI_API_KEY set)")
         else:
-            self._print("  4. project-manager review disabled (OPENAI_API_KEY not set)")
+            self._print(
+                "  4. optional project-manager review disabled; built-in "
+                "trading-reviewer APPROVE remains required"
+            )
         if self.policy.auto_merge:
             self._print(
-                "  5. auto_merge enabled: merge only after all gates + SHA-bound APPROVE "
-                "(protected paths never merged)"
+                "  5. auto_merge enabled: merge only after all deterministic gates + "
+                "built-in trading-reviewer APPROVE (and optional SHA-bound review when "
+                "configured; protected paths never merged)"
             )
         else:
             self._print("  5. auto_merge disabled: stop at READY_FOR_HUMAN (no merge)")
-        self._print("dry run: no lock, no state, no mutations")
+        self._print(
+            "dry run: no lock, no state, no mutations; real run stops after "
+            f"{self.policy.max_issues_per_run} merged issue(s) or an empty queue"
+        )
         return 0
 
 

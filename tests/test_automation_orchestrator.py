@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import urllib.error
 from pathlib import Path
 
@@ -41,6 +42,7 @@ from tools.automation.orchestrator import (
     _parse_name_with_owner,
     _parse_pr_list,
     _parse_pr_view,
+    _trading_reviewer_verdict,
     load_policy,
 )
 
@@ -48,8 +50,7 @@ SHA = "ab" * 20  # 40-char hex head SHA
 OTHER_SHA = "cd" * 20
 
 # Anchoring: the real gh CLI takes `--repo <slug>` appended at the END of
-# the argv; `gh auth` and `gh api` never carry it (api uses concrete
-# repos/<owner>/<repo>/... endpoints built from the validated slug).
+# the argv; `gh auth` and `gh api` never carry it.
 REPO_FLAG = ("--repo", "owner/trading-tool")
 
 
@@ -64,7 +65,10 @@ def gh_api(*args: str) -> tuple:
     return ("gh", "api") + tuple(str(a) for a in args)
 
 
-PAUSE_LABEL_API = gh_api("repos/owner/trading-tool/labels/automation-paused")
+PAUSE_ISSUE_CMD = gh_cmd(
+    "issue", "list", "--label", "automation-paused", "--state", "open",
+    "--limit", "1", "--json", "number",
+)
 
 CLAUDE_STREAM = (
     '{"type":"system","subtype":"init","session_id":"sess_abc123","cwd":"/tmp"}\n'
@@ -169,6 +173,9 @@ def make_policy(tmp_path: Path, trades_content: bytes = b'{"portfolio": {}}', **
         "max_turns": 100,
         "max_corrections": 2,
         "auto_merge": False,
+        "max_issues_per_run": 3,
+        "stop_when_queue_empty": True,
+        "claude_heartbeat_seconds": 30,
         "idle_sleep_seconds": 1,
         "python_executable": ".venv/Scripts/python.exe",
         "protected_paths": list(PROTECTED_PATHS),
@@ -253,7 +260,7 @@ def happy_script(
         ("gh", "repo", "view", "--json", "nameWithOwner"): [
             ok('{"nameWithOwner": "owner/trading-tool"}')
         ],
-        PAUSE_LABEL_API: [fail(1, "HTTP 404")] * 2,
+        PAUSE_ISSUE_CMD: [ok("[]")] * 2,
         gh_cmd(
             "issue", "list", "--label", "automation-ready", "--state", "open",
             "--json", "number,title,body,labels",
@@ -429,6 +436,9 @@ class TestPolicy:
         assert policy.queue_label == "automation-ready"
         assert policy.auto_merge is False
         assert policy.max_corrections == 2
+        assert policy.max_issues_per_run == 3
+        assert policy.stop_when_queue_empty is True
+        assert policy.claude_heartbeat_seconds == 30
         assert policy.max_budget_usd is None
         assert policy.reviewer_model is None
 
@@ -464,6 +474,18 @@ class TestPolicy:
         data = make_policy_d()
         data["max_turns"] = 0
         with pytest.raises(ConfigError, match="max_turns"):
+            Policy.from_dict(data)
+
+    def test_max_issues_per_run_zero_rejected(self):
+        data = make_policy_d()
+        data["max_issues_per_run"] = 0
+        with pytest.raises(ConfigError, match="max_issues_per_run"):
+            Policy.from_dict(data)
+
+    def test_non_positive_heartbeat_rejected(self):
+        data = make_policy_d()
+        data["claude_heartbeat_seconds"] = 0
+        with pytest.raises(ConfigError, match="positive"):
             Policy.from_dict(data)
 
     def test_bad_protected_paths_rejected(self):
@@ -544,6 +566,9 @@ def make_policy_d() -> dict:
         "max_turns": 100,
         "max_corrections": 2,
         "auto_merge": False,
+        "max_issues_per_run": 3,
+        "stop_when_queue_empty": True,
+        "claude_heartbeat_seconds": 30,
         "idle_sleep_seconds": 1,
         "python_executable": ".venv/Scripts/python.exe",
         "protected_paths": list(PROTECTED_PATHS),
@@ -915,12 +940,76 @@ class TestAdapters:
         runner = SubprocessRunner()
         assert runner is not None
 
+    def test_long_runner_terminates_child_on_keyboard_interrupt(self, monkeypatch):
+        class FakeProcess:
+            returncode = None
+
+            def __init__(self):
+                self.terminated = False
+                self.killed = False
+                self.communicate_calls = 0
+
+            def communicate(self, timeout=None):
+                self.communicate_calls += 1
+                if self.communicate_calls == 1:
+                    raise KeyboardInterrupt
+                self.returncode = 130
+                return "", ""
+
+            def terminate(self):
+                self.terminated = True
+
+            def kill(self):
+                self.killed = True
+
+        fake = FakeProcess()
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: fake)
+        runner = SubprocessRunner()
+        with pytest.raises(KeyboardInterrupt):
+            runner.run_with_heartbeat(
+                ["claude", "-p", "x"],
+                timeout=60,
+                heartbeat_seconds=1,
+                heartbeat=lambda elapsed: None,
+            )
+        assert fake.terminated is True
+        assert fake.communicate_calls >= 2
+
 
 # ===================================================================
 # Parse helpers
 # ===================================================================
 
 class TestParseHelpers:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Closes #15\n\nverdict: APPROVE",
+            "Closes #14\n\nIndependent trading-reviewer: APPROVE (22 focused tests)",
+            "**Independent trading-reviewer:** `APPROVE` (full suite green)",
+        ],
+    )
+    def test_trading_reviewer_approve_forms(self, body):
+        assert _trading_reviewer_verdict(body) == "APPROVE"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Independent trading-reviewer: not APPROVE",
+            "verdict: APPROVE or BLOCKED",
+            "looks good, approved by hand",
+            "Reviewer verdict\nNo structured result here",
+            "verdict: APPROVE\nIndependent trading-reviewer: BLOCKED",
+        ],
+    )
+    def test_trading_reviewer_rejects_negative_conflicting_or_ambiguous(self, body):
+        assert _trading_reviewer_verdict(body) is None
+
+    def test_trading_reviewer_non_approve_verdict_is_extracted(self):
+        assert _trading_reviewer_verdict(
+            "Independent trading-reviewer: CHANGES_REQUESTED"
+        ) == "CHANGES_REQUESTED"
+
     def test_parse_pr_list_happy(self):
         result = ok(json.dumps([pr_list_entry(7, "issue-7-test", SHA)]))
         prs = _parse_pr_list(result)
@@ -1187,7 +1276,7 @@ class TestOrchestratorStartup:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -1263,7 +1352,7 @@ class TestGhAnchoring:
             gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA),
             gh_cmd("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName"),
             ("gh", "auth", "status"),
-            PAUSE_LABEL_API,
+            PAUSE_ISSUE_CMD,
             ("gh", "repo", "view", "--json", "nameWithOwner"),
         }
         recorded = {c[0] for c in runner.calls}
@@ -1310,7 +1399,7 @@ class TestGhAnchoring:
 class TestQueueSelection:
     def test_selects_lowest_numbered_issue(self, tmp_path):
         script = {
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -1325,7 +1414,7 @@ class TestQueueSelection:
 
     def test_issue_without_queue_label_not_selected(self, tmp_path):
         script = {
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -1340,7 +1429,7 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -1350,11 +1439,35 @@ class TestQueueSelection:
         assert orch.run(once=True) == 0
         assert any("no queued issue" in line for line in lines)
 
+    def test_existing_pause_label_without_open_pause_issue_does_not_pause(self, tmp_path):
+        """The label definition may exist forever; only labelled open issues pause."""
+        script = {
+            PAUSE_ISSUE_CMD: [ok("[]")],
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
+                "--json", "number,title,body,labels",
+            ): [ok(json.dumps([issue_json(4)]))],
+        }
+        orch, runner, _, _ = build(tmp_path, script)
+        orch.gh.repo_slug = "owner/trading-tool"
+        issue, status = orch._select_issue()
+        assert status == "selected" and issue.number == 4
+
+    def test_pause_query_failure_blocks_instead_of_guessing(self, tmp_path):
+        root = tmp_path / "repo"
+        script = {
+            **env_script(root),
+            PAUSE_ISSUE_CMD: [fail(1, "GitHub unavailable")],
+        }
+        orch, runner, _, state_dir = build(tmp_path, script)
+        assert orch.run(once=True) == 2
+        assert read_state(state_dir)["stage"] == "blocked"
+
     def test_malformed_issue_list_blocks_run(self, tmp_path):
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -1367,7 +1480,7 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -1389,7 +1502,7 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            PAUSE_LABEL_API: [ok()],
+            PAUSE_ISSUE_CMD: [ok('[{"number": 999}]')],
         }
         orch, runner, lines, _ = build(tmp_path, script)
         assert orch.run(once=True) == 0
@@ -1407,17 +1520,44 @@ class TestQueueSelection:
             tmp_path,
             {
                 **env_script(root),
-                PAUSE_LABEL_API: [fail(1), fail(1)],
+                PAUSE_ISSUE_CMD: [ok("[]"), ok("[]")],
                 gh_cmd(
                     "issue", "list", "--label", "automation-ready", "--state", "open",
                     "--json", "number,title,body,labels",
                 ): [ok("[]"), ok("[]")],
             },
+            policy=make_policy(tmp_path, stop_when_queue_empty=False),
             sleep=sleep_fn,
         )
         with pytest.raises(_EndLoop):
             orch.run(once=False)
         assert sleeps == [1]  # idle_sleep_seconds from policy
+
+    def test_run_stops_after_configured_issue_limit(self, tmp_path, monkeypatch):
+        orch, runner, lines, _ = build(
+            tmp_path,
+            {},
+            policy=make_policy(tmp_path, max_issues_per_run=3),
+        )
+        orch.fs.ensure_dirs()
+        selected = []
+
+        def select_issue():
+            number = len(selected) + 1
+            selected.append(number)
+            return Issue(number, f"Issue {number}", "body"), "selected"
+
+        def process_issue(issue):
+            orch.state["issue_number"] = issue.number
+            orch.state["stage"] = RunState.MERGED.value
+
+        from tools.automation.orchestrator import Issue
+
+        monkeypatch.setattr(orch, "_select_issue", select_issue)
+        monkeypatch.setattr(orch, "_process_issue", process_issue)
+        orch._loop(once=False)
+        assert selected == [1, 2, 3]
+        assert any("run limit reached: 3/3" in line for line in lines)
 
 
 # ===================================================================
@@ -1425,6 +1565,25 @@ class TestQueueSelection:
 # ===================================================================
 
 class TestClaudeInvocation:
+    def test_heartbeat_is_logged_while_claude_runs(self, tmp_path):
+        script = happy_script(tmp_path / "repo")
+
+        class HeartbeatRunner(FakeCommandRunner):
+            def run_with_heartbeat(
+                self, args, cwd=None, timeout=None, *, heartbeat_seconds, heartbeat
+            ):
+                key = tuple(str(a) for a in args)
+                self.calls.append((key, cwd, timeout))
+                assert heartbeat_seconds == 30
+                heartbeat(30.2)
+                results = self._match(key)
+                return results.pop(0)
+
+        runner = HeartbeatRunner(script)
+        orch, _, lines, _ = build(tmp_path, script, runner=runner)
+        assert orch.run(once=True) == 0
+        assert any("claude still running (30s elapsed)" in line for line in lines)
+
     def test_claude_invoked_with_argument_array_no_shell(self, tmp_path):
         orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
         assert orch.run(once=True) == 0
@@ -1500,6 +1659,16 @@ class TestClaudeInvocation:
         script[("claude",)] = [fail(3, stderr="fatal: permission denied")]
         orch, runner, _, state_dir = build(tmp_path, script)
         assert orch.run(once=True) == 2
+        assert read_state(state_dir)["stage"] == "blocked"
+
+    def test_non_zero_exit_reports_useful_tail_not_init_head(self, tmp_path):
+        init = '{"type":"system","subtype":"init","tools":["x"]}'
+        auth = "Not logged in - Please run /login"
+        script = happy_script(tmp_path / "repo")
+        script[("claude",)] = [fail(1, stdout=init + "\n" + ("x" * 2500) + auth)]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+        assert orch.run(once=True) == 2
+        assert any(auth in line for line in lines)
         assert read_state(state_dir)["stage"] == "blocked"
 
     def test_timeout_blocks(self, tmp_path):
@@ -1609,7 +1778,7 @@ class TestDeterministicValidation:
             "exactly_one_draft_pr",
             "pr_head_ref_matches_branch",
             "pr_head_sha_matches_local",
-            "pr_body_has_reviewer_approve",
+            "pr_body_has_trading_reviewer_approve",
             "compileall_passes",
             "full_pytest_passes",
             "trades_json_hash_matches",
@@ -1704,7 +1873,17 @@ class TestDeterministicValidation:
              "number,isDraft,state,headRefName,headRefOid,title,body,url,files")
         ] = [ok(json.dumps(pr_view_json(7, SHA, "issue-7-test", body="Closes #7\n\nApproved by hand.")))]
         state_dir = self._run_blocked(tmp_path, script)
-        assert evidence_map(state_dir)["pr_body_has_reviewer_approve"]["passed"] is False
+        assert evidence_map(state_dir)["pr_body_has_trading_reviewer_approve"]["passed"] is False
+
+    def test_validation_block_preserves_branch_pr_and_head_identity(self, tmp_path):
+        script = happy_script(
+            tmp_path / "repo", pr_body="Closes #7\n\nApproved by hand."
+        )
+        state_dir = self._run_blocked(tmp_path, script)
+        state = read_state(state_dir)
+        assert state["branch"] == "issue-7-test"
+        assert state["head_sha"] == SHA
+        assert state["pr_number"] == 7
 
     def test_compileall_failure_fails(self, tmp_path):
         root = (tmp_path / "repo").resolve()
@@ -1913,15 +2092,17 @@ class TestMergeGate:
         assert read_state(state_dir)["stage"] == "ready_for_human"
         assert merge_calls(runner) == []
 
-    def test_auto_merge_enabled_without_reviewer_stops(self, tmp_path, monkeypatch):
+    def test_auto_merge_enabled_without_optional_reviewer_merges(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         orch, runner, _, state_dir = build(
-            tmp_path, happy_script(tmp_path / "repo"),
+            tmp_path, happy_script(tmp_path / "repo", merge=True),
             policy=make_policy(tmp_path, auto_merge=True),
         )
         assert orch.run(once=True) == 0
-        assert evidence_map(state_dir)["reviewer_approval"]["passed"] is False
-        assert read_state(state_dir)["stage"] == "ready_for_human"
+        checks = evidence_map(state_dir)
+        assert checks["trading_reviewer_approval"]["passed"] is True
+        assert checks["optional_project_manager_approval"]["passed"] is True
+        assert checks["merge_completed"]["passed"] is True
 
     def test_all_gates_pass_merges_with_head_sha_match(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
@@ -1971,7 +2152,8 @@ class TestMergeGate:
         assert evidence_map(state_dir)["merge_completed"]["passed"] is True
         # ...but the loop exited before any second queue selection.
         issue_list_calls = [
-            c for c in runner.calls if c[0][0] == "gh" and "issue" in c[0] and "list" in c[0]
+            c for c in runner.calls
+            if c[0][0] == "gh" and "automation-ready" in c[0]
         ]
         assert len(issue_list_calls) == 1
         claude_calls = [c[0] for c in runner.calls if c[0][0] == "claude"]
@@ -2191,6 +2373,42 @@ class TestStateRecovery:
         assert orch.run(once=True) == 0
         assert any("BLOCKED" in line for line in lines)
 
+    def test_prior_blocked_with_already_merged_pr_starts_fresh(self, tmp_path):
+        script = happy_script(tmp_path / "repo")
+        script[gh_cmd("pr", "view", "7", "--json", "state")] = [
+            ok('{"state": "MERGED"}')
+        ]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+        self._prior_state(
+            state_dir,
+            stage="blocked",
+            issue_number=7,
+            pr_number=7,
+            branch="issue-7-test",
+            head_sha=SHA,
+        )
+        assert orch.run(once=True) == 0
+        assert read_state(state_dir)["run_id"] != "prior-run-0001"
+        assert any("already merged" in line for line in lines)
+
+    def test_legacy_blocked_closed_issue_without_pr_identity_starts_fresh(self, tmp_path):
+        script = happy_script(tmp_path / "repo")
+        script[gh_cmd("issue", "view", "14", "--json", "state")] = [
+            ok('{"state": "CLOSED"}')
+        ]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+        self._prior_state(
+            state_dir,
+            stage="blocked",
+            issue_number=14,
+            pr_number=None,
+            branch=None,
+            head_sha=None,
+        )
+        assert orch.run(once=True) == 0
+        assert read_state(state_dir)["run_id"] != "prior-run-0001"
+        assert any("blocked issue is already closed" in line for line in lines)
+
     def test_prior_ready_for_human_with_open_pr_stops(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[gh_cmd("pr", "view", "7", "--json", "state")] = [ok('{"state": "OPEN"}')]
@@ -2241,7 +2459,7 @@ class TestDryRun:
             ("gh", "repo", "view", "--json", "nameWithOwner"): [
                 ok('{"nameWithOwner": "owner/trading-tool"}')
             ],
-            PAUSE_LABEL_API: [fail(1)],
+            PAUSE_ISSUE_CMD: [ok("[]")],
             gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
@@ -2347,4 +2565,6 @@ class TestMain:
         assert POLICY_PATH.is_file()
         policy = load_policy(POLICY_PATH)
         assert policy.queue_label == "automation-ready"
-        assert policy.auto_merge is False
+        assert policy.auto_merge is True
+        assert policy.max_issues_per_run == 3
+        assert policy.stop_when_queue_empty is True
