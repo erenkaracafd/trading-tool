@@ -47,8 +47,24 @@ from tools.automation.orchestrator import (
 SHA = "ab" * 20  # 40-char hex head SHA
 OTHER_SHA = "cd" * 20
 
-# Every gh command after the startup bootstrap is anchored with --repo.
-GH = ("gh", "--repo", "owner/trading-tool")
+# Anchoring: the real gh CLI takes `--repo <slug>` appended at the END of
+# the argv; `gh auth` and `gh api` never carry it (api uses concrete
+# repos/<owner>/<repo>/... endpoints built from the validated slug).
+REPO_FLAG = ("--repo", "owner/trading-tool")
+
+
+def gh_cmd(*args: str) -> tuple:
+    """Exact argv GhAdapter builds for an anchored command:
+    `gh <args> --repo <slug>`."""
+    return ("gh",) + tuple(str(a) for a in args) + REPO_FLAG
+
+
+def gh_api(*args: str) -> tuple:
+    """Exact argv for `gh api` (no --repo flag): `gh api <endpoint>`."""
+    return ("gh", "api") + tuple(str(a) for a in args)
+
+
+PAUSE_LABEL_API = gh_api("repos/owner/trading-tool/labels/automation-paused")
 
 CLAUDE_STREAM = (
     '{"type":"system","subtype":"init","session_id":"sess_abc123","cwd":"/tmp"}\n'
@@ -237,10 +253,8 @@ def happy_script(
         ("gh", "repo", "view", "--json", "nameWithOwner"): [
             ok('{"nameWithOwner": "owner/trading-tool"}')
         ],
-        GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [
-            fail(1, "HTTP 404")
-        ] * 2,
-        GH + (
+        PAUSE_LABEL_API: [fail(1, "HTTP 404")] * 2,
+        gh_cmd(
             "issue", "list", "--label", "automation-ready", "--state", "open",
             "--json", "number,title,body,labels",
         ): [
@@ -250,13 +264,13 @@ def happy_script(
         ("git", "rev-parse", "--abbrev-ref", "@{u}"): [ok(f"origin/{branch}")] * n_rounds,
         ("git", "rev-parse", "@{u}"): [ok(sha)] * n_rounds,
         ("git", "rev-parse", "HEAD"): [ok(sha)] * (n_rounds + int(merge)),
-        GH + (
+        gh_cmd(
             "pr", "list", "--state", "open", "--json",
             "number,isDraft,state,title,body,headRefName,headRefOid",
         ): [
             ok(json.dumps([pr_list_entry(pr_number, branch, sha, body=pr_body)]))
         ] * n_rounds,
-        GH + (
+        gh_cmd(
             "pr", "view", str(pr_number), "--json",
             "number,isDraft,state,headRefName,headRefOid,title,body,url,files",
         ): [ok(json.dumps(pr_view_json(pr_number, sha, branch, body=pr_body, files=pr_files)))]
@@ -271,18 +285,18 @@ def happy_script(
         ("claude",): [ok(CLAUDE_STREAM)] * n_rounds,
     }
     if merge:
-        script[GH + ("pr", "ready", str(pr_number))] = [ok()]
+        script[gh_cmd("pr", "ready", str(pr_number))] = [ok()]
         script[
-            GH + ("pr", "view", str(pr_number), "--json", "state,isDraft,headRefOid,headRefName")
+            gh_cmd("pr", "view", str(pr_number), "--json", "state,isDraft,headRefOid,headRefName")
         ] = [
             ok(json.dumps(
                 {"state": "OPEN", "isDraft": False, "headRefOid": sha, "headRefName": branch}
             ))
         ]
-        script[GH + ("pr", "merge", str(pr_number), "--merge", "--match-head-commit", sha)] = [
+        script[gh_cmd("pr", "merge", str(pr_number), "--merge", "--match-head-commit", sha)] = [
             ok()
         ]
-        script[GH + ("pr", "view", str(pr_number), "--json", "state")] = [
+        script[gh_cmd("pr", "view", str(pr_number), "--json", "state")] = [
             ok('{"state": "MERGED"}')
         ]
         script[("git", "switch", "main")] = [ok()]
@@ -378,7 +392,7 @@ def _advance_shas(script: dict, shas: tuple) -> None:
     script[("git", "rev-parse", "HEAD")] = [ok(sha) for sha in shas]
     script[("git", "rev-parse", "@{u}")] = [ok(sha) for sha in shas]
     script[
-        GH + ("pr", "view", "7", "--json",
+        gh_cmd("pr", "view", "7", "--json",
          "number,isDraft,state,headRefName,headRefOid,title,body,url,files")
     ] = [ok(json.dumps(pr_view_json(7, sha, "issue-7-test"))) for sha in shas]
 
@@ -843,13 +857,37 @@ class TestAdapters:
 
     def test_gh_adapter_anchored_with_repo_and_cwd(self, tmp_path):
         runner = FakeCommandRunner(
-            {("gh", "--repo", "owner/trading-tool", "pr", "list", "--state", "open"): [ok()]}
+            {
+                ("gh", "pr", "list", "--state", "open", "--repo", "owner/trading-tool"): [ok()],
+            }
         )
         gh = GhAdapter(runner, repo_root=tmp_path, repo_slug="owner/trading-tool")
         assert gh.run("pr", "list", "--state", "open").ok()
         key, cwd, _ = runner.calls[0]
-        assert key == ("gh", "--repo", "owner/trading-tool", "pr", "list", "--state", "open")
+        assert key == ("gh", "pr", "list", "--state", "open", "--repo", "owner/trading-tool")
         assert cwd == str(tmp_path)
+
+    def test_gh_adapter_auth_and_api_never_carry_repo_flag(self, tmp_path):
+        runner = FakeCommandRunner(
+            {
+                ("gh", "auth", "status"): [ok()],
+                ("gh", "api", "repos/owner/trading-tool/labels/automation-paused"): [fail(1)],
+            }
+        )
+        gh = GhAdapter(runner, repo_root=tmp_path, repo_slug="owner/trading-tool")
+        gh.run("auth", "status")
+        gh.run("api", "repos/owner/trading-tool/labels/automation-paused")
+        for key, cwd, _ in runner.calls:
+            assert "--repo" not in key, key
+            assert cwd == str(tmp_path)
+
+    def test_gh_adapter_no_repo_flag_before_slug_known(self, tmp_path):
+        runner = FakeCommandRunner(
+            {("gh", "pr", "list", "--state", "open"): [ok()]}
+        )
+        gh = GhAdapter(runner, repo_root=tmp_path)  # slug not resolved yet
+        gh.run("pr", "list", "--state", "open")
+        assert runner.calls[0][0] == ("gh", "pr", "list", "--state", "open")
 
     def test_timeout_propagates_to_runner(self, tmp_path):
         runner = FakeCommandRunner({("gh", "pr", "view", "7", "--json", "state"): [ok()]})
@@ -1011,6 +1049,19 @@ class TestParseHelpers:
         assert _parse_name_with_owner(ok('{"nameWithOwner": ""}')) is None
         assert _parse_name_with_owner(ok("[]")) is None
 
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            '"bad slug"',     # space is not legal in an owner/repo slug
+            '"no-slash"',     # missing the owner/repo separator
+            '"owner/.."',     # path-traversal segment
+            '"owner/../evil"',  # extra slash + traversal
+            '"owner/trading-tool/"',  # empty repo part
+        ],
+    )
+    def test_parse_name_with_owner_rejects_unsafe_slugs(self, bad):
+        assert _parse_name_with_owner(ok('{"nameWithOwner": ' + bad + "}")) is None
+
 
 # ===================================================================
 # Orchestrator startup / environment
@@ -1106,26 +1157,38 @@ class TestOrchestratorStartup:
         assert any("repo view failed" in line for line in lines)
         assert not (state_dir / "run.lock").exists()
 
-    def test_bootstrap_malformed_slug_is_startup_failure(self, tmp_path):
+    @pytest.mark.parametrize(
+        "bad_slug",
+        [
+            "not json",
+            "bad slug",
+            "no-slash",
+            "owner/..",
+            "owner/../evil",
+            '{"nameWithOwner": 42}',
+        ],
+    )
+    def test_bootstrap_malformed_slug_is_startup_failure(self, tmp_path, bad_slug):
         script = {
             ("gh", "auth", "status"): [ok()],
-            ("gh", "repo", "view", "--json", "nameWithOwner"): [ok("not json")],
+            ("gh", "repo", "view", "--json", "nameWithOwner"): [ok(bad_slug)],
             ("git", "rev-parse", "--show-toplevel"): [ok(str((tmp_path / "repo").resolve()))],
             ("git", "remote", "get-url", "origin"): [
                 ok("https://github.com/owner/trading-tool.git")
             ],
             ("git", "status", "--porcelain"): [ok("")],
         }
-        orch, runner, lines, _ = build(tmp_path, script)
+        orch, runner, lines, state_dir = build(tmp_path, script)
         assert orch.run(once=True) == 1
         assert any("malformed" in line for line in lines)
+        assert not (state_dir / "run.lock").exists()
 
     def test_clean_startup_takes_lock_and_writes_state(self, tmp_path):
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            GH + (
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [ok("[]")],
@@ -1170,14 +1233,56 @@ class TestGhAnchoring:
             if key[1:3] == ("repo", "view"):
                 # Bootstrap: the one unanchored gh call (no --repo).
                 assert key == ("gh", "repo", "view", "--json", "nameWithOwner")
-            elif key == ("gh", "auth", "status"):
-                pass  # pre-bootstrap auth probe is deliberately unanchored
+            elif key[1] in ("auth", "api"):
+                # auth/api never carry --repo (api uses concrete endpoints).
+                assert "--repo" not in key, key
             else:
-                assert key[1:3] == ("--repo", "owner/trading-tool"), key
+                assert key[-2:] == ("--repo", "owner/trading-tool"), key
 
-    def test_anchored_commands_reach_github_only_via_slug(self, tmp_path):
-        """No gh command (other than the bootstrap) targets a hardcoded
-        `owner/repo` position; every one routes through `--repo`."""
+    def test_exact_gh_argv_forms(self, tmp_path, monkeypatch):
+        """The exact argv the adapter builds, verbatim (new finding on
+        `--repo` placement): appended at the END, auth/api exempt, api uses a
+        concrete endpoint — all with cwd == the repository root."""
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
+        script = happy_script(tmp_path / "repo", merge=True)
+        orch, runner, _, _ = build(
+            tmp_path, script,
+            policy=make_policy(tmp_path, auto_merge=True),
+            review=make_review(verdict="APPROVE", sha=SHA)[0],
+        )
+        assert orch.run(once=True) == 0
+
+        expected = {
+            gh_cmd("pr", "list", "--state", "open", "--json",
+                   "number,isDraft,state,title,body,headRefName,headRefOid"),
+            gh_cmd("issue", "list", "--label", "automation-ready", "--state", "open",
+                   "--json", "number,title,body,labels"),
+            gh_cmd("pr", "view", "7", "--json",
+                   "number,isDraft,state,headRefName,headRefOid,title,body,url,files"),
+            gh_cmd("pr", "ready", "7"),
+            gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA),
+            gh_cmd("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName"),
+            ("gh", "auth", "status"),
+            PAUSE_LABEL_API,
+            ("gh", "repo", "view", "--json", "nameWithOwner"),
+        }
+        recorded = {c[0] for c in runner.calls}
+        assert expected <= recorded, f"missing: {expected - recorded}"
+
+        # Every gh call runs from the repository root.
+        root = (tmp_path / "repo").resolve()
+        for key, cwd, _ in runner.calls:
+            if key[0] == "gh":
+                assert cwd == str(root)
+        # The anchored forms carry --repo exactly once, at the end.
+        for key in recorded:
+            if key[0] == "gh" and key[1] not in ("auth", "api", "repo"):
+                assert key[-2:] == ("--repo", "owner/trading-tool"), key
+                assert "--repo" not in key[:-2], key
+
+    def test_anchored_commands_never_hardcode_repo_positionally(self, tmp_path):
+        """The repo slug only ever appears as the `--repo` flag value or
+        inside the concrete `gh api` endpoint — never as a positional."""
         root = tmp_path / "repo"
         root.mkdir(exist_ok=True)
         runner = FakeCommandRunner(happy_script(root))
@@ -1191,10 +1296,11 @@ class TestGhAnchoring:
         )
         assert orch.run(once=True) == 0
         for key, _, _ in runner.calls:
-            if key[0] != "gh" or key[1:3] == ("repo", "view"):
+            if key[0] != "gh":
                 continue
-            # After --repo, the first positional is never "owner/trading-tool".
-            assert "owner/trading-tool" not in key[3:], key
+            if key[1:3] == ("repo", "view") or key[1] == "auth":
+                continue  # unanchored by design
+            assert "owner/trading-tool" not in key[3:-2], key
 
 
 # ===================================================================
@@ -1204,13 +1310,14 @@ class TestGhAnchoring:
 class TestQueueSelection:
     def test_selects_lowest_numbered_issue(self, tmp_path):
         script = {
-            ("gh", "api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            (
-                "gh", "issue", "list", "--label", "automation-ready", "--state", "open",
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [ok(json.dumps([issue_json(9), issue_json(3)]))],
         }
         orch, runner, _, _ = build(tmp_path, script)
+        orch.gh.repo_slug = "owner/trading-tool"  # what startup resolves
         issue, status = orch._select_issue()
         assert status == "selected"
         assert issue.number == 3
@@ -1218,13 +1325,14 @@ class TestQueueSelection:
 
     def test_issue_without_queue_label_not_selected(self, tmp_path):
         script = {
-            ("gh", "api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            (
-                "gh", "issue", "list", "--label", "automation-ready", "--state", "open",
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [ok(json.dumps([issue_json(5, labels=("other-label",))]))],
         }
         orch, runner, _, _ = build(tmp_path, script)
+        orch.gh.repo_slug = "owner/trading-tool"
         issue, status = orch._select_issue()
         assert issue is None and status == "empty"
 
@@ -1232,8 +1340,8 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            GH + (
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [ok("[]")],
@@ -1246,8 +1354,8 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            GH + (
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [fail(0, stdout="not json")],
@@ -1259,8 +1367,8 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            GH + (
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [ok(json.dumps([{"number": "seven", "title": "x", "body": "y"}]))],
@@ -1281,7 +1389,7 @@ class TestQueueSelection:
         root = tmp_path / "repo"
         script = {
             **env_script(root),
-            GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [ok()],
+            PAUSE_LABEL_API: [ok()],
         }
         orch, runner, lines, _ = build(tmp_path, script)
         assert orch.run(once=True) == 0
@@ -1299,8 +1407,8 @@ class TestQueueSelection:
             tmp_path,
             {
                 **env_script(root),
-                GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [fail(1), fail(1)],
-                GH + (
+                PAUSE_LABEL_API: [fail(1), fail(1)],
+                gh_cmd(
                     "issue", "list", "--label", "automation-ready", "--state", "open",
                     "--json", "number,title,body,labels",
                 ): [ok("[]"), ok("[]")],
@@ -1541,7 +1649,7 @@ class TestDeterministicValidation:
     def test_zero_draft_prs_fails(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[
-            GH + ("pr", "list", "--state", "open", "--json",
+            gh_cmd("pr", "list", "--state", "open", "--json",
              "number,isDraft,state,title,body,headRefName,headRefOid")
         ] = [ok("[]")]
         state_dir = self._run_blocked(tmp_path, script)
@@ -1552,7 +1660,7 @@ class TestDeterministicValidation:
         second = pr_list_entry(8, "issue-8-test", SHA)
         second["body"] = "Also closes #7"  # both PRs claim the same issue
         script[
-            GH + ("pr", "list", "--state", "open", "--json",
+            gh_cmd("pr", "list", "--state", "open", "--json",
              "number,isDraft,state,title,body,headRefName,headRefOid")
         ] = [ok(json.dumps([pr_list_entry(7, "issue-7-test", SHA), second]))]
         state_dir = self._run_blocked(tmp_path, script)
@@ -1561,7 +1669,7 @@ class TestDeterministicValidation:
     def test_non_draft_pr_not_accepted(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[
-            GH + ("pr", "list", "--state", "open", "--json",
+            gh_cmd("pr", "list", "--state", "open", "--json",
              "number,isDraft,state,title,body,headRefName,headRefOid")
         ] = [ok(json.dumps([pr_list_entry(7, "issue-7-test", SHA, is_draft=False)]))]
         state_dir = self._run_blocked(tmp_path, script)
@@ -1570,7 +1678,7 @@ class TestDeterministicValidation:
     def test_pr_head_ref_mismatch_fails(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[
-            GH + ("pr", "view", "7", "--json",
+            gh_cmd("pr", "view", "7", "--json",
              "number,isDraft,state,headRefName,headRefOid,title,body,url,files")
         ] = [ok(json.dumps(pr_view_json(7, SHA, "some-other-branch")))]
         state_dir = self._run_blocked(tmp_path, script)
@@ -1579,7 +1687,7 @@ class TestDeterministicValidation:
     def test_pr_head_sha_mismatch_fails(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[
-            GH + ("pr", "view", "7", "--json",
+            gh_cmd("pr", "view", "7", "--json",
              "number,isDraft,state,headRefName,headRefOid,title,body,url,files")
         ] = [ok(json.dumps(pr_view_json(7, OTHER_SHA, "issue-7-test")))]
         state_dir = self._run_blocked(tmp_path, script)
@@ -1588,11 +1696,11 @@ class TestDeterministicValidation:
     def test_pr_body_missing_verdict_approve_fails(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[
-            GH + ("pr", "list", "--state", "open", "--json",
+            gh_cmd("pr", "list", "--state", "open", "--json",
              "number,isDraft,state,title,body,headRefName,headRefOid")
         ] = [ok(json.dumps([pr_list_entry(7, "issue-7-test", SHA, body="Closes #7\n\nApproved by hand.")]))]
         script[
-            GH + ("pr", "view", "7", "--json",
+            gh_cmd("pr", "view", "7", "--json",
              "number,isDraft,state,headRefName,headRefOid,title,body,url,files")
         ] = [ok(json.dumps(pr_view_json(7, SHA, "issue-7-test", body="Closes #7\n\nApproved by hand.")))]
         state_dir = self._run_blocked(tmp_path, script)
@@ -1827,10 +1935,10 @@ class TestMergeGate:
         # The loop continues after MERGED and, finding the queue empty, ends
         # back in IDLE — the merge itself is proven by its calls + evidence.
         assert merge_calls(runner) == [
-            GH + ("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
+            gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
         ]
         keys = [c[0] for c in runner.calls]
-        assert GH + ("pr", "ready", "7") in keys
+        assert gh_cmd("pr", "ready", "7") in keys
         assert ("git", "switch", "main") in keys
         assert ("git", "pull", "--ff-only", "origin", "main") in keys
         assert evidence_map(state_dir)["merge_completed"]["passed"] is True
@@ -1848,7 +1956,7 @@ class TestMergeGate:
         script = happy_script(tmp_path / "repo", merge=True)
         # A second queue pass would find ANOTHER queued issue.
         script[
-            GH + ("issue", "list", "--label", "automation-ready", "--state", "open",
+            gh_cmd("issue", "list", "--label", "automation-ready", "--state", "open",
              "--json", "number,title,body,labels")
         ] = [ok(json.dumps([issue_json(7), issue_json(9)]))]
         orch, runner, _, state_dir = build(
@@ -1858,7 +1966,7 @@ class TestMergeGate:
         assert orch.run(once=True) == 0
         # Issue 7 was merged...
         assert merge_calls(runner) == [
-            GH + ("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
+            gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
         ]
         assert evidence_map(state_dir)["merge_completed"]["passed"] is True
         # ...but the loop exited before any second queue selection.
@@ -1880,7 +1988,7 @@ class TestMergeGate:
         )
         assert orch.run(once=True) == 0
         assert merge_calls(runner) == [
-            GH + ("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
+            gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
         ]
 
     def test_merge_command_binds_reviewed_head_sha(self, tmp_path, monkeypatch):
@@ -1905,7 +2013,7 @@ class TestMergeGate:
         script = happy_script(tmp_path / "repo", merge=True)
         # Fresh PR view at merge time shows a different head SHA.
         script[
-            GH + ("pr", "view", "7", "--json",
+            gh_cmd("pr", "view", "7", "--json",
              "number,isDraft,state,headRefName,headRefOid,title,body,url,files")
         ] = [ok(json.dumps(pr_view_json(7, SHA, "issue-7-test"))),
              ok(json.dumps(pr_view_json(7, OTHER_SHA, "issue-7-test")))]
@@ -1919,12 +2027,12 @@ class TestMergeGate:
         assert read_state(state_dir)["stage"] == "ready_for_human"
         assert merge_calls(runner) == []
         # The PR is never marked ready when the head changed.
-        assert GH + ("pr", "ready", "7") not in [c[0] for c in runner.calls]
+        assert gh_cmd("pr", "ready", "7") not in [c[0] for c in runner.calls]
 
     def test_merge_command_failure_blocks(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
         script = happy_script(tmp_path / "repo", merge=True)
-        script[GH + ("pr", "merge", "7", "--merge", "--match-head-commit", SHA)] = [
+        script[gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA)] = [
             fail(1, "merge failed")
         ]
         orch, runner, _, state_dir = build(
@@ -1938,7 +2046,7 @@ class TestMergeGate:
         """`gh pr ready` failing is BLOCKED, never a silent skip (finding 1)."""
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
         script = happy_script(tmp_path / "repo", merge=True)
-        script[GH + ("pr", "ready", "7")] = [fail(1, "cannot mark ready")]
+        script[gh_cmd("pr", "ready", "7")] = [fail(1, "cannot mark ready")]
         orch, runner, _, state_dir = build(
             tmp_path, script, policy=make_policy(tmp_path, auto_merge=True),
             review=make_review(verdict="APPROVE", sha=SHA)[0],
@@ -1954,7 +2062,7 @@ class TestMergeGate:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
         script = happy_script(tmp_path / "repo", merge=True)
         script[
-            GH + ("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName")
+            gh_cmd("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName")
         ] = [
             ok(json.dumps(
                 {"state": "OPEN", "isDraft": True, "headRefOid": SHA,
@@ -1975,7 +2083,7 @@ class TestMergeGate:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
         script = happy_script(tmp_path / "repo", merge=True)
         script[
-            GH + ("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName")
+            gh_cmd("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName")
         ] = [
             ok(json.dumps(
                 {"state": "OPEN", "isDraft": False, "headRefOid": OTHER_SHA,
@@ -1996,7 +2104,7 @@ class TestMergeGate:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
         script = happy_script(tmp_path / "repo", merge=True)
         script[
-            GH + ("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName")
+            gh_cmd("pr", "view", "7", "--json", "state,isDraft,headRefOid,headRefName")
         ] = [fail(1, "boom")]
         orch, runner, _, state_dir = build(
             tmp_path, script, policy=make_policy(tmp_path, auto_merge=True),
@@ -2009,7 +2117,7 @@ class TestMergeGate:
     def test_github_not_merged_after_merge_blocks(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
         script = happy_script(tmp_path / "repo", merge=True)
-        script[GH + ("pr", "view", "7", "--json", "state")] = [
+        script[gh_cmd("pr", "view", "7", "--json", "state")] = [
             ok('{"state": "OPEN"}')
         ]
         orch, runner, _, state_dir = build(
@@ -2085,7 +2193,7 @@ class TestStateRecovery:
 
     def test_prior_ready_for_human_with_open_pr_stops(self, tmp_path):
         script = happy_script(tmp_path / "repo")
-        script[GH + ("pr", "view", "7", "--json", "state")] = [ok('{"state": "OPEN"}')]
+        script[gh_cmd("pr", "view", "7", "--json", "state")] = [ok('{"state": "OPEN"}')]
         orch, runner, lines, state_dir = build(tmp_path, script)
         self._prior_state(
             state_dir, stage="ready_for_human", pr_number=7,
@@ -2096,7 +2204,7 @@ class TestStateRecovery:
 
     def test_prior_ready_for_human_merged_pr_starts_fresh(self, tmp_path):
         script = happy_script(tmp_path / "repo")
-        script[GH + ("pr", "view", "7", "--json", "state")] = [ok('{"state": "MERGED"}')]
+        script[gh_cmd("pr", "view", "7", "--json", "state")] = [ok('{"state": "MERGED"}')]
         orch, runner, lines, state_dir = build(tmp_path, script)
         self._prior_state(
             state_dir, stage="ready_for_human", pr_number=7,
@@ -2133,8 +2241,8 @@ class TestDryRun:
             ("gh", "repo", "view", "--json", "nameWithOwner"): [
                 ok('{"nameWithOwner": "owner/trading-tool"}')
             ],
-            GH + ("api", "repos/:owner/:repo/labels/automation-paused"): [fail(1)],
-            GH + (
+            PAUSE_LABEL_API: [fail(1)],
+            gh_cmd(
                 "issue", "list", "--label", "automation-ready", "--state", "open",
                 "--json", "number,title,body,labels",
             ): [ok(json.dumps([issue_json(7)]))],
@@ -2165,7 +2273,7 @@ class TestDryRun:
     def test_dry_run_empty_queue(self, tmp_path):
         script = self._env_script(tmp_path)
         script[
-            GH + ("issue", "list", "--label", "automation-ready", "--state", "open",
+            gh_cmd("issue", "list", "--label", "automation-ready", "--state", "open",
              "--json", "number,title,body,labels")
         ] = [ok("[]")]
         orch, runner, lines, _ = build(tmp_path, script)

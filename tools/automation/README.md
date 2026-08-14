@@ -52,9 +52,14 @@ human is offline.
   needed by the automation itself, standard library only).
 - `gh` CLI authenticated: `gh auth login` (or a `GH_TOKEN`/`GITHUB_TOKEN`
   environment variable that `gh` picks up). The orchestrator resolves the
-  repository slug once at startup (`gh repo view --json nameWithOwner`) and
-  anchors every subsequent gh command with `--repo <slug>` and the repository
-  root as working directory, so it runs correctly from any directory.
+  repository slug once at startup (`gh repo view --json nameWithOwner`,
+  validated as a strict `owner/repo` form) and anchors every subsequent gh
+  command with `--repo <slug>` appended at the end of the argv
+  (`gh pr list ... --repo owner/repo`), running with the repository root as
+  working directory, so it works correctly from any directory. `gh auth
+  status` and `gh api` never carry `--repo`: the pause-label check uses a
+  concrete `repos/<owner>/<repo>/labels/<name>` endpoint built from the
+  validated slug.
 - `claude` CLI on `PATH` with permission to run `/work-issue`.
 - Optional: `OPENAI_API_KEY` for the SHA-bound project-manager review. When
   it is unset the reviewer is skipped, `auto_merge` can never merge, and the

@@ -314,11 +314,18 @@ class GitAdapter:
 class GhAdapter:
     """Thin wrapper building `gh` argument arrays anchored to a repository.
 
-    Every call runs with cwd == repo root and, once the repository slug is
-    known, carries ``--repo <slug>`` right after the ``gh`` binary. The
-    bootstrap call that resolves the slug (``gh repo view --json
-    nameWithOwner``) is the only one allowed without ``--repo``.
+    Every call runs with cwd == repo root. Once the repository slug is known,
+    commands that support it get ``--repo <slug>`` APPENDED at the end of the
+    argv (``gh <command> ... --repo owner/repo``), which is the form the real
+    gh CLI accepts. ``gh auth`` and ``gh api`` are exempt and never carry
+    ``--repo``: ``auth`` targets the current login and ``api`` calls use a
+    concrete ``repos/<owner>/<repo>/...`` endpoint built from the validated
+    slug (no ``:owner/:repo`` placeholders). The bootstrap call that resolves
+    the slug (``gh repo view --json nameWithOwner``) is likewise unanchored.
     """
+
+    # gh subcommands that reject (or do not need) the --repo flag.
+    _NO_REPO_COMMANDS = frozenset({"auth", "api"})
 
     def __init__(
         self,
@@ -331,10 +338,13 @@ class GhAdapter:
         self.repo_slug = repo_slug
 
     def run(self, *args: Any, timeout: Optional[float] = None) -> CommandResult:
-        argv = ["gh"]
-        if self.repo_slug:
+        argv = ["gh"] + [str(a) for a in args]
+        if (
+            self.repo_slug
+            and args
+            and args[0] not in self._NO_REPO_COMMANDS
+        ):
             argv += ["--repo", self.repo_slug]
-        argv += [str(a) for a in args]
         return self._runner.run(argv, cwd=self._repo_root, timeout=timeout)
 
 
@@ -549,8 +559,19 @@ def _parse_claude_stream(stdout: str) -> ClaudeStreamResult:
     )
 
 
+# Strict owner/repo slug used to build concrete `gh api` endpoints. Dots and
+# dashes are legal in GitHub owner/repo names; `..` is rejected separately so
+# the slug can never traverse path segments when interpolated.
+_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
 def _parse_name_with_owner(result: CommandResult) -> Optional[str]:
-    """Extract ``nameWithOwner`` from `gh repo view --json nameWithOwner`."""
+    """Extract and validate ``nameWithOwner`` from `gh repo view`.
+
+    Returns the slug only when it is a strict ``owner/repo`` form with no
+    ``..`` segment, so callers can safely interpolate it into `gh api`
+    endpoints. None otherwise (failure, non-JSON, wrong type, malformed).
+    """
     if not result.ok():
         return None
     try:
@@ -562,7 +583,9 @@ def _parse_name_with_owner(result: CommandResult) -> Optional[str]:
         and isinstance(data.get("nameWithOwner"), str)
         and data["nameWithOwner"]
     ):
-        return data["nameWithOwner"]
+        slug = data["nameWithOwner"]
+        if _SLUG_RE.fullmatch(slug) and ".." not in slug:
+            return slug
     return None
 
 
@@ -814,9 +837,12 @@ class Orchestrator:
             raise StartupError(
                 f"gh is not authenticated: {(auth.stderr or auth.stdout).strip()[:200]}"
             )
-        # Resolve the repository slug once; every later gh call is anchored
-        # with `--repo <slug>` and cwd == repo root. This bootstrap call is
-        # the only gh command allowed without `--repo`.
+        # Resolve the repository slug once. Commands that support it then get
+        # `--repo <slug>` appended to their argv (the form the real gh CLI
+        # accepts); `gh api` calls use a concrete repos/<owner>/<repo>/...
+        # endpoint derived from the validated slug. cwd == repo root for
+        # every gh call. This bootstrap call is the only gh command allowed
+        # without `--repo`.
         try:
             repo_view = self.gh.run(
                 "repo", "view", "--json", "nameWithOwner",
@@ -829,9 +855,10 @@ class Orchestrator:
                 f"gh repo view failed: {(repo_view.stderr or repo_view.stdout).strip()[:200]}"
             )
         slug = _parse_name_with_owner(repo_view)
-        if slug is None or "/" not in slug:
+        if slug is None:
             raise StartupError(
-                "gh repo view returned malformed output (nameWithOwner missing or invalid)"
+                "gh repo view returned malformed output "
+                "(nameWithOwner missing or not a strict owner/repo slug)"
             )
         self.gh.repo_slug = slug
         self._log(f"gh anchored to {slug}")
@@ -1027,8 +1054,16 @@ class Orchestrator:
     # -- queue selection ----------------------------------------------------
 
     def _repo_has_label(self, name: str) -> bool:
+        # Concrete endpoint from the validated slug: `gh api` never carries
+        # --repo, and `:owner/:repo` placeholders must not reach the CLI.
+        slug = self.gh.repo_slug
+        if not slug or "/" not in slug:
+            raise AutomationError(
+                "gh repo slug not resolved; cannot query pause label"
+            )
+        owner, repo = slug.split("/", 1)
         result = self.gh.run(
-            "api", f"repos/:owner/:repo/labels/{name}",
+            "api", f"repos/{owner}/{repo}/labels/{name}",
             timeout=self.policy.claude_timeout_seconds,
         )
         return result.ok()
