@@ -2391,6 +2391,24 @@ class TestStateRecovery:
         assert read_state(state_dir)["run_id"] != "prior-run-0001"
         assert any("already merged" in line for line in lines)
 
+    def test_legacy_blocked_closed_issue_without_pr_identity_starts_fresh(self, tmp_path):
+        script = happy_script(tmp_path / "repo")
+        script[gh_cmd("issue", "view", "14", "--json", "state")] = [
+            ok('{"state": "CLOSED"}')
+        ]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+        self._prior_state(
+            state_dir,
+            stage="blocked",
+            issue_number=14,
+            pr_number=None,
+            branch=None,
+            head_sha=None,
+        )
+        assert orch.run(once=True) == 0
+        assert read_state(state_dir)["run_id"] != "prior-run-0001"
+        assert any("blocked issue is already closed" in line for line in lines)
+
     def test_prior_ready_for_human_with_open_pr_stops(self, tmp_path):
         script = happy_script(tmp_path / "repo")
         script[gh_cmd("pr", "view", "7", "--json", "state")] = [ok('{"state": "OPEN"}')]
