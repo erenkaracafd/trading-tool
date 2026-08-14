@@ -1,7 +1,8 @@
 """Static venue-session metadata.
 
 Phase 2A5B: conservative equity regular-session templates for XIST
-(Borsa Istanbul, Europe/Istanbul, continuous auction 10:00-18:10) and
+(Borsa Istanbul, Europe/Istanbul, full session 10:00-18:10: continuous
+auction 10:00-18:00, closing and single-price phases 18:00-18:10) and
 XNAS/XNYS (Nasdaq/NYSE, America/New_York, regular market 09:30-16:00,
 Monday-Friday), alongside the Binance 24/7 crypto session.
 
