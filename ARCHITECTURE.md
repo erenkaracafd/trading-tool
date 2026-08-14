@@ -1,12 +1,15 @@
 # Trading Tool Architecture and Roadmap
 
 **Status:** Active architectural contract
-**Current stage:** Phase 1 complete; Phase 2A pending
-**Phase 1 completion checkpoint:** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
-**Phase 1 baseline:** 299 tests passing
+**Current stage:** Phase 2A in progress (multi-market data foundation partially implemented; not yet fully application-wired)
+**Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
+**Phase 1 baseline (historical):** 299 tests passing
+**Phase 2A implementation checkpoint:** `main` at `25feef643df7a3200adcb1ad4e12988cb7c2e3f0` (2026-08-14), 1165 tests passing
 **Execution mode:** Paper trading only
 **Planned first AI provider:** DeepSeek
 **Primary product direction:** Provider-agnostic multi-market analysis and decision platform
+
+> **Operational status facts** (test baseline, protected `trades.json` hash, provider scope, automation state) are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). This document is the long-lived architectural contract and changes only on architecture-relevant decisions.
 
 ---
 
@@ -142,7 +145,7 @@ AAPL
 
 are display/provider symbols, not sufficiently robust universal identifiers.
 
-The future domain model must be able to distinguish:
+The domain model must be able to distinguish (implemented in `trade_tool/instruments.py` — see §10):
 
 ```text
 asset class
@@ -218,31 +221,63 @@ Every abstraction must solve an existing or immediately approved requirement.
 
 ---
 
-## 5. Current Product Behavior
+## 5. Product Behavior — Application vs Foundation
 
-At the Phase 1 completion checkpoint, the application:
+### 5.1 Phase 1 completion checkpoint (historical)
 
-* Fetches Binance public OHLCV through `ccxt`.
-* Uses Binance spot OHLCV as the current default source.
-* Uses a small hard-coded cryptocurrency watchlist.
-* Supports BTC, ETH, SOL, BNB, XRP, ADA and DOT against USDT.
-* Supports 15m, 1h, 4h and 1d.
-* Calculates RSI, MACD and SMA200.
-* Generates LONG and SHORT entry and exit signals.
-* Evaluates strategy signals on the last completed candle.
-* Uses latest polled price for SL/TP monitoring.
-* Uses Fear & Greed plus keyword-scored headlines as a heuristic sentiment filter.
-* Runs a shared-cash paper portfolio.
-* Allows multiple symbols but one open position per symbol.
-* Persists trade state in `trades.json`.
-* Supports legacy trade state.
-* Provides CLI.
-* Provides Streamlit UI.
-* Provides terminal display.
-* Provides Markdown/CSV reporting.
-* Does not place real orders.
+At the Phase 1 completion checkpoint (`f7faaa8`), the application:
 
-These describe current behavior, not future architectural limits.
+* Fetched Binance public OHLCV through `ccxt`.
+* Used Binance spot OHLCV as the current default source.
+* Used a small hard-coded cryptocurrency watchlist.
+* Supported BTC, ETH, SOL, BNB, XRP, ADA and DOT against USDT.
+* Supported 15m, 1h, 4h and 1d.
+* Calculated RSI, MACD and SMA200.
+* Generated LONG and SHORT entry and exit signals.
+* Evaluated strategy signals on the last completed candle.
+* Used latest polled price for SL/TP monitoring.
+* Used Fear & Greed plus keyword-scored headlines as a heuristic sentiment filter.
+* Ran a shared-cash paper portfolio.
+* Allowed multiple symbols but one open position per symbol.
+* Persisted trade state in `trades.json`.
+* Supported legacy trade state.
+* Provided CLI.
+* Provided Streamlit UI.
+* Provided terminal display.
+* Provided Markdown/CSV reporting.
+* Did not place real orders.
+
+These described current behavior at that checkpoint, not future architectural limits.
+
+### 5.2 Current application behavior (main@25feef6, 2026-08-14)
+
+The user-visible application behavior is unchanged from the Phase 1 checkpoint and
+remains Binance-oriented:
+
+* CLI and Streamlit scan the same hard-coded 7-symbol crypto `WATCHLIST` through the
+  ccxt compatibility path (`DataFetcher("binance")` behind `CcxtCryptoProvider`,
+  routed through `MarketDataService` with `DEFAULT_ROUTE_POLICY`; only the
+  `CCXT_BINANCE` provider is registered).
+* The same timeframes, indicators, signals, sentiment filter, paper portfolio and
+  `trades.json` persistence apply.
+* **Instrument search, dynamic watchlist persistence, and general equity selection are
+  NOT user-visible.** No CLI/Streamlit feature can select or scan an equity instrument.
+* Real-money execution remains unavailable; paper trading only.
+
+### 5.3 Implemented foundation (not yet fully application-wired)
+
+Under Phase 2A the following foundation is implemented but not yet fully wired into the
+application (details and truthful capability boundaries in
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
+
+* Canonical instrument domain (`trade_tool/instruments.py`).
+* Market-data provider contract (`trade_tool/market_data/provider.py`).
+* CCXT/Binance adapter (`trade_tool/market_data/providers/ccxt_crypto.py`).
+* Deterministic `RoutePolicy` / `MarketDataService` (`trade_tool/market_data/service.py`).
+* 24/7 timing/freshness utilities (`trade_tool/market_data/timing.py`) and conservative
+  equity session metadata (`trade_tool/market_data/sessions.py`).
+* Twelve Data daily equity adapter (`trade_tool/market_data/providers/twelve_data.py`).
+* Offline multi-market characterization through Phase 2A6B.
 
 In particular:
 
@@ -452,20 +487,33 @@ Phase 1 must not be reopened unless a verified regression from the refactor is f
 
 ## 8. Current Repository Structure
 
-Conceptually:
+Current layout (package conversion of `trade_tool/market_data.py` into
+`trade_tool/market_data/` happened in Phase 2A2):
 
 ```text
 trading-tool/
-├── app.py
+├── app.py                        # thin entry point — dispatches CLI / Streamlit
 ├── ARCHITECTURE.md
 ├── BUGS.md
-├── requirements-dev.txt
-├── trades.json
+├── CLAUDE.md
+├── PHASE_2A0_DESIGN.md           # Phase 2A0 design contract + implementation errata
+├── PROJECT_STATUS.md             # operational status checkpoint (live facts)
+├── requirements-dev.txt          # test tooling only (pytest, pytest-cov)
+├── trades.json                   # paper trade state (protected hash)
 ├── trade_tool/
 │   ├── __init__.py
-│   ├── config.py
-│   ├── models.py
-│   ├── market_data.py
+│   ├── config.py                 # StrategyConfig, WATCHLIST, constants
+│   ├── instruments.py            # canonical domain models (Phase 2A1)
+│   ├── models.py                 # TradeRecord, PositionRecord, Portfolio
+│   ├── market_data/              # provider contract + adapters (Phase 2A2+)
+│   │   ├── __init__.py           # DataFetcher compatibility re-export
+│   │   ├── provider.py           # MarketDataProvider Protocol, results, errors
+│   │   ├── service.py            # RoutePolicy + MarketDataService
+│   │   ├── timing.py             # 24/7 timing/freshness utilities
+│   │   ├── sessions.py           # venue session metadata (BINANCE/XIST/XNAS/XNYS)
+│   │   └── providers/
+│   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
+│   │       └── twelve_data.py    # TwelveDataProvider (daily equity)
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py
@@ -475,21 +523,25 @@ trading-tool/
 │   ├── pipeline.py
 │   ├── cli.py
 │   └── streamlit_app.py
-└── tests/
-    ├── conftest.py
-    ├── test_indicators.py
-    ├── test_signals.py
-    ├── test_portfolio.py
-    ├── test_execution.py
-    ├── test_persistence.py
-    ├── test_pipeline.py
-    ├── test_sentiment.py
-    ├── test_market_data.py
-    ├── test_eod_report.py
-    ├── test_display.py
-    ├── test_cli.py
-    ├── test_streamlit_app.py
-    └── test_imports.py
+├── tests/
+│   ├── conftest.py
+│   ├── test_*.py                 # Phase 1 unit suites (indicators, signals,
+│   │                             #   portfolio, execution, persistence, pipeline,
+│   │                             #   sentiment, eod_report, display, cli,
+│   │                             #   streamlit_app, imports) + Phase 2A suites
+│   │                             #   (instruments, market_data_provider,
+│   │                             #   market_data_service, market_data_timing,
+│   │                             #   market_data_sessions, ccxt_crypto_provider,
+│   │                             #   twelve_data_provider, automation_orchestrator)
+│   ├── test_multi_market_characterization.py          # Phase 2A6A (offline)
+│   └── test_multi_market_discovery_characterization.py # Phase 2A6B (offline)
+└── tools/
+    └── automation/               # bounded unattended work-issue queue (V2)
+        ├── orchestrator.py
+        ├── reviewer.py
+        ├── policy.json
+        ├── start.ps1
+        └── README.md
 ```
 
 Exact repository contents must be inspected before every implementation phase.
@@ -553,33 +605,18 @@ Constraints:
 
 ## 10. Multi-Market Domain Direction
 
-The future platform must introduce a canonical instrument identity.
-
-Illustrative direction:
-
-```text
-Instrument
-├── canonical_id
-├── symbol
-├── display_name
-├── asset_class
-├── exchange
-├── currency
-├── timezone
-├── market_type
-├── provider
-└── provider_symbol
-```
-
-Example conceptually:
+**Implemented (Phase 2A1, `0ecb4fe`):** the canonical instrument domain now exists in
+`trade_tool/instruments.py` — `Instrument` (opaque `canonical_id` identity,
+asset-aware and venue-qualified), `AssetClass`, `MarketType`, `Timeframe`,
+`ProviderInstrument`, `VenueSessionInfo`, `InstrumentSearchResult`, `AdjustmentPolicy`.
+The design schema is fixed by `PHASE_2A0_DESIGN.md`; the implemented factories
+(`Instrument.crypto`, `.equity`, `.etf`, `.index`) generate canonical IDs of the form:
 
 ```text
-crypto:BINANCE:BTC-USDT
-equity:BIST:THYAO
-equity:NASDAQ:AAPL
+CRYPTO:BINANCE:SPOT:BTC-USDT
+EQUITY:XIST:THYAO
+EQUITY:XNAS:AAPL
 ```
-
-Exact schema is a Phase 2A design decision.
 
 Do not blindly hard-code these examples.
 
@@ -618,15 +655,12 @@ Additional classes should be added only when required.
 
 ## 11. Market-Data Provider Contract
 
-The system must move away from:
+**Implemented (Phase 2A2–2A3, `481286f` + slices 2A3A–D):** the provider abstraction
+exists and `DataFetcher("binance")` is no longer a core code assumption — the legacy
+fetcher lives behind the `CcxtCryptoProvider` adapter, with `DataFetcher` retained as a
+backward-compatibility shim re-exported from `trade_tool/market_data/__init__.py`.
 
-```text
-DataFetcher("binance")
-```
-
-as a permanent core assumption.
-
-Future direction:
+Implemented contract (`trade_tool/market_data/provider.py`):
 
 ```text
 MarketDataProvider
@@ -634,30 +668,29 @@ MarketDataProvider
 ├── resolve instrument
 ├── fetch OHLCV
 ├── report supported timeframes
-├── report capabilities
-└── expose provider health/freshness metadata
+└── report capabilities
 ```
 
-The first concrete adapter remains based on current `ccxt` crypto behavior.
-
-Conceptual structure:
+Concrete adapters (`trade_tool/market_data/providers/`):
 
 ```text
-trade_tool/
-└── market_data/
-    ├── models/contracts
-    ├── service/router
-    └── providers/
-        └── ccxt_crypto
+ccxt_crypto.py    — DataFetcher + CcxtCryptoProvider (crypto, Binance SPOT)
+twelve_data.py    — TwelveDataProvider (daily equity, XIST/XNAS/XNYS)
 ```
 
-Exact package boundaries must be decided during Phase 2A.
+Package boundaries were decided during Phase 2A and are documented in
+`PHASE_2A0_DESIGN.md`.
 
 Do not create empty equity, forex or additional crypto adapters in advance.
 
 ---
 
 ## 12. Instrument Discovery and Watchlists
+
+**Status: not implemented.** The hard-coded `WATCHLIST` remains the only user-facing
+universe; instrument search exists only inside the Twelve Data adapter
+(`TwelveDataProvider.search_instruments`) and is not exposed through
+`MarketDataService` or any UI.
 
 The current hard-coded `WATCHLIST` must eventually become a default rather than the authoritative instrument universe.
 
@@ -687,6 +720,9 @@ Trade state and user market-selection state are different concerns.
 ---
 
 ## 13. On-Demand Access vs Universe Scanning
+
+**Status: not implemented.** No search-driven on-demand access or scan-universe
+selection exists in the application. This section remains future design intent.
 
 ### On-demand access
 
@@ -730,6 +766,14 @@ The application must never imply that “unlimited searchable symbols” means �
 ---
 
 ## 14. Equity-Specific Requirements
+
+**Status: partially addressed.** Conservative equity session templates for XIST, XNAS
+and XNYS exist (`trade_tool/market_data/sessions.py`), and the Twelve Data daily
+equity adapter (`trade_tool/market_data/providers/twelve_data.py`) handles venue
+mapping (canonical MICs), `RAW`/`SPLIT_ADJUSTED` adjustment mapping, and rejects
+`TOTAL_RETURN` explicitly. The remaining items below (holiday calendar, session-aware
+freshness/gap derivation, delisting lifecycle, pre-market/after-hours policy) are not
+implemented and remain future equity support work.
 
 Equity markets differ materially from crypto.
 
@@ -817,13 +861,16 @@ These items must not be accidentally “fixed” as part of unrelated architectu
 
 ## 16. Phase 2A — Multi-Market Data Foundation
 
-This is the immediate next major phase.
+**Status: in progress** (see §37 for slice-level status and the slice mapping).
+
+Phase 2A is the current phase.
 
 Objective:
 
 > Remove the fixed Binance/watchlist architecture as a permanent product limitation without changing trading strategy semantics yet.
 
-Phase 2A must itself be divided into small subphases.
+Phase 2A is divided into small subphases. The per-subphase descriptions below are
+roadmap text; authoritative completion status lives in §37.
 
 ---
 
@@ -1825,13 +1872,13 @@ Phase 1D3     Pipeline extraction                           COMPLETE
 Phase 1D4A    CLI extraction                                COMPLETE
 Phase 1D4B    Streamlit extraction                          COMPLETE
 
-Phase 2A0     Multi-market contract                         NEXT
-Phase 2A1     Instrument domain
-Phase 2A2     Market-data provider boundary
-Phase 2A3     Dynamic instrument/watchlist selection
-Phase 2A4     Market sessions and provider capabilities
-Phase 2A5     First equity provider
-Phase 2A6     Multi-market characterization
+Phase 2A0     Multi-market contract                         COMPLETE (1a7a7af)
+Phase 2A1     Instrument domain                             COMPLETE (0ecb4fe)
+Phase 2A2     Market-data provider boundary                 COMPLETE (481286f)
+Phase 2A3     Dynamic instrument/watchlist selection        PARTIAL (2A3A–D only)
+Phase 2A4     Market sessions and provider capabilities    PARTIAL (2A4A–C only)
+Phase 2A5     First equity provider                         PARTIAL (2A5A–B only)
+Phase 2A6     Multi-market characterization                 PARTIAL (2A6A–B only)
 
 Phase 2B      Correctness and technical-debt fixes
 Phase 2C      Deterministic feature/scanner layer
@@ -1850,44 +1897,69 @@ Phase 5       Controlled VETO_ONLY / ASSISTED experiments
 
 Real-money execution remains outside the approved roadmap.
 
----
+### Phase 2A slice mapping (original roadmap numbering → implemented slices)
 
-## 38. Immediate Next Step
+The original roadmap numbered Phase 2A as six monolithic items (2A0–2A6). Implementation
+was split into lettered slices; where the original roadmap wording and the implemented
+slice names differ, this mapping is authoritative:
 
-The next task is:
+| Original roadmap item | Implemented slices | Status of the original item |
+|-----------------------|--------------------|-----------------------------|
+| 2A0 Multi-market contract | 2A0 (design contract, `1a7a7af`) | Complete |
+| 2A1 Instrument domain | 2A1 (`0ecb4fe`) | Complete |
+| 2A2 Provider boundary | 2A2 (`481286f`, includes module→package + `DataFetcher` shim) | Complete |
+| 2A3 Dynamic instrument/watchlist selection | 2A3A routing service (`fc3c8c2`), 2A3B CCXT provider (`2cc33c7`), 2A3C pipeline routing (`be5b4b1`), 2A3D CLI/Streamlit wiring (`cfd71f3`) | **Partial.** Routing/service/compatibility wiring only. Search, dynamic watchlists, scan universes are NOT implemented |
+| 2A4 Market sessions and capabilities | 2A4A timing/freshness contracts (`97558fb`), 2A4B service enrichment (`b79dfe6`, `7382d24`; PRs #3/#5), 2A4C remove CCXT timing guesses (`6ca260b`; PR #7) | **Partial.** 24/7 timing/freshness implemented. Session-aware freshness for non-24/7 venues (holidays, half-days) NOT implemented |
+| 2A5 First equity provider | 2A5A Twelve Data daily equity adapter (`a5e617f`; PR #9), 2A5B equity session metadata (`674d305`; PR #11) | **Partial.** Daily-only adapter; intraday equity history (original scorecard: mandatory) NOT implemented — documented deviation in `PHASE_2A0_DESIGN.md` |
+| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`b485445`; PR #19) | **Partial.** Offline characterization complete. Original 2A6's search + dynamic watchlist UI integration NOT implemented |
 
-# Phase 2A0 — Multi-Market Data Contract
-
-This is a design/architecture phase first.
-
-Do not begin implementation before the contract is reviewed.
-
-The Phase 2A0 design must answer:
-
-1. What is the canonical `Instrument` identity?
-2. Which fields belong to instrument metadata?
-3. Which fields are provider-specific?
-4. What is the normalized OHLCV contract?
-5. How are timestamps normalized?
-6. How are exchange timezones represented?
-7. How are session-based versus 24/7 markets represented?
-8. How are supported timeframes represented?
-9. What is the provider capability model?
-10. How is instrument search performed?
-11. How is provider routing performed?
-12. How is symbol ambiguity handled?
-13. How is data freshness exposed?
-14. How are provider errors classified?
-15. How does current `BTC/USDT` behavior remain backward compatible?
-16. How will dynamic watchlists differ from scan universes?
-17. What is persisted and what remains runtime/provider metadata?
-18. What tests define provider equivalence?
-
-No production code should be changed during Phase 2A0 unless separately approved.
+Automation infrastructure is orthogonal: PRs #13 (MVP) and #17 (V2) built the bounded
+unattended issue queue (see Automation Governance below).
 
 ---
 
-## 39. Final Principle
+## 38. Immediate Next Step — Phase 2A planning gate
+
+Phase 2A is **in progress**, not complete. The next implementation is **not yet
+approved**. The remaining Phase 2A roadmap work is:
+
+* Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
+  universes.
+* Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (authoritative
+  holiday calendar, half-day schedules, extended sessions).
+* Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
+  is a documented deviation from the original scorecard).
+* Roadmap 2A6 remainder — search/dynamic-watchlist integration into the application.
+
+Before any of these can begin, an explicit planning decision (issue or ADR) must define
+the scope, provider terms, and safety boundaries for the sub-phase, consistent with this
+document's phase-gate rules. No production code should be changed as part of that
+planning decision itself.
+
+---
+
+## 39. Automation Governance
+
+The repository runs a bounded unattended issue-to-PR queue under
+`tools/automation/` — see [`tools/automation/README.md`](tools/automation/README.md) for
+the full operating manual. Its governance rules:
+
+* Only issues labelled `automation-ready` are selected, lowest-numbered first.
+* Work is bounded and fail-closed: a per-run merge limit, a clean-tree requirement,
+  and `BLOCKED` (never partial approval) on any ambiguity or validation failure.
+* Reviewer, tests, `trades.json` hash, and head-SHA gates remain mandatory before any
+  merge: the built-in `trading-reviewer` must record an unambiguous `APPROVE`, the full
+  `pytest` suite and `compileall` must pass, the protected `trades.json` hash must be
+  unchanged, and the head SHA must be re-verified immediately before merging.
+* Protected paths — including `.github/**`, `.claude/**`, `CLAUDE.md`,
+  `ARCHITECTURE.md`, dependency files, and `tools/automation/**` — are never
+  auto-merged. A PR touching a protected path stops at `READY_FOR_HUMAN`; human
+  review/merge is required.
+* Automation changes workflow mechanics only. It never changes architectural authority,
+  trading semantics, or any rule in this document. This document (like all protected
+  paths) cannot be modified by the unattended queue.
+
+## 40. Final Principle
 
 The platform should become broader and smarter without becoming architectural theatre.
 

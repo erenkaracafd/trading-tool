@@ -1,18 +1,30 @@
 # Phase 2A0 — Multi-Market Data Contract
 
-**Status:** Approved — architectural contract
+**Status:** Approved — architectural contract (historical design baseline)
 **Phase:** 2A0 (design only — no implementation)
-**Baseline:** commit `c4d5c48`, 299 tests, clean tree
+**Historical baseline:** commit `c4d5c48`, 299 tests, clean tree
+**Implementation checkpoint (2026-08-14):** `main` at `25feef6`, 1165 tests passing — see §31 "Implementation Status and Errata" and [`PROJECT_STATUS.md`](PROJECT_STATUS.md)
+
+> This document is the approved Phase 2A design contract. Sections 1–30 are the
+> historical baseline as approved at `c4d5c48`; §31 records implementation status and
+> errata verified against the current codebase and git history.
 
 ---
 
 ## 1. Executive summary
 
-Trading Tool currently hard-codes `DataFetcher("binance")`, `WATCHLIST = ["BTC/USDT", ...]`, and `symbol: str` as universal identity. Phase 2A replaces these with a provider-agnostic domain model supporting crypto, BIST equities, US equities, ETFs, and indices — without breaking existing Binance crypto behaviour.
+At the time this design was written (historical pre-2A context), Trading Tool
+hard-coded `DataFetcher("binance")`, `WATCHLIST = ["BTC/USDT", ...]`, and
+`symbol: str` as universal identity. Phase 2A replaces these with a provider-agnostic
+domain model supporting crypto, BIST equities, US equities, ETFs, and indices — without
+breaking existing Binance crypto behaviour.
 
 ---
 
 ## 2. Current constraints
+
+These describe the pre-2A implementation state at design time. Where a constraint no
+longer holds at the 2026-08-14 implementation checkpoint, it is noted in §31.
 
 1. **Indicators consume `pd.DataFrame`** with columns `open, high, low, close, volume` and a UTC `DatetimeIndex`.
 2. **Pipeline functions** use `symbol: str` as dictionary keys.
@@ -853,9 +865,47 @@ Key constraints:
 
 Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Polygon.io, Tiingo, local BIST data providers.
 
+### 24.1 Provider decision record (Phase 2A5A — Twelve Data)
+
+**Decision:** Twelve Data was selected as the first equity provider. The decision
+record, the official references, and the conservative adapter contract live in
+[Issue #8](https://github.com/erenkaracafd/trading-tool/issues/8) and were implemented
+in [PR #9](https://github.com/erenkaracafd/trading-tool/pull/9). Official Twelve Data
+references recorded there:
+
+* Pricing/plan limits: <https://twelvedata.com/pricing>
+* XIST coverage and trial symbol: <https://twelvedata.com/exchanges/xist>
+* Time series endpoint: <https://twelvedata.com/docs#time-series>
+
+**Selection rationale (from Issue #8):** start on Twelve Data Basic at **$0** as the
+validation runway; validate with US equities and Twelve Data's official XIST trial
+symbol `THYAO`; XIST is treated as EOD/daily, never real-time; any plan upgrade is a
+later, explicit business decision.
+
+**Honest deviation from this scorecard:** the original scorecard marked
+**Intraday OHLCV (≥1 year) as MANDATORY**. The zero-cost validation runway selected a
+**daily-only (`1d`) adapter** instead. The intraday criterion is therefore **NOT met**;
+do not claim it was. The implemented boundary is:
+
+* `EQUITY` asset class only; venues `XIST`, `XNAS`, `XNYS` (Twelve Data `BIST`,
+  `NASDAQ`, `NYSE`).
+* `1d` timeframe only (`UnsupportedTimeframeError` otherwise).
+* `RAW` → `adjust=none`, `SPLIT_ADJUSTED` → `adjust=splits`; `TOTAL_RETURN` explicitly
+  unsupported (`NotImplementedError`, never a silent fallback).
+* Instrument search lives in the provider adapter (`search_instruments`, common stocks
+  only, canonical-MIC-filtered) and is **not yet exposed through `MarketDataService`
+  or any application selection UI**.
+* Offline-first: all HTTP calls go through an injected session; the API key travels
+  only via the `Authorization` header. Live-provider behavior is not covered by the
+  offline CI suite.
+
 ---
 
 ## 25. Testing contract
+
+> Historical contract numbers (299 tests, `c4d5c48` baseline) refer to the design-time
+> baseline and remain historical. The current baseline (1165 tests, `main@25feef6`) is
+> maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 
 ### 25.1 Instrument tests
 - Equality and hash based solely on `canonical_id`.
@@ -912,6 +962,9 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 
 ## 26. Migration sequence
 
+> Historical migration plan as approved at `c4d5c48`. Each sub-phase below carries an
+> **Implementation status** line verified against `main@25feef6` (2026-08-14).
+
 ### Phase 2A1 — Domain models
 
 **Goal:** `Instrument`, `AssetClass`, `MarketType`, `Timeframe`, `ProviderInstrument`, `VenueSessionInfo`, `InstrumentSearchResult`, `AdjustmentPolicy`, error classes in `trade_tool/instruments.py`.
@@ -921,6 +974,10 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 **Files modified:** None (additive only).
 
 **Behaviour changed:** None.
+
+**Implementation status:** COMPLETE (`0ecb4fe`). `error classes` live in
+`trade_tool/market_data/provider.py` (per the provider-contract placement), not in
+`instruments.py`.
 
 ---
 
@@ -934,6 +991,9 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 
 **Behaviour changed:** `DataFetcher("binance")` continues to work via `__init__.py` compat shim.
 
+**Implementation status:** COMPLETE (`481286f`). Actual test layout is flat:
+`tests/test_market_data_provider.py` (no `tests/market_data/` subpackage).
+
 ---
 
 ### Phase 2A3 — MarketDataService + RoutePolicy + pipeline adaptation
@@ -946,6 +1006,15 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 
 **Behaviour changed:** `run_scan` dual-accepts strings and Instruments.
 
+**Implementation status:** COMPLETE, implemented as slices **2A3A–D**
+(`fc3c8c2` service, `2cc33c7` CCXT provider adapter, `be5b4b1` pipeline routing,
+`cfd71f3` CLI/Streamlit wiring). Actual `run_scan` keeps its `list[str]` signature and
+converts strings to `Instrument` at the compatibility boundary
+(`_symbol_to_instrument` in `trade_tool/pipeline.py`) when a `MarketDataService` is
+provided; `run_scan` without a service still uses `DataFetcher("binance")` directly.
+Actual test files are flat: `tests/test_market_data_service.py`. Note: this sub-phase
+covered routing/service/compatibility wiring only — see the 2A3 remainder in §31.
+
 ---
 
 ### Phase 2A4 — Session-aware freshness
@@ -955,6 +1024,13 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 **Files modified:** `trade_tool/market_data/service.py`.
 
 **Behaviour changed:** Staleness logic for session-based markets.
+
+**Implementation status:** PARTIAL, implemented as slices **2A4A–C**
+(`97558fb` timing/freshness contracts in `trade_tool/market_data/timing.py` — a direct
+commit; `b79dfe6` + `7382d24` service enrichment via PRs #3/#5; `6ca260b` removal of
+CCXT timing guesses via PR #7). The service enriches timing metadata for **known 24/7 venues only**
+(`timing.py` is explicitly 24/7-scoped). Session-aware staleness for session-based
+(non-24/7) markets, including the holiday limitation from §10.3, is **not implemented**.
 
 ---
 
@@ -966,6 +1042,15 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 
 **Behaviour changed:** Equity instruments become fetchable.
 
+**Implementation status:** PARTIAL, implemented as slices **2A5A–B**
+(`a5e617f` Twelve Data daily equity adapter as
+`trade_tool/market_data/providers/twelve_data.py` — not `equity.py`; `674d305`
+conservative equity session metadata in `trade_tool/market_data/sessions.py`; PRs
+#9/#11). See §24.1 for the honest deviation: the adapter is daily (`1d`) only and the
+original intraday-mandatory scorecard criterion is not met. Equity instruments are
+fetchable **through the provider only** — no route exists in `DEFAULT_ROUTE_POLICY`
+and no application feature can select an equity.
+
 ---
 
 ### Phase 2A6 — Search + dynamic watchlists + multi-market characterisation
@@ -975,6 +1060,13 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 **Files modified:** `trade_tool/streamlit_app.py`, watchlist persistence.
 
 **Behaviour changed:** Users search and add instruments without editing code.
+
+**Implementation status:** PARTIAL, implemented as slices **2A6A–B** — offline
+multi-market characterization only (`2c14ab3` routing characterization, `b485445`
+discovery/identity/adjustment characterization; PRs #15/#19). The original 2A6 goals
+(symbol search integrated into Streamlit, dynamic watchlist persistence) are **not
+implemented**: no Streamlit search UI exists, and no watchlist persistence store
+exists.
 
 ---
 
@@ -1132,6 +1224,26 @@ Candidates to evaluate in Phase 2A5: Yahoo Finance (yfinance), Alpha Vantage, Po
 
 ---
 
+### ADR-14: First equity provider selection — Twelve Data (amendment, Phase 2A5A)
+
+**Decision:** Twelve Data Basic ($0) is the first equity provider, implemented as a
+daily-only adapter (see §24.1 and Issue #8 / PR #9).
+
+**Why:** A zero-cost validation runway with US equities and Twelve Data's official XIST
+trial symbol (`THYAO`), with XIST treated as EOD/daily. A paid intraday plan was
+explicitly deferred to a later business decision.
+
+**Amendment to the approved scorecard (§24):** the original scorecard marked
+**Intraday OHLCV (≥1 year) as MANDATORY**. The implemented adapter is daily (`1d`)
+only. This criterion is therefore **not met** and is recorded as a documented
+deviation, not as satisfied. `SPLIT_ADJUSTED` (also mandatory) **is** supported via the
+`adjust` parameter mapping; `TOTAL_RETURN` is explicitly unsupported.
+
+**Consequences:** Equity intraday history remains outstanding Phase 2A work; the
+adapter is not wired into application selection; search lives in the adapter only.
+
+---
+
 ## 29. Resolved product decisions
 
 | Question | Resolution |
@@ -1153,6 +1265,50 @@ Phase 2A does NOT implement: second provider, equity API adapter, WebSockets/str
 
 ---
 
-## 31. Conclusion
+## 31. Implementation status and errata (2026-08-14)
 
-This document is the single authoritative architectural contract for Phase 2A. Canonical identity is opaque, asset-aware, and provider-independent. Timeframes are extensible value objects. Sessions use venue-local time templates with IANA timezones. Adjustment policy is typed and explicit. The error model distinguishes retry semantics. Routing is deterministic and explicitly configured. Migration is 6 small phases with a 299-test gate.
+Checkpoint: `main` at `25feef643df7a3200adcb1ad4e12988cb7c2e3f0`; **1165 tests
+passing**; protected `trades.json` hash unchanged
+(`4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`). Live operational
+facts are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+
+| Slice | Commit(s) | Status | Notes |
+|-------|-----------|--------|-------|
+| 2A0 contract | `1a7a7af` | COMPLETE | This document; design only |
+| 2A1 domain | `0ecb4fe` | COMPLETE | `trade_tool/instruments.py`, `tests/test_instruments.py` |
+| 2A2 provider boundary + module→package | `481286f` | COMPLETE | `market_data/provider.py`, `ccxt_crypto.py`, `DataFetcher` compat shim in `market_data/__init__.py`; tests flat (`tests/test_market_data_provider.py`) |
+| 2A3A–D routing/service/compatibility wiring | `fc3c8c2`, `2cc33c7`, `be5b4b1`, `cfd71f3` | COMPLETE | `RoutePolicy`/`MarketDataService`/`DEFAULT_ROUTE_POLICY`; CLI + Streamlit route through the service with only `CCXT_BINANCE` registered. Roadmap 2A3's dynamic instrument selection (search, watchlists, scan universes) is NOT implemented |
+| 2A4A–C timing/session foundation | `97558fb` (direct commit), `b79dfe6` (PR #3), `7382d24` (PR #5), `6ca260b` (PR #7) | PARTIAL | `timing.py` (24/7) + service enrichment for known 24/7 venues. Session-aware freshness for non-24/7 venues NOT implemented |
+| 2A5A Twelve Data adapter | `a5e617f` (PR #9) | PARTIAL | Daily (`1d`) only — see §24.1 deviation. Not wired into application selection; no `DEFAULT_ROUTE_POLICY` route |
+| 2A5B equity session metadata | `674d305` (PR #11) | PARTIAL | Conservative weekday templates for XIST/XNAS/XNYS; holidays/half-days not represented |
+| 2A6A–B offline characterization | `2c14ab3` (PR #15), `b485445` (PR #19) | PARTIAL | `test_multi_market_characterization.py`, `test_multi_market_discovery_characterization.py`; fully offline. Search/watchlist UI integration (original 2A6) NOT implemented |
+
+**Reconciliation of §2 constraints (what changed since design time):**
+
+* §2.4 `DataFetcher("binance")` instantiated directly inside `run_scan` — still true
+  for the no-service compatibility path; CLI/Streamlit now pass a `MarketDataService`.
+* §2.8 "No market session or timezone metadata exists on any data object" — **no longer
+  true**: `VenueSessionInfo` templates and `MarketDataResult` timing/freshness fields
+  exist.
+* §19/§20 target signatures — the implemented `run_scan` keeps `list[str]` input and
+  converts at the boundary instead of accepting `list[Instrument]`; `TradeRecord`/
+  `PositionRecord.symbol` migration remains deferred to Phase 2B (unchanged).
+
+**What this document does NOT claim (verified at this checkpoint):**
+
+* Streamlit instrument search and dynamic watchlist persistence do **not** exist.
+* The Twelve Data adapter's existence does not imply any CLI/Streamlit capability to
+  use it — no route exists for equity instruments in `DEFAULT_ROUTE_POLICY`, and the
+  service has no search delegation.
+* Offline characterization is not live-provider validation.
+* Phase 2A is not complete (see the outstanding items in `PROJECT_STATUS.md`).
+
+**Historical baselines preserved:** the design contract (Sections 1–30, `c4d5c48`,
+299 tests) remains the approved Phase 2A baseline; its wording is historical where it
+no longer matches the code, and the current baseline lives in `PROJECT_STATUS.md`.
+
+---
+
+## 32. Conclusion
+
+This document is the single authoritative architectural contract for Phase 2A. Canonical identity is opaque, asset-aware, and provider-independent. Timeframes are extensible value objects. Sessions use venue-local time templates with IANA timezones. Adjustment policy is typed and explicit. The error model distinguishes retry semantics. Routing is deterministic and explicitly configured. Migration is 6 small phases with a 299-test gate (historical). Implementation status and errata are recorded in §31.
