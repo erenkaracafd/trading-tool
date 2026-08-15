@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime
 
@@ -17,9 +18,12 @@ from trade_tool.config import (
 )
 from trade_tool.display import print_radar_summary
 from trade_tool.execution import TradeExecutor
+from trade_tool.instruments import AssetClass, Timeframe, instrument_from_canonical_id
+from trade_tool.market_data.bootstrap import build_application_market_data_service
+from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.providers.ccxt_crypto import CcxtCryptoProvider
 from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY, MarketDataService
-from trade_tool.pipeline import evaluate_and_trade_all, run_scan
+from trade_tool.pipeline import evaluate_and_trade_all, run_instrument_scan, run_scan
 from trade_tool.reporting import (
     eod_report_to_csv,
     eod_report_to_markdown,
@@ -27,6 +31,7 @@ from trade_tool.reporting import (
 )
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
 
 def run_streamlit_app() -> None:
@@ -388,6 +393,345 @@ def run_streamlit_app() -> None:
             width="stretch",
         )
 
+    # --- Multi-market daily analysis (analysis-only; no execution) -----------
+    _render_multi_market_section(st, go, cfg)
+
     if auto_refresh:
         time.sleep(60)
         st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Multi-market daily analysis (Phase 2A8C) — equity search, canonical-ID
+# watchlist, and explicit daily analysis.  Analysis-only by construction:
+# this section never calls ``gather_sentiment``, ``evaluate_and_trade_all``,
+# or ``TradeExecutor``, and never writes ``trades.json``.
+# ---------------------------------------------------------------------------
+
+# Widget keys whose stale session state must be dropped when their options
+# change (Streamlit selectboxes raise when the held value leaves the options).
+_EQUITY_SELECT_WIDGET_KEYS = (
+    "equity_add_select",
+    "equity_remove_select",
+    "equity_chart_select",
+)
+
+
+def _reset_equity_select_widgets(st) -> None:
+    """Drop held selectbox state so the widgets re-initialize next rerun."""
+    for key in _EQUITY_SELECT_WIDGET_KEYS:
+        st.session_state.pop(key, None)
+
+
+def _equity_instrument_label(canonical_id: str, instrument) -> str:
+    """Unambiguous label: symbol, venue, and the opaque canonical ID."""
+    if instrument is None:
+        return f"{canonical_id} (unresolvable)"
+    return f"{instrument.symbol} ({instrument.venue}) — {canonical_id}"
+
+
+def _render_multi_market_section(st, go, cfg) -> None:
+    """Render the equity search / watchlist / daily-analysis section.
+
+    Scope is advertised truthfully: EQUITY only, venues XIST/XNAS/XNYS via
+    Twelve Data, daily (1d) end-of-day candles only.  No execution, no
+    sentiment, no trades.json writes.
+    """
+    st.markdown("---")
+    st.header("🌍 Multi-market daily analysis (no execution)")
+    st.caption(
+        "Scope: EQUITY only · venues XIST / XNAS / XNYS via Twelve Data · daily (1d) end-of-day candles "
+        "only. Analysis only — no order execution, no simulated trades, no sentiment, no trades.json writes. "
+        "Intraday bars, ETFs, indices, and IPO-calendar data are not available yet."
+    )
+
+    # The API key is read from the environment only here, at the UI
+    # composition boundary, and handed to the deterministic composition
+    # factory.  It is never displayed, logged, persisted, or included in
+    # an exception.
+    twelve_data_api_key = os.environ.get("TWELVE_DATA_API_KEY")
+    equity_enabled = (
+        isinstance(twelve_data_api_key, str) and bool(twelve_data_api_key.strip())
+    )
+
+    if not equity_enabled:
+        st.info(
+            "Twelve Data API key not configured — equity search, watchlist, and daily analysis are "
+            "disabled. Set the TWELVE_DATA_API_KEY environment variable and restart the app to enable "
+            "them. The crypto radar above is unaffected."
+        )
+        return
+
+    # --- application market-data composition (deterministic factory, #33) ----
+    @st.cache_resource
+    def _get_application_market_data_service():
+        return build_application_market_data_service(
+            twelve_data_api_key=twelve_data_api_key,
+        )
+
+    service = _get_application_market_data_service()
+
+    # --- watchlist (existing store + safe default path; fails closed) --------
+    store = WatchlistStore()
+    watchlist_error = None
+    watchlist_ids: tuple[str, ...] = ()
+    try:
+        watchlist_ids = store.load()
+    except WatchlistStoreError as exc:
+        # Fail closed: the corrupt file is reported and never reset,
+        # repaired, rewritten, or deleted.
+        watchlist_error = str(exc)
+
+    if watchlist_error is not None:
+        st.error(
+            f"Watchlist could not be loaded and was left untouched: {watchlist_error}"
+        )
+
+    # --- equity search (explicit form submission only) -------------------------
+    with st.form("equity_search_form"):
+        query = st.text_input(
+            "Search equities (symbol or company name)", key="equity_search_query"
+        )
+        search_submitted = st.form_submit_button(
+            "Search", key="equity_search_submit", disabled=not query.strip()
+        )
+
+    if search_submitted:
+        if not query.strip():
+            st.session_state.pop("equity_search_results", None)
+            st.session_state["equity_search_error"] = (
+                "search query must not be blank"
+            )
+        else:
+            try:
+                results = service.search_instruments(
+                    query, AssetClass.EQUITY, limit=25
+                )
+                st.session_state["equity_search_results"] = results
+                st.session_state.pop("equity_search_error", None)
+                # Result options changed — drop any held selectbox value.
+                _reset_equity_select_widgets(st)
+            except (MarketDataError, ValueError, TypeError) as exc:
+                # Sanitized: provider error messages never include the key.
+                st.session_state.pop("equity_search_results", None)
+                st.session_state["equity_search_error"] = str(exc)
+
+    search_error = st.session_state.get("equity_search_error")
+    if search_error:
+        st.error(f"Equity search failed: {search_error}")
+
+    search_results = st.session_state.get("equity_search_results")
+    if search_results:
+        st.caption(
+            f"{len(search_results)} search result(s) — add one to the watchlist "
+            "to keep its exact canonical ID."
+        )
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "Canonical ID": r.instrument.canonical_id,
+                    "Symbol": r.instrument.symbol,
+                    "Venue": r.instrument.venue,
+                    "Display Name": r.display_name,
+                }
+                for r in search_results
+            ]),
+            width="stretch",
+            hide_index=True,
+        )
+
+        # Options are the exact canonical IDs — nothing is ever rebuilt from
+        # display text.
+        add_options = [r.instrument.canonical_id for r in search_results]
+        search_instruments_by_id = {
+            r.instrument.canonical_id: r.instrument for r in search_results
+        }
+        with st.form("equity_add_form"):
+            add_selection = st.selectbox(
+                "Search result to add",
+                options=add_options,
+                format_func=lambda cid: _equity_instrument_label(
+                    cid, search_instruments_by_id.get(cid)
+                ),
+                key="equity_add_select",
+            )
+            add_submitted = st.form_submit_button(
+                "Add to watchlist", key="equity_add_submit"
+            )
+
+        if add_submitted and add_selection and watchlist_error is None:
+            try:
+                watchlist_ids = store.add(add_selection)
+                st.session_state.pop("equity_analysis", None)
+                _reset_equity_select_widgets(st)
+                st.success(f"Added {add_selection} to the watchlist.")
+            except WatchlistStoreError as exc:
+                st.error(
+                    f"Could not add {add_selection} to the watchlist: {exc}"
+                )
+
+    # --- watchlist display (resolved through the #32 domain resolver) ---------
+    st.subheader("📋 Equity watchlist")
+    resolved_by_id: dict[str, object] = {}
+    unresolvable: dict[str, str] = {}
+    for canonical_id in watchlist_ids:
+        try:
+            resolved_by_id[canonical_id] = instrument_from_canonical_id(canonical_id)
+        except ValueError as exc:
+            # Reported and skipped for analysis — never silently removed or
+            # rewritten in storage.
+            unresolvable[canonical_id] = str(exc)
+
+    if watchlist_ids:
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "Canonical ID": canonical_id,
+                    "Symbol": (resolved_by_id[canonical_id].symbol
+                               if resolved_by_id.get(canonical_id) is not None else "—"),
+                    "Venue": (resolved_by_id[canonical_id].venue
+                              if resolved_by_id.get(canonical_id) is not None else "—"),
+                    "Status": ("OK" if resolved_by_id.get(canonical_id) is not None
+                               else "Unresolvable (kept in file, skipped by analysis)"),
+                }
+                for canonical_id in watchlist_ids
+            ]),
+            width="stretch",
+            hide_index=True,
+        )
+        if unresolvable:
+            st.warning(
+                f"{len(unresolvable)} watchlist entr(ies) could not be resolved and will be "
+                "skipped by analysis without being removed from storage: "
+                + "; ".join(
+                    f"{canonical_id} ({msg})"
+                    for canonical_id, msg in unresolvable.items()
+                )
+            )
+    else:
+        st.caption("Watchlist is empty — search and add an equity above.")
+
+    # --- watchlist removal (explicit user action) ------------------------------
+    if watchlist_ids and watchlist_error is None:
+        with st.form("equity_remove_form"):
+            remove_selection = st.selectbox(
+                "Watchlist entry to remove",
+                options=list(watchlist_ids),
+                format_func=lambda cid: _equity_instrument_label(
+                    cid, resolved_by_id.get(cid)
+                ),
+                key="equity_remove_select",
+            )
+            remove_submitted = st.form_submit_button(
+                "Remove from watchlist", key="equity_remove_submit"
+            )
+
+        if remove_submitted and remove_selection:
+            try:
+                watchlist_ids = store.remove(remove_selection)
+                st.session_state.pop("equity_analysis", None)
+                _reset_equity_select_widgets(st)
+                st.success(f"Removed {remove_selection} from the watchlist.")
+            except WatchlistStoreError as exc:
+                st.error(
+                    f"Could not remove {remove_selection} from the watchlist: {exc}"
+                )
+
+    # --- explicit daily analysis ------------------------------------------------
+    run_clicked = st.button(
+        "▶️ Run daily analysis",
+        key="equity_run_analysis",
+        disabled=(not watchlist_ids or watchlist_error is not None),
+    )
+
+    if run_clicked:
+        instruments = []
+        resolve_errors: dict[str, str] = {}
+        for canonical_id in watchlist_ids:
+            try:
+                instruments.append(instrument_from_canonical_id(canonical_id))
+            except ValueError as exc:
+                # Per-item failure isolation: reported, never rewritten.
+                resolve_errors[canonical_id] = str(exc)
+        if instruments:
+            data, scan_errors = run_instrument_scan(
+                instruments, Timeframe("1d"), DEFAULT_LIMIT, cfg, service
+            )
+        else:
+            data, scan_errors = {}, {}
+        st.session_state["equity_analysis"] = {
+            "canonical_ids": tuple(watchlist_ids),
+            "data": data,
+            "errors": scan_errors,
+            "resolve_errors": resolve_errors,
+        }
+        _reset_equity_select_widgets(st)
+
+    # --- analysis results (cached in session state; no auto-fetch on rerun) -----
+    analysis = st.session_state.get("equity_analysis")
+    if analysis is not None:
+        if tuple(watchlist_ids) != analysis["canonical_ids"]:
+            st.info(
+                "Watchlist changed since the last daily analysis — run it again "
+                "for up-to-date results."
+            )
+        elif analysis["data"] or analysis["errors"] or analysis["resolve_errors"]:
+            data = analysis["data"]
+            rows = []
+            for canonical_id, df in data.items():
+                instrument = resolved_by_id.get(canonical_id)
+                live_row = get_live_row(df)
+                confirmed_row = get_confirmed_row(df)
+                status = SignalGenerator.evaluate(confirmed_row, None)
+                rows.append({
+                    "Canonical ID": canonical_id,
+                    "Symbol": instrument.symbol if instrument is not None else "—",
+                    "Venue": instrument.venue if instrument is not None else "—",
+                    "Latest Close": round(float(live_row["close"]), 2),
+                    "RSI (14)": round(float(live_row["rsi"]), 1),
+                    "MACD": ("Bullish" if live_row["macd"] > live_row["macd_signal"]
+                             else "Bearish"),
+                    "Signal": status["label"],
+                })
+            if rows:
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+            failures = {**analysis["resolve_errors"], **analysis["errors"]}
+            if failures:
+                with st.expander(
+                    f"⚠️ {len(failures)} instrument(s) failed this analysis"
+                ):
+                    for canonical_id, msg in failures.items():
+                        st.caption(f"**{canonical_id}**: {msg}")
+
+            if data:
+                # Chart selection is keyed by canonical ID, so duplicate
+                # display symbols across venues stay unambiguous.
+                chart_selection = st.selectbox(
+                    "Chart (canonical ID)",
+                    options=list(data.keys()),
+                    format_func=lambda cid: _equity_instrument_label(
+                        cid, resolved_by_id.get(cid)
+                    ),
+                    key="equity_chart_select",
+                )
+                if chart_selection:
+                    chart_df = data[chart_selection]
+                    chart_instrument = resolved_by_id.get(chart_selection)
+                    title_symbol = (f"{chart_instrument.symbol} ({chart_instrument.venue})"
+                                    if chart_instrument is not None else chart_selection)
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(
+                        x=chart_df.index,
+                        y=chart_df["close"],
+                        mode="lines",
+                        name="close",
+                        line=dict(color="#00bfff", width=2),
+                    ))
+                    fig.update_layout(
+                        height=400,
+                        template="plotly_dark",
+                        title=f"{title_symbol} — {chart_selection} · daily close",
+                        margin=dict(l=10, r=10, t=40, b=10),
+                    )
+                    st.plotly_chart(fig, width="stretch")

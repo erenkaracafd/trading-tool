@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-15
-**Base commit:** `main` at `f0c883d`
+**Base commit:** `main` at `bd48d9b`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1496 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1520 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -22,8 +22,22 @@
   `MarketDataService` with `DEFAULT_ROUTE_POLICY` (only the `CCXT_BINANCE` provider is
   registered). Timeframes `15m/1h/4h/1d`, RSI/MACD/SMA200 signals, sentiment entry
   filter, shared-cash paper portfolio persisted in `trades.json`.
-- Instrument search, dynamic watchlist persistence, and general equity selection are
-  **not** user-visible — they are foundation capability only (see below).
+- The Streamlit app now also renders a separate, clearly labeled
+  **Multi-market daily analysis (no execution)** section (Phase 2A8C): explicit
+  Twelve Data equity search (EQUITY only, venues XIST/XNAS/XNYS, limit 25), a
+  canonical-ID watchlist persisted through `WatchlistStore` (`watchlist.json`,
+  never `trades.json`, bounded at 100 entries, stored order preserved, corrupt
+  files fail closed without rewrite), and an explicit **Run daily analysis**
+  action that resolves the ordered IDs through `instrument_from_canonical_id`
+  and scans them via `run_instrument_scan` with `Timeframe("1d")`, the default
+  history limit, and the current `StrategyConfig`. Summary table (canonical ID,
+  symbol, venue, latest close, RSI, MACD, signal) plus a chart selection keyed
+  by canonical ID. Requires a `TWELVE_DATA_API_KEY` environment variable;
+  without it the section shows a disabled/info state and the legacy crypto
+  panel remains fully usable. Analysis-only by construction: the section never
+  calls `gather_sentiment`, `evaluate_and_trade_all`, or `TradeExecutor`, and
+  never writes `trades.json`.
+- The CLI is unchanged: no equity search, watchlist, or equity analysis there yet.
 - Real-money execution remains unavailable.
 
 ### Implemented foundation (not yet fully application-wired)
@@ -88,9 +102,22 @@
   provider call). No environment lookup, logging, disk write, global
   singleton, or secret persistence — the caller supplies the key, and the
   key is never exposed through repr, exceptions, or returned metadata.
-  Foundation only: user-visible equity search/watchlist remains pending
-  (not wired into Streamlit/CLI/pipeline; `DEFAULT_ROUTE_POLICY` and
-  current application behavior are unchanged).
+  `DEFAULT_ROUTE_POLICY` and the legacy crypto path are unchanged; the
+  factory is now used by the Streamlit equity section (2A8C), which reads
+  the key from `os.environ` at the UI composition boundary only.
+- Streamlit multi-market equity slice (Phase 2A8C): the first user-visible
+  multi-market section in `trade_tool/streamlit_app.py` — explicit equity
+  search through `MarketDataService.search_instruments` (EQUITY, limit 25),
+  canonical-ID watchlist add/remove via `WatchlistStore` (exact persisted
+  IDs, order preserved, duplicate/capacity/corrupt-data failures visible
+  and fail closed), resolution of stored IDs via
+  `instrument_from_canonical_id` (unresolvable IDs reported and skipped,
+  never removed or rewritten), and explicit daily analysis via
+  `run_instrument_scan` with `Timeframe("1d")`. Per-item failure isolation
+  preserved; chart selection keyed by canonical ID so duplicate display
+  symbols across venues stay unambiguous. Analysis-only: no sentiment, no
+  execution, no `trades.json` writes; the legacy Binance crypto radar,
+  sentiment, paper-trading behavior, and hard-coded symbols are unchanged.
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -119,45 +146,54 @@ equities at this checkpoint.
 - No authoritative equity holiday calendar, session-aware freshness, or gap derivation
   exists: `sessions.py` provides conservative weekday templates only, and
   `MarketDataService` enriches timing metadata for known 24/7 venues only.
-- Service-level search delegation now exists (`MarketDataService.search_instruments`)
-  and canonical-ID watchlist persistence exists (`WatchlistStore`,
-  `trade_tool/watchlists.py`) as foundation capabilities; both remain not
-  user-visible, and the watchlist store is not yet wired into Streamlit/CLI or
-  scanning.
-- CLI and Streamlit still use the old hard-coded crypto path
-  (`run_scan` with `DEFAULT_ROUTE_POLICY`); the new canonical analysis scan
-  (`run_instrument_scan`, Phase 2A7C) is a foundation API that is not wired
-  into the app, and canonical watchlists are still not user-visible.
+- The Streamlit equity section (2A8C) is analysis-only and daily-only: EQUITY
+  asset class only; venues XIST/XNAS/XNYS only (as returned/supported by
+  Twelve Data); `1d` end-of-day candles only; explicit `TWELVE_DATA_API_KEY`
+  environment variable required. No order execution, trade creation,
+  sentiment fetch, intraday bars, ETF/INDEX selection, or IPO-calendar
+  coverage. Watchlist state lives in `watchlist.json` (bounded at 100
+  entries, stored order preserved; corrupt data fails closed without
+  rewrite; individually unresolvable IDs are reported and skipped).
+- The CLI and the legacy crypto Streamlit panel still use the hard-coded
+  crypto path (`run_scan` with `DEFAULT_ROUTE_POLICY`); equity
+  search/watchlist/analysis are Streamlit-only at this checkpoint.
 - `run_instrument_scan` performs analysis only: it never executes trades,
   gathers sentiment, or writes any persistence.
-- No data-result caching, rate-budget, or scanner orchestration exists.
+- No data-result caching, rate-budget, or scanner orchestration exists
+  (the Streamlit equity section caches only the most recent search/analysis
+  in session state to prevent accidental rerun calls, invalidated on
+  watchlist mutation; nothing persisted).
 - Live-provider behavior is not covered by the offline CI suite; all provider tests
   use injected fakes.
 - No secrets belong in repository files, logs, or reports; API keys travel only via
-  request headers (`Authorization`) in the Twelve Data adapter.
+  request headers (`Authorization`) in the Twelve Data adapter and are read by
+  Streamlit only from `os.environ` at the UI composition boundary.
 
 ## Known outstanding Phase 2A work
 
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
 
 - Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
-  universes (the implemented 2A3A–D, 2A7A, 2A7B, and 2A7C slices cover
+  universes (the implemented 2A3A–D, 2A7A, 2A7B, 2A7C, and 2A8C slices cover
   routing/service/compatibility wiring, service-level search delegation, the
-  watchlist persistence foundation, and the canonical analysis scan foundation
-  only — neither the watchlist store nor `run_instrument_scan` is yet wired
-  into the application).
+  watchlist persistence foundation, the canonical analysis scan foundation,
+  and the Streamlit equity slice. Scan-universe selection and any CLI-side
+  dynamic selection remain outstanding).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
-- Roadmap 2A6 remainder — search/dynamic-watchlist integration into the application.
+- Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
+  beyond the Streamlit equity slice (2A8C), e.g. scan-universe selection
+  and chart-only instrument lookup.
 
-**No next implementation beyond Phase 2A8B is approved at this checkpoint.**
-Phase 2A8B (deterministic application market-data composition, issue #33) is
-approved and implemented at this checkpoint as foundation-only work; it is
-not wired into the application (UI integration comes later). Any further
-Phase 2A sub-phase requires an explicit planning decision (issue or ADR)
-before implementation may begin.
+**No next implementation beyond Phase 2A8C is approved at this checkpoint.**
+Phase 2A8B (deterministic application market-data composition, issue #33) and
+Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
+issue #34) are approved and implemented at this checkpoint; `ARCHITECTURE.md`
+still describes the pre-2A8C state and its next reconciliation remains a
+human documentation checkpoint. Any further Phase 2A sub-phase requires an
+explicit planning decision (issue or ADR) before implementation may begin.
 
 ## Automation V2 operating summary
 
