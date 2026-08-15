@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-15
-**Base commit:** `main` at `2c9da67`
+**Base commit:** `main` at `33114ae`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1391 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1467 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -60,6 +60,20 @@
   by `canonical_id`, per-instrument `MarketDataError` isolation with
   fail-fast on programming errors; analysis-only (no execution, sentiment,
   persistence, or UI).
+- Centralized fail-closed canonical-ID resolution (Phase 2A8A):
+  `instrument_from_canonical_id` in `trade_tool/instruments.py` — the single
+  conversion boundary from persisted canonical IDs to runtime `Instrument`
+  objects. Accepts only the exact canonical spellings
+  (`CRYPTO:<VENUE>:SPOT|PERPETUAL:<BASE>-<QUOTE>`, `EQUITY`/`ETF`/`INDEX`
+  `<VENUE>:<SYMBOL>`); rejects non-strings (including bool), wrong segment
+  counts, blank segments, unknown asset/market types, non-canonical case,
+  invalid venue/symbol spellings and malformed base/quote pairs with
+  `ValueError`; no trimming, uppercasing or repair; constructs through the
+  existing factories with a final `resolved.canonical_id == canonical_id`
+  round-trip assertion; identity-only output (display name, timezone and
+  provider facts stay at factory defaults until provider enrichment).
+  Foundation only — not user-visible, not wired into
+  watchlist/scan/service/UI.
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -121,8 +135,11 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — search/dynamic-watchlist integration into the application.
 
-**No next implementation is approved at this checkpoint.** The next Phase 2A sub-phase
-requires an explicit planning decision (issue or ADR) before implementation may begin.
+**No next implementation beyond Phase 2A8A is approved at this checkpoint.**
+Phase 2A8A (canonical-ID resolution, issue #32) is approved and implemented at
+this checkpoint as foundation-only work. Any further Phase 2A sub-phase
+requires an explicit planning decision (issue or ADR) before implementation
+may begin.
 
 ## Automation V2 operating summary
 

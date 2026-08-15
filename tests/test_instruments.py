@@ -16,6 +16,7 @@ from trade_tool.instruments import (
     ProviderInstrument,
     Timeframe,
     VenueSessionInfo,
+    instrument_from_canonical_id,
 )
 
 # ===================================================================
@@ -853,3 +854,177 @@ class TestWhitespaceOnlyRejected:
                     instrument=inst, provider_instrument=pi,
                     display_name=bad,
                 )
+
+
+# ===================================================================
+# Phase 2A8A: fail-closed canonical-ID resolution
+# ===================================================================
+
+
+class TestCanonicalIdResolver:
+    def test_crypto_spot(self):
+        inst = instrument_from_canonical_id("CRYPTO:BINANCE:SPOT:BTC-USDT")
+        assert inst.canonical_id == "CRYPTO:BINANCE:SPOT:BTC-USDT"
+        assert inst.asset_class == AssetClass.CRYPTO
+        assert inst.venue == "BINANCE"
+        assert inst.symbol == "BTC"
+        assert inst.base_currency == "BTC"
+        assert inst.quote_currency == "USDT"
+        assert inst.market_type == MarketType.SPOT
+        assert inst.trading_currency is None
+
+    def test_crypto_perpetual(self):
+        inst = instrument_from_canonical_id(
+            "CRYPTO:BINANCE:PERPETUAL:BTC-USDT")
+        assert inst.canonical_id == "CRYPTO:BINANCE:PERPETUAL:BTC-USDT"
+        assert inst.market_type == MarketType.PERPETUAL
+        assert inst.base_currency == "BTC"
+        assert inst.quote_currency == "USDT"
+
+    def test_equity(self):
+        inst = instrument_from_canonical_id("EQUITY:XIST:THYAO")
+        assert inst.canonical_id == "EQUITY:XIST:THYAO"
+        assert inst.asset_class == AssetClass.EQUITY
+        assert inst.venue == "XIST"
+        assert inst.symbol == "THYAO"
+        assert inst.market_type is None
+        assert inst.base_currency is None
+        assert inst.quote_currency is None
+
+    def test_etf(self):
+        inst = instrument_from_canonical_id("ETF:ARCX:SPY")
+        assert inst.canonical_id == "ETF:ARCX:SPY"
+        assert inst.asset_class == AssetClass.ETF
+
+    def test_index(self):
+        inst = instrument_from_canonical_id("INDEX:XIST:XU100")
+        assert inst.canonical_id == "INDEX:XIST:XU100"
+        assert inst.asset_class == AssetClass.INDEX
+        assert inst.market_type is None
+
+    @pytest.mark.parametrize("expected", [
+        Instrument.crypto(venue="BINANCE", symbol="BTC",
+                          base_currency="BTC", quote_currency="USDT",
+                          market_type=MarketType.SPOT),
+        Instrument.crypto(venue="BINANCE", symbol="ETH",
+                          base_currency="ETH", quote_currency="USDT",
+                          market_type=MarketType.PERPETUAL),
+        Instrument.equity(venue="XIST", symbol="THYAO"),
+        Instrument.equity(venue="XNAS", symbol="AAPL"),
+        Instrument.etf(venue="ARCX", symbol="SPY"),
+        Instrument.index(venue="XIST", symbol="XU100"),
+    ])
+    def test_round_trips_through_factory_output(self, expected):
+        """Factory-built canonical IDs resolve to equal domain objects."""
+        resolved = instrument_from_canonical_id(expected.canonical_id)
+        assert resolved == expected
+        assert hash(resolved) == hash(expected)
+        assert resolved.canonical_id == expected.canonical_id
+
+    def test_identity_only_defaults(self):
+        """Provider facts must remain unset until provider enrichment."""
+        for cid in ("CRYPTO:BINANCE:SPOT:BTC-USDT",
+                    "EQUITY:XIST:THYAO",
+                    "ETF:ARCX:SPY",
+                    "INDEX:XIST:XU100"):
+            inst = instrument_from_canonical_id(cid)
+            assert inst.display_name is None
+            assert inst.timezone == "UTC"
+            assert inst.trading_currency is None
+            assert not hasattr(inst, "provider")
+            assert not hasattr(inst, "provider_symbol")
+
+    def test_deterministic(self):
+        a = instrument_from_canonical_id("CRYPTO:BINANCE:SPOT:BTC-USDT")
+        b = instrument_from_canonical_id("CRYPTO:BINANCE:SPOT:BTC-USDT")
+        assert a == b
+        assert hash(a) == hash(b)
+
+
+MALFORMED_CANONICAL_IDS = [
+    # non-string types (bool explicitly included)
+    0, 42, -1, 3.14, None, True, False,
+    ["CRYPTO:BINANCE:SPOT:BTC-USDT"],
+    {"id": "CRYPTO:BINANCE:SPOT:BTC-USDT"},
+    b"CRYPTO:BINANCE:SPOT:BTC-USDT",
+    # empty / whitespace-only strings
+    "", " ", "   ", "\t", "\n",
+    # lowercase / non-canonical spellings
+    "crypto:BINANCE:SPOT:BTC-USDT",
+    "equity:XIST:THYAO",
+    "CRYPTO:BINANCE:spot:BTC-USDT",
+    "CRYPTO:BINANCE:SPOT:btc-usdt",
+    "CRYPTO:binance:SPOT:BTC-USDT",
+    "CrYpTo:BINANCE:SPOT:BTC-USDT",
+    # unknown asset classes / market types
+    "FUTURES:BINANCE:SPOT:BTC-USDT",
+    "STOCK:XIST:THYAO",
+    "CRYPTO:BINANCE:FUTURES:BTC-USDT",
+    "CRYPTO:BINANCE:OPTION:BTC-USDT",
+    "CRYPTO:BINANCE:SPOTX:BTC-USDT",
+    # wrong segment counts (missing / extra ':')
+    "CRYPTO:BINANCE:BTC-USDT",
+    "EQUITY:XIST",
+    "EQUITY:XIST:THYAO:EXTRA",
+    "CRYPTO:BINANCE:SPOT:BTC-USDT:EXTRA",
+    "EQUITY:XIST:THYAO:",
+    # empty segments
+    "EQUITY::THYAO",
+    "EQUITY:XIST:",
+    "CRYPTO::SPOT:BTC-USDT",
+    "CRYPTO:BINANCE::BTC-USDT",
+    "CRYPTO:BINANCE:SPOT:",
+    ":EQUITY:XIST:THYAO",
+    # extra separators
+    "EQUITY:XIST::THYAO",
+    "CRYPTO:BINANCE:SPOT:BTC:USDT",
+    # invalid venue / symbol characters
+    "EQUITY:BI NANCE:THYAO",
+    "EQUITY:X-IST:THYAO",
+    "EQUITY:XIST:THY-AO",
+    "EQUITY:XIST:THY AO",
+    "CRYPTO:BINANCE:SPOT:BTC-US DT",
+    # leading-digit venue / symbol / currencies
+    "EQUITY:1XIST:THYAO",
+    "EQUITY:XIST:1THYAO",
+    "CRYPTO:1BINANCE:SPOT:BTC-USDT",
+    "CRYPTO:BINANCE:SPOT:1BTC-USDT",
+    "CRYPTO:BINANCE:SPOT:BTC-1USDT",
+    # malformed crypto pairs
+    "CRYPTO:BINANCE:SPOT:BTC",
+    "CRYPTO:BINANCE:SPOT:BTC-",
+    "CRYPTO:BINANCE:SPOT:-USDT",
+    "CRYPTO:BINANCE:SPOT:BTC--USDT",
+    "CRYPTO:BINANCE:SPOT:BTC-USDT-EXTRA",
+    "CRYPTO:BINANCE:SPOT:BTC/USDT",
+    "CRYPTO:BINANCE:SPOT:BTC USDT",
+]
+
+
+class TestCanonicalIdResolverRejectsMalformed:
+    @pytest.mark.parametrize("bad", MALFORMED_CANONICAL_IDS)
+    def test_rejects(self, bad):
+        with pytest.raises(ValueError):
+            instrument_from_canonical_id(bad)
+
+
+class TestCanonicalIdResolverNoSilentNormalization:
+    @pytest.mark.parametrize("bad", [
+        "crypto:binance:spot:btc-usdt",
+        "equity:xist:thyao",
+        "CRYPTO:BINANCE:SPOT:btc-usdt",
+        "CRYPTO:BINANCE:SPOT:BTC-usdt",
+        " CRYPTO:BINANCE:SPOT:BTC-USDT",
+        "CRYPTO:BINANCE:SPOT:BTC-USDT ",
+    ])
+    def test_case_or_whitespace_variant_raises(self, bad):
+        """Input differing only by case/whitespace raises, never normalises."""
+        with pytest.raises(ValueError):
+            instrument_from_canonical_id(bad)
+
+    def test_exact_input_preserved(self):
+        canonical = "CRYPTO:BINANCE:SPOT:BTC-USDT"
+        resolved = instrument_from_canonical_id(canonical)
+        assert resolved.canonical_id == canonical
+        assert resolved.symbol == "BTC"
+        assert resolved.quote_currency == "USDT"
