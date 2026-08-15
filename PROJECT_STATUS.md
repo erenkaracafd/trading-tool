@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-15
-**Base commit:** `main` at `b69c7e8`
+**Base commit:** `main` at `2c9da67`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1380 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1391 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -48,9 +48,10 @@
   canonical-ID strings in a versioned `{"version": 1, "canonical_ids": [...]}`
   JSON store, default file `watchlist.json`, never `trades.json`; bounded at
   100 entries; preserves user order; atomic same-directory temp-file save with
-  `os.replace`; immutable tuple snapshots; fails closed on corrupt or
-  unsupported data). Persistence foundation only — not wired into
-  Streamlit/CLI or scanning.
+  `os.replace`; immutable tuple snapshots; fails closed on corrupt,
+  invalid-UTF-8, or unsupported data and on duplicate JSON object keys;
+  `save` accepts only explicit ordered `list`/`tuple` input). Persistence
+  foundation only — not wired into Streamlit/CLI or scanning.
 - Canonical Instrument analysis scan (Phase 2A7C): `run_instrument_scan` in
   `trade_tool/pipeline.py` — bounded (1..100), duplicate-free canonical-ID
   scan through `MarketDataService`, explicit adjustment policy per asset
