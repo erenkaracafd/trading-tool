@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-15
-**Base commit:** `main` at `33114ae`
+**Base commit:** `main` at `f0c883d`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1467 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1496 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -74,6 +74,23 @@
   provider facts stay at factory defaults until provider enrichment).
   Foundation only — not user-visible, not wired into
   watchlist/scan/service/UI.
+- Deterministic application market-data composition (Phase 2A8B):
+  `build_application_market_data_service` in
+  `trade_tool/market_data/bootstrap.py` — the single application composition
+  factory for market-data providers and routing. Binance crypto
+  (`CCXT_BINANCE`) is always registered (public data, no paid key); Twelve
+  Data daily equities (`TWELVE_DATA`) are added only when the caller
+  supplies a non-empty, non-whitespace API key (missing/blank key yields a
+  valid crypto-only service, no error raised). Explicit fail-closed route
+  policy: CRYPTO+BINANCE → `CCXT_BINANCE`; EQUITY on XIST/XNAS/XNYS →
+  `TWELVE_DATA` when configured; no default provider and no cross-market
+  fallback (unrouted instruments raise `InstrumentNotFoundError` before any
+  provider call). No environment lookup, logging, disk write, global
+  singleton, or secret persistence — the caller supplies the key, and the
+  key is never exposed through repr, exceptions, or returned metadata.
+  Foundation only: user-visible equity search/watchlist remains pending
+  (not wired into Streamlit/CLI/pipeline; `DEFAULT_ROUTE_POLICY` and
+  current application behavior are unchanged).
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -135,11 +152,12 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — search/dynamic-watchlist integration into the application.
 
-**No next implementation beyond Phase 2A8A is approved at this checkpoint.**
-Phase 2A8A (canonical-ID resolution, issue #32) is approved and implemented at
-this checkpoint as foundation-only work. Any further Phase 2A sub-phase
-requires an explicit planning decision (issue or ADR) before implementation
-may begin.
+**No next implementation beyond Phase 2A8B is approved at this checkpoint.**
+Phase 2A8B (deterministic application market-data composition, issue #33) is
+approved and implemented at this checkpoint as foundation-only work; it is
+not wired into the application (UI integration comes later). Any further
+Phase 2A sub-phase requires an explicit planning decision (issue or ADR)
+before implementation may begin.
 
 ## Automation V2 operating summary
 
