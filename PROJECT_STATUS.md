@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-15
-**Base commit:** `main` at `129b3b4`
+**Base commit:** `main` at `b69c7e8`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1358 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1380 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -51,6 +51,14 @@
   `os.replace`; immutable tuple snapshots; fails closed on corrupt or
   unsupported data). Persistence foundation only — not wired into
   Streamlit/CLI or scanning.
+- Canonical Instrument analysis scan (Phase 2A7C): `run_instrument_scan` in
+  `trade_tool/pipeline.py` — bounded (1..100), duplicate-free canonical-ID
+  scan through `MarketDataService`, explicit adjustment policy per asset
+  class (CRYPTO → `RAW`, EQUITY → `SPLIT_ADJUSTED`; ETF/INDEX get a
+  deterministic per-instrument error without fetching), results/errors keyed
+  by `canonical_id`, per-instrument `MarketDataError` isolation with
+  fail-fast on programming errors; analysis-only (no execution, sentiment,
+  persistence, or UI).
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -84,6 +92,12 @@ equities at this checkpoint.
   `trade_tool/watchlists.py`) as foundation capabilities; both remain not
   user-visible, and the watchlist store is not yet wired into Streamlit/CLI or
   scanning.
+- CLI and Streamlit still use the old hard-coded crypto path
+  (`run_scan` with `DEFAULT_ROUTE_POLICY`); the new canonical analysis scan
+  (`run_instrument_scan`, Phase 2A7C) is a foundation API that is not wired
+  into the app, and canonical watchlists are still not user-visible.
+- `run_instrument_scan` performs analysis only: it never executes trades,
+  gathers sentiment, or writes any persistence.
 - No data-result caching, rate-budget, or scanner orchestration exists.
 - Live-provider behavior is not covered by the offline CI suite; all provider tests
   use injected fakes.
@@ -95,10 +109,11 @@ equities at this checkpoint.
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
 
 - Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
-  universes (the implemented 2A3A–D, 2A7A, and 2A7B slices cover
-  routing/service/compatibility wiring, service-level search delegation, and the
-  watchlist persistence foundation only — the store is not yet wired into the
-  application).
+  universes (the implemented 2A3A–D, 2A7A, 2A7B, and 2A7C slices cover
+  routing/service/compatibility wiring, service-level search delegation, the
+  watchlist persistence foundation, and the canonical analysis scan foundation
+  only — neither the watchlist store nor `run_instrument_scan` is yet wired
+  into the application).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter

@@ -7,21 +7,25 @@ UI, reporting, or sentiment collection.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
 import pandas as pd
 
 from trade_tool.config import StrategyConfig
 from trade_tool.execution import TradeExecutor
 from trade_tool.indicators import TechnicalIndicators
-from trade_tool.instruments import AssetClass, Instrument, MarketType, Timeframe
+from trade_tool.instruments import (
+    AdjustmentPolicy,
+    AssetClass,
+    Instrument,
+    MarketType,
+    Timeframe,
+)
 from trade_tool.market_data import DataFetcher
 from trade_tool.market_data.provider import MarketDataError
+from trade_tool.market_data.service import MarketDataService
 from trade_tool.models import TradeRecord
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
-
-if TYPE_CHECKING:
-    from trade_tool.market_data.service import MarketDataService
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +132,133 @@ def _run_scan_via_service(
         except MarketDataError as e:
             key = _instrument_to_compat_symbol(inst)
             errors[key] = str(e)
+
+    return data, errors
+
+
+# ---------------------------------------------------------------------------
+# Canonical Instrument analysis scan (Phase 2A7C) — analysis foundation only
+# ---------------------------------------------------------------------------
+
+_SCAN_MIN_INSTRUMENTS = 1
+_SCAN_MAX_INSTRUMENTS = 100
+
+
+def run_instrument_scan(
+    instruments: list[Instrument],
+    timeframe: Timeframe,
+    limit: int,
+    cfg: StrategyConfig,
+    service: MarketDataService,
+) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+    """Provider-independent analysis scan over canonical ``Instrument`` objects.
+
+    Foundation analysis path only: no trade execution, no sentiment, no
+    persistence, no UI.  Fetches OHLCV through ``MarketDataService`` for each
+    instrument in caller order and computes signals from the candles.
+
+    Per asset class, the adjustment policy is explicit (ADR-11):
+
+    * ``AssetClass.CRYPTO`` → ``AdjustmentPolicy.RAW``
+    * ``AssetClass.EQUITY`` → ``AdjustmentPolicy.SPLIT_ADJUSTED``
+    * ``AssetClass.ETF``, ``AssetClass.INDEX`` and any other class → a
+      deterministic per-instrument error keyed by ``canonical_id``; the
+      service is never called (asset classes are never silently
+      reinterpreted as equity or crypto).
+
+    Result and error keys are exclusively the instrument's opaque
+    ``canonical_id`` — never ticker or venue strings.
+
+    ``MarketDataError`` raised by the service for one instrument is recorded
+    as plain ``str(exc)`` under that instrument's ``canonical_id`` and the
+    scan continues with the next instrument.  Any other exception from
+    ``service.fetch_ohlcv`` (programming error) or from ``compute_signals``
+    propagates immediately and is never converted into a per-instrument
+    error.
+
+    Args:
+        instruments: Canonical instruments to scan (1..100, no duplicate
+            ``canonical_id``).
+        timeframe: Candle interval for every fetch.
+        limit: Positive int — maximum candles per fetch.
+        cfg: Strategy configuration for signal computation.
+        service: Routing/resolution/fetch service.
+
+    Returns:
+        ``(data, errors)`` — ``data`` maps ``canonical_id`` to the
+        ``compute_signals`` output DataFrame; ``errors`` maps ``canonical_id``
+        to a deterministic error string.
+
+    Raises:
+        TypeError: wrong argument types (instruments list elements,
+            timeframe, cfg, service).
+        ValueError: instruments count outside 1..100, duplicate
+            ``canonical_id``, or a non-positive/non-int ``limit``.
+    """
+    # -- strict fail-fast validation (before any service call) ---------------
+    if not isinstance(instruments, list):
+        raise TypeError(
+            f"instruments must be a list, got {type(instruments).__name__!r}"
+        )
+    for i, inst in enumerate(instruments):
+        if not isinstance(inst, Instrument):
+            raise TypeError(
+                f"instruments[{i}] must be Instrument, "
+                f"got {type(inst).__name__!r}"
+            )
+    if not (_SCAN_MIN_INSTRUMENTS <= len(instruments) <= _SCAN_MAX_INSTRUMENTS):
+        raise ValueError(
+            f"instruments must contain {_SCAN_MIN_INSTRUMENTS}.."
+            f"{_SCAN_MAX_INSTRUMENTS} entries, got {len(instruments)}"
+        )
+    seen_canonical_ids: set[str] = set()
+    for inst in instruments:
+        if inst.canonical_id in seen_canonical_ids:
+            raise ValueError(
+                f"duplicate canonical_id {inst.canonical_id!r} in instruments"
+            )
+        seen_canonical_ids.add(inst.canonical_id)
+    if not isinstance(timeframe, Timeframe):
+        raise TypeError(
+            f"timeframe must be Timeframe, got {type(timeframe).__name__!r}"
+        )
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError(
+            f"limit must be a positive int, got {limit!r}"
+        )
+    if not isinstance(cfg, StrategyConfig):
+        raise TypeError(
+            f"cfg must be StrategyConfig, got {type(cfg).__name__!r}"
+        )
+    if not isinstance(service, MarketDataService):
+        raise TypeError(
+            f"service must be MarketDataService, "
+            f"got {type(service).__name__!r}"
+        )
+
+    # -- bounded scan in caller order -----------------------------------------
+    data: dict[str, pd.DataFrame] = {}
+    errors: dict[str, str] = {}
+
+    for inst in instruments:
+        if inst.asset_class is AssetClass.CRYPTO:
+            adjustment = AdjustmentPolicy.RAW
+        elif inst.asset_class is AssetClass.EQUITY:
+            adjustment = AdjustmentPolicy.SPLIT_ADJUSTED
+        else:
+            errors[inst.canonical_id] = (
+                f"Instrument {inst.canonical_id!r} has unsupported asset "
+                f"class {inst.asset_class.value!r} for canonical analysis scan"
+            )
+            continue
+
+        try:
+            result = service.fetch_ohlcv(inst, timeframe, limit, adjustment)
+        except MarketDataError as exc:
+            errors[inst.canonical_id] = str(exc)
+            continue
+
+        data[inst.canonical_id] = compute_signals(result.candles, cfg)
 
     return data, errors
 

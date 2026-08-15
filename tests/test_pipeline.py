@@ -777,3 +777,482 @@ def _make_mock_result(symbol):
         last_candle_time=df.index[-1].to_pydatetime(),
         adjustment=AdjustmentPolicy.RAW,
     )
+
+
+# ===================================================================
+# Phase 2A7C — canonical Instrument analysis scan (run_instrument_scan)
+# ===================================================================
+
+from datetime import datetime, timezone  # noqa: E402
+
+from trade_tool.config import StrategyConfig  # noqa: E402
+from trade_tool.instruments import (  # noqa: E402
+    AdjustmentPolicy,
+    AssetClass,
+    Instrument,
+    MarketType,
+    ProviderInstrument,
+    Timeframe,
+)
+from trade_tool.market_data.provider import (  # noqa: E402
+    MarketDataResult,
+    NetworkError,
+    ProviderCapabilities,
+)
+from trade_tool.market_data.service import (  # noqa: E402
+    MarketDataService,
+    RoutePolicy,
+    RouteRule,
+)
+from trade_tool.pipeline import run_instrument_scan  # noqa: E402
+
+_SCAN_UTC = timezone.utc
+
+
+def _scan_crypto(symbol, quote="USDT", venue="BINANCE") -> Instrument:
+    """Build a CRYPTO Instrument routed to the FAKE provider."""
+    return Instrument.crypto(
+        venue=venue, symbol=symbol,
+        base_currency=symbol, quote_currency=quote,
+        market_type=MarketType.SPOT,
+    )
+
+
+def _scan_equity(symbol, venue) -> Instrument:
+    """Build an EQUITY Instrument on *venue* (routed to FAKE)."""
+    return Instrument.equity(venue=venue, symbol=symbol)
+
+
+def _scan_etf(symbol, venue="XNAS") -> Instrument:
+    return Instrument.etf(venue=venue, symbol=symbol)
+
+
+def _scan_index(symbol, venue="XNAS") -> Instrument:
+    return Instrument.index(venue=venue, symbol=symbol)
+
+
+class _ScanFakeProvider:
+    """Local fake ``MarketDataProvider`` for ``run_instrument_scan`` tests.
+
+    ``fetch_calls`` records ``(provider_instrument, timeframe, limit,
+    adjustment)`` per fetch.  ``built_results`` records every successfully
+    built ``MarketDataResult`` so tests can assert DataFrame identity.
+    """
+
+    def __init__(self, fail_on=None):
+        self.fail_on = fail_on or {}
+        self.fetch_calls: list[tuple] = []
+        self.built_results: list[MarketDataResult] = []
+        self._supported_tfs = frozenset({
+            Timeframe("15m"), Timeframe("1h"), Timeframe("4h"),
+            Timeframe("1d"),
+        })
+
+    @property
+    def provider_id(self):
+        return "FAKE"
+
+    @property
+    def capabilities(self):
+        return ProviderCapabilities(
+            provider="FAKE",
+            asset_classes=frozenset({AssetClass.CRYPTO, AssetClass.EQUITY}),
+        )
+
+    def search_instruments(self, query, asset_class=None):
+        return []
+
+    def resolve_instrument(self, instrument):
+        return ProviderInstrument(
+            instrument=instrument,
+            provider="FAKE",
+            provider_symbol=instrument.symbol,
+            provider_venue_id=instrument.venue,
+        )
+
+    def fetch_ohlcv(self, provider_instrument, timeframe, limit=300,
+                    adjustment=AdjustmentPolicy.RAW):
+        self.fetch_calls.append(
+            (provider_instrument, timeframe, limit, adjustment)
+        )
+        exc = self.fail_on.get(provider_instrument.instrument.canonical_id)
+        if exc is not None:
+            raise exc
+        result = self._build_result(
+            provider_instrument.instrument, timeframe, adjustment
+        )
+        self.built_results.append(result)
+        return result
+
+    def supported_timeframes(self, provider_instrument):
+        return self._supported_tfs
+
+    @staticmethod
+    def _build_result(instrument, timeframe, adjustment):
+        idx = pd.date_range(
+            "2024-01-01", periods=20, freq=timeframe.value, tz="UTC"
+        )
+        candles = pd.DataFrame(
+            {
+                "open": [100.0] * 20, "high": [101.0] * 20,
+                "low": [99.0] * 20, "close": [100.0] * 20,
+                "volume": [5000.0] * 20,
+            },
+            index=idx,
+        )
+        now = datetime.now(_SCAN_UTC)
+        return MarketDataResult(
+            instrument=instrument,
+            timeframe=timeframe,
+            candles=candles,
+            source="FAKE",
+            requested_at=now,
+            received_at=now,
+            last_candle_time=idx[-1].to_pydatetime(),
+            adjustment=adjustment,
+        )
+
+
+def _make_scan_service(fake_provider) -> MarketDataService:
+    """Real MarketDataService backed by ``fake_provider`` with FAKE routes."""
+    policy = RoutePolicy(rules=(
+        RouteRule(provider="FAKE", asset_class=AssetClass.CRYPTO,
+                  venue="BINANCE"),
+        RouteRule(provider="FAKE", asset_class=AssetClass.EQUITY,
+                  venue="XNAS"),
+        RouteRule(provider="FAKE", asset_class=AssetClass.EQUITY,
+                  venue="XNYS"),
+    ))
+    return MarketDataService(
+        providers={"FAKE": fake_provider}, route_policy=policy
+    )
+
+
+class TestInstrumentScanValidation:
+    """Strict fail-fast argument validation for run_instrument_scan."""
+
+    @pytest.fixture
+    def scan_setup(self):
+        fake = _ScanFakeProvider()
+        service = _make_scan_service(fake)
+        return service, fake
+
+    @staticmethod
+    def _args(service):
+        return dict(
+            instruments=[_scan_crypto("BTC")],
+            timeframe=Timeframe("1h"),
+            limit=100,
+            cfg=StrategyConfig(),
+            service=service,
+        )
+
+    def test_instruments_non_list_rejected(self, scan_setup):
+        service, fake = scan_setup
+        for bad in (None, ("CRYPTO:BINANCE:SPOT:BTC-USDT",), "BTC", {1: 2}, 42):
+            kwargs = self._args(service)
+            kwargs["instruments"] = bad
+            with pytest.raises(TypeError, match="list"):
+                run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_instruments_non_instrument_element_rejected(self, scan_setup):
+        service, fake = scan_setup
+        for bad in (["BTC/USDT"], [object()], ["BTC", None]):
+            kwargs = self._args(service)
+            kwargs["instruments"] = bad
+            with pytest.raises(TypeError, match="Instrument"):
+                run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_instruments_empty_list_rejected(self, scan_setup):
+        service, fake = scan_setup
+        kwargs = self._args(service)
+        kwargs["instruments"] = []
+        with pytest.raises(ValueError, match="1..100 entries"):
+            run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_instruments_101_rejected(self, scan_setup):
+        service, fake = scan_setup
+        kwargs = self._args(service)
+        kwargs["instruments"] = [
+            _scan_crypto(f"TKN{i:03d}") for i in range(101)
+        ]
+        with pytest.raises(ValueError, match="1..100 entries"):
+            run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_instruments_100_accepted_boundary(self, scan_setup):
+        service, fake = scan_setup
+        instruments = [_scan_crypto(f"TKN{i:03d}") for i in range(100)]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert len(data) == 100
+        assert errors == {}
+        assert len(fake.fetch_calls) == 100
+
+    def test_duplicate_canonical_id_rejected(self, scan_setup):
+        service, fake = scan_setup
+        kwargs = self._args(service)
+        kwargs["instruments"] = [_scan_crypto("BTC"), _scan_crypto("BTC")]
+        with pytest.raises(ValueError, match="duplicate"):
+            run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_timeframe_non_timeframe_rejected(self, scan_setup):
+        service, fake = scan_setup
+        kwargs = self._args(service)
+        kwargs["timeframe"] = "1h"
+        with pytest.raises(TypeError, match="Timeframe"):
+            run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_limit_invalid_rejected(self, scan_setup):
+        service, fake = scan_setup
+        for bad in (True, False, 0, -5, 1.5, "100", None):
+            kwargs = self._args(service)
+            kwargs["limit"] = bad
+            with pytest.raises(ValueError, match="positive int"):
+                run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_cfg_non_strategy_config_rejected(self, scan_setup):
+        service, fake = scan_setup
+        for bad in (None, MagicMock()):
+            kwargs = self._args(service)
+            kwargs["cfg"] = bad
+            with pytest.raises(TypeError, match="StrategyConfig"):
+                run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+    def test_service_non_market_data_service_rejected(self, scan_setup):
+        service, fake = scan_setup
+        for bad in (MagicMock(), object()):
+            kwargs = self._args(service)
+            kwargs["service"] = bad
+            with pytest.raises(TypeError, match="MarketDataService"):
+                run_instrument_scan(**kwargs)
+        assert fake.fetch_calls == []
+
+
+class TestInstrumentScanFetching:
+    """Fetch forwarding, ordering, keying, and error semantics."""
+
+    @pytest.fixture
+    def scan_setup(self):
+        fake = _ScanFakeProvider()
+        service = _make_scan_service(fake)
+        return service, fake
+
+    def test_timeframe_and_limit_forwarded_exactly(self, scan_setup):
+        service, fake = scan_setup
+        inst = _scan_crypto("BTC")
+        run_instrument_scan(
+            [inst], Timeframe("4h"), 123, StrategyConfig(), service
+        )
+        assert len(fake.fetch_calls) == 1
+        pi, tf, limit, adjustment = fake.fetch_calls[0]
+        assert pi.instrument == inst
+        assert tf == Timeframe("4h")
+        assert tf.value == "4h"
+        assert limit == 123
+        assert adjustment == AdjustmentPolicy.RAW
+
+    def test_caller_order_preserved(self, scan_setup):
+        service, fake = scan_setup
+        instruments = [
+            _scan_equity("AAPL", "XNAS"),
+            _scan_crypto("BTC"),
+            _scan_equity("MSFT", "XNYS"),
+            _scan_crypto("ETH"),
+        ]
+        run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        fetched = [call[0].instrument for call in fake.fetch_calls]
+        assert fetched == instruments
+        assert [f is i for f, i in zip(fetched, instruments)] == [True] * 4
+
+    def test_crypto_raw_equity_split_adjusted(self, scan_setup):
+        service, fake = scan_setup
+        instruments = [
+            _scan_crypto("BTC"),
+            _scan_equity("AAPL", "XNAS"),
+            _scan_equity("MSFT", "XNYS"),
+        ]
+        run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        adjustments = [call[3] for call in fake.fetch_calls]
+        assert adjustments == [
+            AdjustmentPolicy.RAW,
+            AdjustmentPolicy.SPLIT_ADJUSTED,
+            AdjustmentPolicy.SPLIT_ADJUSTED,
+        ]
+
+    def test_results_keyed_by_canonical_id_not_symbol(self, scan_setup):
+        service, _ = scan_setup
+        instruments = [_scan_crypto("BTC"), _scan_equity("AAPL", "XNAS")]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert errors == {}
+        assert set(data.keys()) == {
+            "CRYPTO:BINANCE:SPOT:BTC-USDT",
+            "EQUITY:XNAS:AAPL",
+        }
+        assert "BTC" not in data
+        assert "BTC/USDT" not in data
+        assert "AAPL" not in data
+
+    def test_same_ticker_distinct_venues_no_collision(self, scan_setup):
+        service, _ = scan_setup
+        instruments = [
+            _scan_equity("AAPL", "XNAS"),
+            _scan_equity("AAPL", "XNYS"),
+        ]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert errors == {}
+        assert set(data.keys()) == {"EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL"}
+        assert len(data) == 2
+
+    def test_crypto_equity_same_symbol_no_collision(self, scan_setup):
+        service, _ = scan_setup
+        instruments = [
+            _scan_crypto("AAPL"),
+            _scan_equity("AAPL", "XNAS"),
+        ]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert errors == {}
+        assert set(data.keys()) == {
+            "CRYPTO:BINANCE:SPOT:AAPL-USDT",
+            "EQUITY:XNAS:AAPL",
+        }
+
+    def test_compute_signals_receives_only_candles(self, scan_setup,
+                                                   monkeypatch):
+        from trade_tool.pipeline import compute_signals as real_compute_signals
+
+        service, fake = scan_setup
+        received = []
+
+        def spy(df, cfg):
+            received.append(df)
+            return real_compute_signals(df, cfg)
+
+        monkeypatch.setattr("trade_tool.pipeline.compute_signals", spy)
+
+        inst = _scan_crypto("BTC")
+        data, errors = run_instrument_scan(
+            [inst], Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert errors == {}
+        assert len(received) == 1
+        # Identity: exactly the provider's candles DataFrame, no wrapper
+        assert received[0] is fake.built_results[0].candles
+        assert isinstance(received[0], pd.DataFrame)
+        assert list(received[0].columns) == [
+            "open", "high", "low", "close", "volume",
+        ]
+        # compute_signals output reached the result dict
+        assert "rsi" in data[inst.canonical_id].columns
+
+    def test_market_data_error_isolated_plain_str(self, scan_setup):
+        eth_id = "CRYPTO:BINANCE:SPOT:ETH-USDT"
+        fake = _ScanFakeProvider(fail_on={
+            eth_id: NetworkError("transient network failure"),
+        })
+        service = _make_scan_service(fake)
+        instruments = [_scan_crypto("BTC"), _scan_crypto("ETH"),
+                       _scan_crypto("SOL")]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        # Error is recorded as plain str(exc) under the canonical_id
+        assert errors == {eth_id: "transient network failure"}
+        # The failing instrument is absent while others succeed
+        assert set(data.keys()) == {
+            "CRYPTO:BINANCE:SPOT:BTC-USDT",
+            "CRYPTO:BINANCE:SPOT:SOL-USDT",
+        }
+        # Later instruments still fetched after the failure
+        assert len(fake.fetch_calls) == 3
+
+    def test_etf_and_index_deterministic_error_without_fetch(self, scan_setup):
+        service, fake = scan_setup
+        etf = _scan_etf("SPY", "XNAS")
+        idx = _scan_index("IXIC", "XNAS")
+        instruments = [_scan_crypto("BTC"), etf, idx]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert set(data.keys()) == {"CRYPTO:BINANCE:SPOT:BTC-USDT"}
+        assert set(errors.keys()) == {etf.canonical_id, idx.canonical_id}
+        for inst in (etf, idx):
+            msg = errors[inst.canonical_id]
+            assert inst.canonical_id in msg
+            assert inst.asset_class.value in msg
+        # ETF/INDEX are never routed or fetched
+        assert len(fake.fetch_calls) == 1
+        assert fake.fetch_calls[0][0].instrument == instruments[0]
+
+    def test_non_market_data_error_propagates(self, scan_setup):
+        btc_id = "CRYPTO:BINANCE:SPOT:BTC-USDT"
+        fake = _ScanFakeProvider(fail_on={btc_id: RuntimeError("boom")})
+        service = _make_scan_service(fake)
+        with pytest.raises(RuntimeError, match="boom"):
+            run_instrument_scan(
+                [_scan_crypto("BTC")], Timeframe("1h"), 100,
+                StrategyConfig(), service,
+            )
+
+    def test_compute_signals_failure_propagates(self, scan_setup, monkeypatch):
+        service, fake = scan_setup
+
+        def raiser(df, cfg):
+            raise RuntimeError("indicator boom")
+
+        monkeypatch.setattr("trade_tool.pipeline.compute_signals", raiser)
+
+        with pytest.raises(RuntimeError, match="indicator boom"):
+            run_instrument_scan(
+                [_scan_crypto("BTC")], Timeframe("1h"), 100,
+                StrategyConfig(), service,
+            )
+        # The fetch happened; only the signal computation failed
+        assert len(fake.fetch_calls) == 1
+
+    def test_no_sentiment_execution_persistence_calls(self, scan_setup,
+                                                      monkeypatch):
+        sentiment_sentinel = MagicMock()
+        executor_sentinel = MagicMock()
+        pipeline_executor_sentinel = MagicMock()
+        monkeypatch.setattr(
+            "trade_tool.sentiment.gather_sentiment", sentiment_sentinel
+        )
+        monkeypatch.setattr(
+            "trade_tool.execution.TradeExecutor", executor_sentinel
+        )
+        monkeypatch.setattr(
+            "trade_tool.pipeline.TradeExecutor", pipeline_executor_sentinel
+        )
+
+        service, _ = scan_setup
+        instruments = [_scan_crypto("BTC"), _scan_equity("AAPL", "XNAS")]
+        data, errors = run_instrument_scan(
+            instruments, Timeframe("1h"), 100, StrategyConfig(), service
+        )
+        assert errors == {}
+        assert set(data.keys()) == {
+            "CRYPTO:BINANCE:SPOT:BTC-USDT",
+            "EQUITY:XNAS:AAPL",
+        }
+        sentiment_sentinel.assert_not_called()
+        executor_sentinel.assert_not_called()
+        pipeline_executor_sentinel.assert_not_called()
