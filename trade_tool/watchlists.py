@@ -9,8 +9,12 @@ trading behavior.
 Persistence rules (fail closed):
 
 * Entries are opaque, non-blank strings, preserved in user order.
-* The file schema is exactly ``{"version": 1, "canonical_ids": [...]}``.
-* Corrupt or unsupported files raise and are never silently reset.
+* ``save`` accepts only explicit ordered ``list``/``tuple`` input; sets,
+  dicts, generators, and other unordered or lazy iterables are rejected.
+* The file schema is exactly ``{"version": 1, "canonical_ids": [...]}``;
+  duplicate JSON object keys are rejected (never last-key-wins parsing).
+* Corrupt, invalid-UTF-8, or unsupported files raise and are never
+  silently reset.
 * Saves are atomic (same-directory temporary file plus ``os.replace``).
 * The watchlist is bounded at ``MAX_ENTRIES`` entries.
 """
@@ -20,7 +24,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from typing import Sequence
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -54,6 +57,14 @@ class WatchlistValidationError(WatchlistStoreError):
     """Invalid watchlist input: bad ID, duplicate add, absent remove, over-bound."""
 
 
+class _DuplicateObjectKeyError(ValueError):
+    """Internal signal: the JSON decoder saw a duplicate object key.
+
+    Not part of the public error hierarchy; ``load`` translates it into
+    ``WatchlistCorruptDataError``.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Validation helpers
 # ---------------------------------------------------------------------------
@@ -70,19 +81,44 @@ def _validate_canonical_id(canonical_id: object) -> None:
         )
 
 
-def _validate_ids(canonical_ids: Sequence[str]) -> tuple[str, ...]:
-    """Validate an ordered entry sequence and return an immutable tuple copy."""
+def _unique_object_pairs(
+    pairs: list[tuple[str, object]],
+) -> dict[str, object]:
+    """Build an object dict from JSON ``object_pairs``, rejecting duplicates.
+
+    The default ``json`` decoder silently keeps the last value for a
+    duplicated key; the store fails closed instead by raising
+    ``_DuplicateObjectKeyError``, which ``load`` translates into
+    ``WatchlistCorruptDataError``.
+    """
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateObjectKeyError(f"duplicate object key {key!r}")
+        result[key] = value
+    return result
+
+
+def _validate_ids(
+    canonical_ids: list[str] | tuple[str, ...],
+) -> tuple[str, ...]:
+    """Validate explicit ordered input and return an immutable tuple copy.
+
+    Only concrete ``list`` and ``tuple`` inputs are accepted; sets, dicts,
+    generators, and other unordered or lazy iterables are rejected so the
+    persisted order is always the caller's explicit order.
+    """
     if isinstance(canonical_ids, (str, bytes)):
         raise WatchlistValidationError(
-            "watchlist must be a sequence of canonical-ID strings, "
+            "watchlist must be a list or tuple of canonical-ID strings, "
             f"not a single string: {canonical_ids!r}"
         )
-    try:
-        entries = list(canonical_ids)
-    except TypeError as exc:
+    if not isinstance(canonical_ids, (list, tuple)):
         raise WatchlistValidationError(
-            f"watchlist must be an iterable of strings, got {canonical_ids!r}"
-        ) from exc
+            "watchlist must be a list or tuple of canonical-ID strings, "
+            f"got {type(canonical_ids).__name__}"
+        )
+    entries = list(canonical_ids)
     for entry in entries:
         _validate_canonical_id(entry)
     if len(entries) > MAX_ENTRIES:
@@ -131,8 +167,8 @@ class WatchlistStore:
         and leaves the file untouched.
         """
         try:
-            with open(self._path, "r", encoding="utf-8") as fh:
-                raw = fh.read()
+            with open(self._path, "rb") as fh:
+                raw_bytes = fh.read()
         except FileNotFoundError:
             return ()
         except OSError as exc:
@@ -140,10 +176,21 @@ class WatchlistStore:
                 f"failed to read watchlist file {self._path!r}: {exc}"
             ) from exc
         try:
-            payload = json.loads(raw)
+            raw = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise WatchlistCorruptDataError(
+                f"watchlist file {self._path!r} is not valid UTF-8"
+            ) from exc
+        try:
+            payload = json.loads(raw, object_pairs_hook=_unique_object_pairs)
         except json.JSONDecodeError as exc:
             raise WatchlistCorruptDataError(
                 f"watchlist file {self._path!r} is not valid JSON"
+            ) from exc
+        except _DuplicateObjectKeyError as exc:
+            raise WatchlistCorruptDataError(
+                f"watchlist file {self._path!r} contains duplicate object "
+                f"keys: {exc}"
             ) from exc
         if not isinstance(payload, dict):
             raise WatchlistCorruptDataError(
@@ -175,9 +222,13 @@ class WatchlistStore:
 
     # ---- write --------------------------------------------------------------
 
-    def save(self, canonical_ids: Sequence[str]) -> tuple[str, ...]:
+    def save(
+        self, canonical_ids: list[str] | tuple[str, ...],
+    ) -> tuple[str, ...]:
         """Atomically persist *canonical_ids* in user order.
 
+        Only concrete ``list``/``tuple`` inputs are accepted — sets, dicts,
+        generators, and other unordered or lazy iterables are rejected.
         Entries are validated (non-blank strings, no duplicates, at most
         ``MAX_ENTRIES``).  Returns the persisted immutable tuple snapshot.
         """

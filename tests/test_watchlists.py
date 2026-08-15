@@ -112,6 +112,27 @@ class TestMissingFile:
 
 
 # ===================================================================
+# Filesystem read failures
+# ===================================================================
+
+
+class TestLoadPersistenceErrors:
+    def test_read_failure_is_persistence_error_not_corrupt(self, tmp_path,
+                                                           monkeypatch):
+        store = _store(tmp_path)
+        store.save([ID_A, ID_B])
+        before = _watchlist_path(tmp_path).read_bytes()
+
+        def boom(*args, **kwargs):
+            raise OSError("simulated read failure")
+
+        monkeypatch.setattr("builtins.open", boom)
+        with pytest.raises(WatchlistPersistenceError):
+            store.load()
+        assert _watchlist_path(tmp_path).read_bytes() == before
+
+
+# ===================================================================
 # Round trip and schema
 # ===================================================================
 
@@ -232,6 +253,47 @@ class TestRejectInvalidSave:
 
 
 # ===================================================================
+# Explicit ordered save input (list/tuple only)
+# ===================================================================
+
+
+class TestOrderedSaveInput:
+    def test_list_and_tuple_inputs_serialize_identically(self, tmp_path):
+        list_store = _store(tmp_path, "list.json")
+        tuple_store = _store(tmp_path, "tuple.json")
+        list_store.save([ID_A, ID_C, ID_B])
+        tuple_store.save((ID_A, ID_C, ID_B))
+        assert list_store.load() == (ID_A, ID_C, ID_B)
+        assert tuple_store.load() == (ID_A, ID_C, ID_B)
+        assert (_watchlist_path(tmp_path, "list.json").read_bytes()
+                == _watchlist_path(tmp_path, "tuple.json").read_bytes())
+
+    def test_tuple_input_preserves_order(self, tmp_path):
+        store = _store(tmp_path)
+        snapshot = store.save((ID_C, ID_B, ID_A))
+        assert snapshot == (ID_C, ID_B, ID_A)
+        assert store.load() == (ID_C, ID_B, ID_A)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {ID_A, ID_B},
+            frozenset({ID_A, ID_B}),
+            {"first": ID_A},
+            (entry for entry in [ID_A]),
+            ID_A,
+        ],
+        ids=["set", "frozenset", "dict", "generator", "bare-string"],
+    )
+    def test_save_rejects_unordered_or_lazy_inputs_before_write(self, tmp_path, bad):
+        store = _store(tmp_path)
+        with pytest.raises(WatchlistValidationError):
+            store.save(bad)  # type: ignore[arg-type]
+        assert not _watchlist_path(tmp_path).exists()
+        assert _dir_names(tmp_path) == []
+
+
+# ===================================================================
 # Corrupt persisted files fail closed (never overwritten)
 # ===================================================================
 
@@ -316,6 +378,37 @@ class TestCorruptLoadFailClosed:
             store.add(ID_A)
         with pytest.raises(WatchlistCorruptDataError):
             store.remove(ID_A)
+        assert path.read_bytes() == before
+
+    def test_invalid_utf8_rejected_without_touching_bytes(self, tmp_path):
+        raw_bytes = (
+            b'{\n'
+            b'  "version": 1,\n'
+            b'  "canonical_ids": ["CRYPTO:BINANCE:SPOT:BTC-\xff-USDT"]\n'
+            b'}'
+        )
+        path = _watchlist_path(tmp_path)
+        path.write_bytes(raw_bytes)
+        before = path.read_bytes()
+        with pytest.raises(WatchlistCorruptDataError):
+            _store(tmp_path).load()
+        assert path.read_bytes() == before
+        assert _dir_names(tmp_path) == ["watchlist.json"]
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{\n  "version": 1,\n  "version": 2,\n  "canonical_ids": []\n}',
+            '{\n  "version": 1,\n  "canonical_ids": [],\n'
+            '  "canonical_ids": ["EQUITY:XIST:THYAO"]\n}',
+        ],
+        ids=["duplicate-version", "duplicate-canonical-ids"],
+    )
+    def test_duplicate_object_keys_rejected_without_overwrite(self, tmp_path, raw):
+        path = _write(tmp_path, raw)
+        before = path.read_bytes()
+        with pytest.raises(WatchlistCorruptDataError):
+            _store(tmp_path).load()
         assert path.read_bytes() == before
 
 
