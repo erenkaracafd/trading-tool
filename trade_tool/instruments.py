@@ -305,6 +305,101 @@ class Instrument:
 
 
 # ---------------------------------------------------------------------------
+# Canonical-ID resolution
+# ---------------------------------------------------------------------------
+
+
+def instrument_from_canonical_id(canonical_id: str) -> Instrument:
+    """Resolve a persisted canonical ID back to an identity-only Instrument.
+
+    Fail-closed conversion boundary between persisted canonical IDs and the
+    runtime domain object.  Only the exact canonical spellings produced by
+    the factory classmethods are accepted:
+
+        CRYPTO:<VENUE>:SPOT|PERPETUAL:<BASE>-<QUOTE>
+        EQUITY:<VENUE>:<SYMBOL>
+        ETF:<VENUE>:<SYMBOL>
+        INDEX:<VENUE>:<SYMBOL>
+
+    Input is never trimmed, uppercased or otherwise repaired: wrong types,
+    wrong segment counts, blank segments, unknown asset/market types,
+    non-canonical (e.g. lowercase) spellings, invalid venues/symbols and
+    malformed base/quote pairs all raise :class:`ValueError`.  Every segment
+    is pre-validated against the module's exact rules before factory
+    construction, and the result must round-trip to the input canonical_id.
+
+    The returned Instrument carries identity fields only (``display_name``
+    is ``None``, the default ``timezone`` applies); provider facts remain
+    unset until provider enrichment.  Deterministic: no network, provider,
+    persistence, environment or time-dependent work.
+    """
+    # isinstance excludes bool and all non-str types (bool is not a str
+    # subclass), so True/False raise here like every other non-string.
+    _check(isinstance(canonical_id, str),
+           f"canonical_id must be a str, got {type(canonical_id).__name__}")
+    parts = canonical_id.split(":")
+    _check(len(parts) in (3, 4),
+           f"canonical_id must have 3 or 4 ':'-separated segments, "
+           f"got {canonical_id!r}")
+    asset_name = parts[0]
+    try:
+        asset_class = AssetClass[asset_name]
+    except KeyError:
+        raise ValueError(
+            f"unknown asset class {asset_name!r} in canonical_id "
+            f"{canonical_id!r}") from None
+    if asset_class is AssetClass.CRYPTO:
+        _check(len(parts) == 4,
+               f"CRYPTO canonical_id must have exactly 4 segments, "
+               f"got {canonical_id!r}")
+        venue = parts[1]
+        _validate_venue(venue)
+        market_type_name = parts[2]
+        try:
+            market_type = MarketType[market_type_name]
+        except KeyError:
+            raise ValueError(
+                f"unknown market type {market_type_name!r} in canonical_id "
+                f"{canonical_id!r}") from None
+        sides = parts[3].split("-")
+        _check(len(sides) == 2,
+               f"CRYPTO canonical_id pair segment must contain exactly "
+               f"one '-' (BASE-QUOTE), got {canonical_id!r}")
+        base, quote = sides
+        _check(bool(_UPPER_ALNUM_RE.match(base)),
+               f"base currency must be uppercase alphanumeric, got {base!r}")
+        _check(bool(_UPPER_ALNUM_RE.match(quote)),
+               f"quote currency must be uppercase alphanumeric, got {quote!r}")
+        resolved = Instrument.crypto(
+            venue=venue, symbol=base,
+            base_currency=base, quote_currency=quote,
+            market_type=market_type,
+        )
+    else:
+        _check(len(parts) == 3,
+               f"{asset_name} canonical_id must have exactly 3 segments, "
+               f"got {canonical_id!r}")
+        venue = parts[1]
+        _validate_venue(venue)
+        symbol = parts[2]
+        _check(bool(_UPPER_ALNUM_RE.match(symbol)),
+               f"symbol must be uppercase alphanumeric, got {symbol!r}")
+        if asset_class is AssetClass.EQUITY:
+            resolved = Instrument.equity(venue=venue, symbol=symbol)
+        elif asset_class is AssetClass.ETF:
+            resolved = Instrument.etf(venue=venue, symbol=symbol)
+        else:
+            resolved = Instrument.index(venue=venue, symbol=symbol)
+    # Fail-closed final assertion: factory construction must reproduce the
+    # input exactly (no silent normalisation of anything that slipped past
+    # the segment pre-validation).
+    _check(resolved.canonical_id == canonical_id,
+           f"canonical_id {canonical_id!r} did not round-trip through "
+           f"factory construction (resolved {resolved.canonical_id!r})")
+    return resolved
+
+
+# ---------------------------------------------------------------------------
 # ProviderInstrument
 # ---------------------------------------------------------------------------
 
