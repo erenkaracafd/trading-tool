@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-15
-**Base commit:** `main` at `9f0b3851dc75fca398d253316702dae0be882a4e`
+**Base commit:** `main` at `129b3b4`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1267 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1358 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -43,6 +43,14 @@
   registered providers with per-result validation, exact-mapping
   deduplication, deterministic ordering, and a single global limit.
   Foundation capability only; not wired into any UI.
+- Canonical-ID watchlist persistence (Phase 2A7B): `trade_tool/watchlists.py`
+  (`WatchlistStore` — explicit `load`/`save`/`add`/`remove` operations; opaque
+  canonical-ID strings in a versioned `{"version": 1, "canonical_ids": [...]}`
+  JSON store, default file `watchlist.json`, never `trades.json`; bounded at
+  100 entries; preserves user order; atomic same-directory temp-file save with
+  `os.replace`; immutable tuple snapshots; fails closed on corrupt or
+  unsupported data). Persistence foundation only — not wired into
+  Streamlit/CLI or scanning.
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -72,8 +80,10 @@ equities at this checkpoint.
   exists: `sessions.py` provides conservative weekday templates only, and
   `MarketDataService` enriches timing metadata for known 24/7 venues only.
 - Service-level search delegation now exists (`MarketDataService.search_instruments`)
-  as a foundation capability; search remains not user-visible, and no dynamic
-  watchlist UI or persistence exists.
+  and canonical-ID watchlist persistence exists (`WatchlistStore`,
+  `trade_tool/watchlists.py`) as foundation capabilities; both remain not
+  user-visible, and the watchlist store is not yet wired into Streamlit/CLI or
+  scanning.
 - No data-result caching, rate-budget, or scanner orchestration exists.
 - Live-provider behavior is not covered by the offline CI suite; all provider tests
   use injected fakes.
@@ -85,8 +95,10 @@ equities at this checkpoint.
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
 
 - Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
-  universes (the implemented 2A3A–D and 2A7A slices cover routing/service/compatibility
-  wiring and service-level search delegation only).
+  universes (the implemented 2A3A–D, 2A7A, and 2A7B slices cover
+  routing/service/compatibility wiring, service-level search delegation, and the
+  watchlist persistence foundation only — the store is not yet wired into the
+  application).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
