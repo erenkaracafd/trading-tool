@@ -59,6 +59,18 @@ class SignalGenerator:
         self.cfg = cfg
 
     def generate(self, df: pd.DataFrame) -> pd.DataFrame:
+        if "sma_ready" not in df.columns:
+            raise ValueError(
+                "generate() requires an 'sma_ready' column "
+                "(produced by TechnicalIndicators.apply_all). "
+                "Refusing to generate entry signals without SMA readiness."
+            )
+        if not pd.api.types.is_bool_dtype(df["sma_ready"]) or df["sma_ready"].isna().any():
+            raise ValueError(
+                "'sma_ready' must be a boolean Series with no NaN values; "
+                f"got dtype {df['sma_ready'].dtype!r}."
+            )
+
         out = df.copy()
 
         macd_prev = out["macd"].shift(1)
@@ -70,11 +82,15 @@ class SignalGenerator:
         rsi_turning_up = out["rsi"] > rsi_prev
         rsi_turning_down = out["rsi"] < rsi_prev
 
+        # New entries are additionally gated on SMA readiness: the SMA200
+        # comparison is only meaningful once a full window of closes exists.
+        # Exits are never gated — an open position must always be able to exit.
         out["long_entry"] = (
             (out["close"] > out["sma200"])
             & (out["rsi"] < self.cfg.rsi_oversold)
             & rsi_turning_up
             & macd_cross_up
+            & out["sma_ready"]
         )
         out["long_exit"] = (out["rsi"] > self.cfg.rsi_overbought) | macd_cross_down
 
@@ -83,6 +99,7 @@ class SignalGenerator:
             & (out["rsi"] > self.cfg.rsi_overbought)
             & rsi_turning_down
             & macd_cross_down
+            & out["sma_ready"]
         )
         out["short_exit"] = (out["rsi"] < self.cfg.rsi_oversold) | macd_cross_up
 
