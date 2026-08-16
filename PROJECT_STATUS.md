@@ -2,13 +2,14 @@
 
 **Dated:** 2026-08-16
 **Base commit:** `main` at `54c534a`; Phase 2B1 (issue #42) is delivered by the
-`issue-42-phase-2b1-signal-correctness` branch (issue #42; see the Phase 2B1
-section below).
+`issue-42-phase-2b1-signal-correctness` branch and Phase 2B2 (issue #43) is
+delivered by the `issue-43-phase-2b2-persistence-correctness` branch (see the
+Phase 2B1 and Phase 2B2 sections below).
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1570 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1600 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -206,10 +207,48 @@ Scope is **indicator/signal correctness only** (ARCHITECTURE.md §17, 2B1):
   `get_live_row`, MACD crossover, RSI turning, sentiment, and execution
   semantics are unchanged.
 
-Phase 2C (ranking) is **NOT done**. The rest of Phase 2B (2B2–2B6) remains
+Phase 2C (ranking) is **NOT done**. The rest of Phase 2B (2B3–2B6) remains
 outstanding, as does the §17 2B1 item "measure change in candidate frequency"
 (not in this issue's scope). `BUGS.md` D1/D2 are marked FIXED by this issue
 with evidence.
+
+## Phase 2B2 — Persistence correctness (issue #43)
+
+Implemented by the `issue-43-phase-2b2-persistence-correctness` branch
+(issue #43). Scope is **persistence correctness only** — ARCHITECTURE.md §17
+2B2's "handle wrong top-level JSON structures" and "prevent legacy ID
+collisions" items (the "improve backup precision" and "define stale `.tmp`
+behavior" items remain open, as does `BUGS.md` P1):
+
+- `TradeExecutor._load()` now fails closed on a wrong top-level JSON shape:
+  after parsing, the persisted state must be a JSON object before any
+  `.get()`; a list, string, number, boolean, or null top level raises a
+  classified `ValueError` that enters the existing backup-and-fresh-start
+  path (best-effort backup of the original file, warning without
+  state-content leakage, fresh paper portfolio, no unhandled exception).
+  `ValueError` and `AttributeError` were added to the caught exceptions so
+  nested malformed shapes rejected by the existing record
+  constructors/operations fail through the same path. The original corrupt
+  file is never overwritten during load; a later explicit save keeps the
+  existing atomic `.tmp` + `os.replace` behavior, and backup-copy failure
+  remains non-fatal.
+- After all loaded records are parsed, `_load()` restores both ID counters
+  collision-free. Valid existing trade IDs are collected from the trade log;
+  valid existing position IDs are collected from active positions and the
+  trade log. A missing counter (legacy state) is inferred as
+  `max(existing) + 1` (or 1 when no IDs exist); a valid but stale counter is
+  advanced deterministically to `max(existing) + 1`; a valid counter already
+  above the observed maximum is preserved; existing record IDs are never
+  renumbered, and OPEN/CLOSE records sharing a position ID count it once.
+  Invalid counters (bool, non-integer, non-positive, null, NaN-like) fail
+  closed as incompatible state rather than being silently coerced. The next
+  open/close after such a load uses and persists the repaired collision-free
+  IDs.
+- No storage redesign, SQLite, file locking, backup-naming change, stale
+  `.tmp` cleanup, trade-economics change, or provider/UI/indicator change was
+  made. Legacy BUY/SELL migration and D9's `last_processed_ts` `or {}`
+  semantics are unchanged. `BUGS.md` B1/D10 are marked FIXED by this issue
+  with evidence.
 
 ## Known outstanding Phase 2A work
 
@@ -233,10 +272,11 @@ Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
 issue #34), Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
-checkpoint. Phase 2B1 (indicator and signal correctness, issue #42) is
-approved and implemented at this checkpoint (see the Phase 2B1 section
-above); the rest of Phase 2B (2B2–2B6) remains outstanding and is not claimed
-here. Any further Phase 2A sub-phase requires an explicit planning decision
+checkpoint. Phase 2B1 (indicator and signal correctness, issue #42) and
+Phase 2B2 (persistence correctness, issue #43) are approved and implemented
+at this checkpoint (see the Phase 2B1 and Phase 2B2 sections above); the
+rest of Phase 2B (2B3–2B6) remains outstanding and is not claimed here. Any
+further Phase 2A sub-phase requires an explicit planning decision
 (issue or ADR) before implementation may begin.
 
 ## Automation V2 operating summary
