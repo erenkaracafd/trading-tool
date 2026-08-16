@@ -267,27 +267,76 @@ def run_instrument_scan(
 # Per-symbol evaluation (one confirmed candle, one symbol, at most one action)
 # ---------------------------------------------------------------------------
 
+def _is_retryable(status: dict, executed: Optional[TradeRecord]) -> bool:
+    """Classify a signal-evaluation outcome for the current confirmed candle.
+
+    Returns True only when the candle must NOT be marked as processed, i.e.
+    the outcome can become actionable on the SAME closed candle once the
+    blocking condition clears:
+
+    * a valid LONG/SHORT entry signal (``OPEN_LONG`` / ``OPEN_SHORT``) that
+      produced no trade — it was blocked only by insufficient shared cash or
+      the concurrent-position cap, both of which can clear without a new
+      confirmed candle;
+    * an entry vetoed by sentiment (action ``NONE`` with the
+      ``"BLOCKED (SENTIMENT)"`` label) — a later, better sentiment reading on
+      the same candle may allow the entry.
+
+    Every terminal outcome returns False: a trade already happened this
+    candle (``executed`` is not None), a neutral or hold no-action state,
+    an exit signal, and any unknown/unlisted state (fail closed toward
+    terminal — such a state cannot become actionable without a new
+    confirmed candle).
+
+    The sentiment-threshold arithmetic itself lives in
+    ``SignalGenerator.evaluate``; this helper only classifies from the
+    returned ``status`` dict and the ``executed`` trade record, so the
+    trading rules are never duplicated here.
+    """
+    if executed is not None:
+        return False
+    action = status.get("action")
+    if action in ("OPEN_LONG", "OPEN_SHORT"):
+        return True
+    if action == "NONE" and "BLOCKED (SENTIMENT)" in status.get("label", ""):
+        return True
+    return False
+
+
 def evaluate_and_trade_symbol(df, executor: TradeExecutor, symbol: str,
                                sentiment_score: Optional[float] = None):
     """Single decision step for ONE symbol, called once per polling cycle. No-repaint safe.
 
     1. Stop-Loss / Take-Profit are checked first, against the live price
        (sentiment is never consulted here — see `check_stop_loss_take_profit`).
+       When SL/TP fires, the current confirmed candle is marked processed so
+       the same candle cannot immediately re-open the symbol.
     2. If no SL/TP fired, evaluate the strategy signal (entry or exit,
        whichever is contextually relevant given the current position side —
        or lack thereof) on the last CLOSED candle, applying the sentiment
        veto to NEW entries only, and act at most once per distinct closed
        candle for THIS symbol.
+
+    Terminal outcomes mark the confirmed candle in ``last_processed_ts`` and
+    persist it. Retryable outcomes (sentiment veto, or an entry blocked only
+    by insufficient shared cash / the concurrent-position cap) do NOT mark
+    the candle, so the same closed candle can be retried once the blocking
+    condition clears; a successful retry is then deduplicated by the
+    existing per-candle check.
     """
     live_row = get_live_row(df)
     current_price = float(live_row["close"])
 
-    sl_tp_trade = executor.check_stop_loss_take_profit(symbol, current_price, live_row)
-    if sl_tp_trade is not None:
-        return sl_tp_trade
-
     confirmed_row = get_confirmed_row(df)
     confirmed_ts = confirmed_row.name.isoformat() if hasattr(confirmed_row.name, "isoformat") else str(confirmed_row.name)
+
+    sl_tp_trade = executor.check_stop_loss_take_profit(symbol, current_price, live_row)
+    if sl_tp_trade is not None:
+        # SL/TP consumed this candle: mark it before returning so the same
+        # confirmed candle cannot immediately re-open the symbol.
+        executor.last_processed_ts[symbol] = confirmed_ts
+        executor._save()
+        return sl_tp_trade
 
     if confirmed_ts == executor.last_processed_ts.get(symbol):
         return None  # already acted on this closed candle for this symbol
@@ -312,6 +361,11 @@ def evaluate_and_trade_symbol(df, executor: TradeExecutor, symbol: str,
         executed = executor.close_position(symbol, close_price, confirmed_row,
                                             note="Strategy signal (closed candle)", reason="SIGNAL",
                                             sentiment_score=sentiment_score)
+
+    if _is_retryable(status, executed):
+        # The same candle may still become actionable: mark nothing and
+        # persist nothing (open_position/close_position only saved on success).
+        return None
 
     executor.last_processed_ts[symbol] = confirmed_ts
     executor._save()

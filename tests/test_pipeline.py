@@ -4,7 +4,7 @@ and Streamlit-style repeated evaluation.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pandas as pd
 import pytest
@@ -13,12 +13,64 @@ from app import (
     SignalGenerator,
     StrategyConfig,
     TradeExecutor,
+    compute_signals,
     evaluate_and_trade_all,
     evaluate_and_trade_symbol,
     get_confirmed_row,
     get_live_row,
 )
 from tests.conftest import _make_row
+
+
+def _forced_entry_df(config, side, live_close=None):
+    """20-row UTC-hourly DataFrame whose confirmed row (index -2) forces a
+    LONG or SHORT entry signal, with indicator columns set exactly like the
+    existing per-test constructions. The live row's close defaults to the
+    forced confirmed close (so a same-candle retry never trips SL/TP);
+    `live_close` overrides it."""
+    forced_close = 105.0 if side == "long" else 95.0
+    rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+    close = [100.0] * 20
+    close[-1] = forced_close if live_close is None else live_close
+    df = pd.DataFrame(
+        {
+            "open": close, "high": [c * 1.01 for c in close],
+            "low": [c * 0.99 for c in close], "close": close,
+            "volume": [5000.0] * 20,
+        },
+        index=rng,
+    )
+    df = compute_signals(df, config)
+    if side == "long":
+        df.loc[df.index[-2], "long_entry"] = True
+        df.loc[df.index[-2], "close"] = 105.0
+        df.loc[df.index[-2], "sma200"] = 100.0
+        df.loc[df.index[-2], "rsi"] = 30.0
+        df.loc[df.index[-2], "macd"] = 1.0
+        df.loc[df.index[-2], "macd_signal"] = 0.5
+    else:
+        df.loc[df.index[-2], "short_entry"] = True
+        df.loc[df.index[-2], "close"] = 95.0
+        df.loc[df.index[-2], "sma200"] = 100.0
+        df.loc[df.index[-2], "rsi"] = 75.0
+        df.loc[df.index[-2], "macd"] = -1.0
+        df.loc[df.index[-2], "macd_signal"] = -0.5
+    return df
+
+
+def _flat_df(config):
+    """20-row UTC-hourly DataFrame with flat closes and no forced signals."""
+    rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
+    close = [100.0] * 20
+    df = pd.DataFrame(
+        {
+            "open": close, "high": [c * 1.01 for c in close],
+            "low": [c * 0.99 for c in close], "close": close,
+            "volume": [5000.0] * 20,
+        },
+        index=rng,
+    )
+    return compute_signals(df, config)
 
 
 class TestCandleSelection:
@@ -47,9 +99,11 @@ class TestCandleSelection:
 class TestLastProcessedTs:
     """Characterize last_processed_ts updates after various outcomes.
 
-    Key finding: last_processed_ts is set unconditionally at line 1317,
-    regardless of whether a trade occurred. A candle is never re-evaluated
-    even when the entry was blocked by cash, position cap, or sentiment.
+    Terminal outcomes (successful entry, signal exit, SL/TP exit, neutral,
+    hold) mark the confirmed candle in last_processed_ts. Retryable outcomes
+    (sentiment veto, entry blocked by cash or the position cap) do NOT mark
+    the candle, so the same closed candle can be retried once the blocking
+    condition clears (Phase 2B3, issue #48).
     """
 
     def test_last_processed_ts_after_successful_entry(self, executor, config):
@@ -88,71 +142,101 @@ class TestLastProcessedTs:
 
         assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
 
-    def test_last_processed_ts_after_insufficient_cash(self, executor, config):
-        """Blocked by insufficient cash → last_processed_ts STILL updated."""
-        from app import compute_signals
-
+    def test_insufficient_cash_does_not_mark_candle_retries_same_candle(self, executor, config):
+        """Blocked by insufficient cash → candle NOT marked; restored cash
+        allows exactly one retry on the same candle, then dedup."""
         executor.portfolio.cash = 10.0  # not enough for allocation
 
-        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
-        close = [100.0] * 20
-        df = pd.DataFrame(
-            {
-                "open": close, "high": [c * 1.01 for c in close],
-                "low": [c * 0.99 for c in close], "close": close,
-                "volume": [5000.0] * 20,
-            },
-            index=rng,
-        )
-        df = compute_signals(df, config)
-        df.loc[df.index[-2], "long_entry"] = True
-        df.loc[df.index[-2], "close"] = 105.0
-        df.loc[df.index[-2], "sma200"] = 100.0
-        df.loc[df.index[-2], "rsi"] = 30.0
-        df.loc[df.index[-2], "macd"] = 1.0
-        df.loc[df.index[-2], "macd_signal"] = 0.5
-
+        df = _forced_entry_df(config, side="long")
         confirmed_ts = df.index[-2].isoformat()
         executor.cfg.enable_sentiment_filter = False
-        evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
 
-        # last_processed_ts is set even though no trade occurred
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        # Retryable block: last_processed_ts is NOT set, no trade recorded
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+        assert len(executor.trade_log) == 0
+
+        # The blocking condition clears: the same closed candle can succeed once
+        executor.portfolio.cash = 1000.0
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is not None
+        assert trade.side == "OPEN"
         assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+        assert len(executor.trade_log) == 1
 
-    def test_last_processed_ts_after_position_limit(self, executor_full_positions, config):
-        """Blocked by position cap → last_processed_ts STILL updated."""
-        from app import compute_signals
+        # Same candle is now terminal: further calls are deduplicated
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert len(executor.trade_log) == 1
 
-        rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
-        close = [100.0] * 20
-        df = pd.DataFrame(
-            {
-                "open": close, "high": [c * 1.01 for c in close],
-                "low": [c * 0.99 for c in close], "close": close,
-                "volume": [5000.0] * 20,
-            },
-            index=rng,
-        )
-        df = compute_signals(df, config)
-        df.loc[df.index[-2], "long_entry"] = True
-        df.loc[df.index[-2], "close"] = 105.0
-        df.loc[df.index[-2], "sma200"] = 100.0
-        df.loc[df.index[-2], "rsi"] = 30.0
-        df.loc[df.index[-2], "macd"] = 1.0
-        df.loc[df.index[-2], "macd_signal"] = 0.5
-
+    def test_position_cap_does_not_mark_candle_retries_same_candle(self, executor_full_positions, config):
+        """Blocked by position cap → candle NOT marked; freed capacity allows
+        exactly one retry on the same candle, then dedup."""
+        df = _forced_entry_df(config, side="long")
         confirmed_ts = df.index[-2].isoformat()
         executor_full_positions.cfg.enable_sentiment_filter = False
-        evaluate_and_trade_symbol(
+
+        trade = evaluate_and_trade_symbol(
             df, executor_full_positions, "ADA/USDT", sentiment_score=None
         )
+        assert trade is None
+        assert executor_full_positions.last_processed_ts.get("ADA/USDT") is None
+        assert not executor_full_positions.portfolio.is_holding("ADA/USDT")
 
+        # Free one slot (all four fixture positions consume the full cash pool,
+        # so restore the allocation cash as well)
+        executor_full_positions.portfolio.active_positions.pop("BTC/USDT")
+        executor_full_positions.portfolio.cash = 250.0
+
+        trade = evaluate_and_trade_symbol(
+            df, executor_full_positions, "ADA/USDT", sentiment_score=None
+        )
+        assert trade is not None
+        assert trade.side == "OPEN"
+        assert trade.position_side == "LONG"
         assert executor_full_positions.last_processed_ts.get("ADA/USDT") == confirmed_ts
+        assert executor_full_positions.portfolio.is_holding("ADA/USDT")
 
-    def test_last_processed_ts_after_sentiment_block(self, executor, config):
-        """Blocked by sentiment → last_processed_ts STILL updated."""
+        # Same candle is now terminal: further calls are deduplicated
+        trade = evaluate_and_trade_symbol(
+            df, executor_full_positions, "ADA/USDT", sentiment_score=None
+        )
+        assert trade is None
+
+    def test_sentiment_block_does_not_mark_candle_retries_same_candle(self, executor, config):
+        """Blocked by sentiment veto → candle NOT marked; an acceptable later
+        sentiment score allows exactly one retry on the same candle."""
+        df = _forced_entry_df(config, side="long")
+        confirmed_ts = df.index[-2].isoformat()
+        # Sentiment filter stays enabled (config default): -0.9 vetoes a LONG
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=-0.9)
+        assert trade is None
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+        assert len(executor.trade_log) == 0
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=0.5)
+        assert trade is not None
+        assert trade.position_side == "LONG"
+        assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+        assert len(executor.trade_log) == 1
+
+        # Same candle is now terminal: further calls are deduplicated
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=0.5)
+        assert trade is None
+        assert len(executor.trade_log) == 1
+
+    def test_last_processed_ts_after_signal_exit(self, executor, config):
+        """A successful signal exit (CLOSE_LONG) marks the confirmed candle."""
         from app import compute_signals
 
+        # Open a LONG position directly at 100.0
+        row_entry = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+        executor.open_position("BTC/USDT", "LONG", 100.0, row_entry, note="test")
+
+        # New candles whose confirmed row forces a long_exit (live price 100.0
+        # = entry price, so SL/TP cannot fire first)
         rng = pd.date_range("2024-01-01", periods=20, freq="1h", tz="UTC")
         close = [100.0] * 20
         df = pd.DataFrame(
@@ -164,17 +248,15 @@ class TestLastProcessedTs:
             index=rng,
         )
         df = compute_signals(df, config)
-        df.loc[df.index[-2], "long_entry"] = True
-        df.loc[df.index[-2], "close"] = 105.0
-        df.loc[df.index[-2], "sma200"] = 100.0
-        df.loc[df.index[-2], "rsi"] = 30.0
-        df.loc[df.index[-2], "macd"] = 1.0
-        df.loc[df.index[-2], "macd_signal"] = 0.5
+        df.loc[df.index[-2], "long_exit"] = True
+        df.loc[df.index[-2], "rsi"] = 75.0
 
         confirmed_ts = df.index[-2].isoformat()
-        # Bearish sentiment blocks the LONG entry
-        evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=-0.9)
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
 
+        assert trade is not None
+        assert trade.side == "CLOSE"
+        assert trade.reason == "SIGNAL"
         assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
 
     def test_last_processed_ts_after_no_signal(self, executor, config):
@@ -197,6 +279,192 @@ class TestLastProcessedTs:
         evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
 
         assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+
+
+class TestRetrySafety:
+    """Phase 2B3 (issue #48): retryable outcomes never mark or persist the
+    candle; terminal outcomes mark exactly once; failures never mark."""
+
+    def test_blocked_attempts_perform_no_save(self, executor, config, monkeypatch):
+        """Repeated retryable blocks create no trade and perform no save."""
+        executor.portfolio.cash = 10.0  # blocks the entry
+        executor.cfg.enable_sentiment_filter = False
+
+        df = _forced_entry_df(config, side="long")
+        save_spy = Mock(wraps=executor._save)
+        monkeypatch.setattr(executor, "_save", save_spy)
+
+        for _ in range(2):
+            trade = evaluate_and_trade_symbol(
+                df, executor, "BTC/USDT", sentiment_score=None
+            )
+            assert trade is None
+
+        assert save_spy.call_count == 0
+        assert len(executor.trade_log) == 0
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+
+    def test_neutral_marks_once_and_dedups_before_evaluation(self, executor, config, monkeypatch):
+        """A neutral candle is terminal: marked on the first call, and the
+        second call returns None without re-running signal evaluation."""
+        df = _flat_df(config)
+        confirmed_ts = df.index[-2].isoformat()
+
+        original_evaluate = SignalGenerator.evaluate
+        calls = []
+
+        def spy_evaluate(*args, **kwargs):
+            calls.append((args, kwargs))
+            return original_evaluate(*args, **kwargs)
+
+        monkeypatch.setattr(SignalGenerator, "evaluate", spy_evaluate)
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+        assert len(calls) == 1
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert len(calls) == 1  # dedup short-circuits before evaluate
+
+    def test_hold_marks_once_and_dedups_before_evaluation(self, executor, config, monkeypatch):
+        """A HOLD decision is terminal: marked on the first call, and the
+        second call returns None without re-running signal evaluation."""
+        row_entry = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+        executor.open_position("BTC/USDT", "LONG", 100.0, row_entry, note="test")
+
+        df = _flat_df(config)
+        confirmed_ts = df.index[-2].isoformat()
+
+        original_evaluate = SignalGenerator.evaluate
+        calls = []
+
+        def spy_evaluate(*args, **kwargs):
+            calls.append((args, kwargs))
+            return original_evaluate(*args, **kwargs)
+
+        monkeypatch.setattr(SignalGenerator, "evaluate", spy_evaluate)
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert executor.portfolio.is_holding("BTC/USDT")
+        assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+        assert len(calls) == 1
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert len(calls) == 1  # dedup short-circuits before evaluate
+
+    def test_sl_tp_exit_marks_confirmed_candle_and_blocks_same_candle_reentry(self, executor, config):
+        """An SL exit marks the current confirmed candle so the same candle
+        cannot immediately re-open the symbol."""
+        row_entry = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+        executor.open_position("BTC/USDT", "LONG", 100.0, row_entry, note="test")
+
+        # Live close 97.5 triggers the 2% SL; the confirmed row would signal
+        # a fresh LONG entry if it were ever evaluated.
+        df = _forced_entry_df(config, side="long", live_close=97.5)
+        confirmed_ts = df.index[-2].isoformat()
+        executor.cfg.enable_sentiment_filter = False
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is not None
+        assert trade.reason == "STOP_LOSS"
+        assert not executor.portfolio.is_holding("BTC/USDT")
+        assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+
+        # Same df again: no re-entry on the same candle
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert not executor.portfolio.is_holding("BTC/USDT")
+        assert len([t for t in executor.trade_log if t.side == "OPEN"]) == 1
+
+    def test_symbol_absent_from_data_keeps_timestamp(self, executor, config):
+        """A symbol omitted from the scan (market-data failure) never
+        mutates its stored timestamp."""
+        stored_ts = "2024-01-01T00:00:00+00:00"
+        executor.last_processed_ts["MISSING/USDT"] = stored_ts
+
+        data = {"BTC/USDT": _flat_df(config)}
+        trades = evaluate_and_trade_all(data, executor, sentiment_data={})
+
+        assert trades == []
+        assert executor.last_processed_ts["MISSING/USDT"] == stored_ts
+
+    def test_open_position_exception_propagates_without_marking(self, executor, config, monkeypatch):
+        """An unexpected execution exception propagates and does NOT mark
+        the candle processed."""
+        df = _forced_entry_df(config, side="long")
+        executor.cfg.enable_sentiment_filter = False
+
+        def raiser(*args, **kwargs):
+            raise RuntimeError("execution boom")
+
+        monkeypatch.setattr(executor, "open_position", raiser)
+
+        with pytest.raises(RuntimeError, match="execution boom"):
+            evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+        assert len(executor.trade_log) == 0
+
+    def test_evaluate_exception_propagates_without_marking(self, executor, config, monkeypatch):
+        """An unexpected signal-evaluation exception propagates and does NOT
+        mark the candle processed."""
+        df = _flat_df(config)
+
+        def raiser(*args, **kwargs):
+            raise RuntimeError("signal boom")
+
+        monkeypatch.setattr(SignalGenerator, "evaluate", raiser)
+
+        with pytest.raises(RuntimeError, match="signal boom"):
+            evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+
+    def test_short_sentiment_block_retries_same_candle(self, executor, config):
+        """SHORT analog of the sentiment-veto retry: bullish sentiment vetoes,
+        a later acceptable score allows one retry on the same candle."""
+        df = _forced_entry_df(config, side="short")
+        confirmed_ts = df.index[-2].isoformat()
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=0.9)
+        assert trade is None
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+        assert len(executor.trade_log) == 0
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is not None
+        assert trade.position_side == "SHORT"
+        assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+        assert len(executor.trade_log) == 1
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert len(executor.trade_log) == 1
+
+    def test_short_cash_block_retries_same_candle(self, executor, config):
+        """SHORT analog of the cash-block retry on the same candle."""
+        executor.portfolio.cash = 10.0
+        executor.cfg.enable_sentiment_filter = False
+
+        df = _forced_entry_df(config, side="short")
+        confirmed_ts = df.index[-2].isoformat()
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+
+        executor.portfolio.cash = 1000.0
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is not None
+        assert trade.position_side == "SHORT"
+        assert executor.last_processed_ts.get("BTC/USDT") == confirmed_ts
+
+        trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=None)
+        assert trade is None
 
 
 class TestDuplicatePrevention:
