@@ -15,6 +15,64 @@ import pytest
 from app import Portfolio, PositionRecord, StrategyConfig, TradeExecutor, TradeRecord
 
 
+# ---------------------------------------------------------------------------
+# State-building helpers (state dicts are written with json.dump so that
+# NaN-like counter values round-trip through the parser like a real file).
+# ---------------------------------------------------------------------------
+
+def _write_state(tmp_path, state: dict) -> str:
+    """Write a state dict to <tmp_path>/trades.json and return the path."""
+    path = str(tmp_path / "trades.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    return path
+
+
+def _open_trade(trade_id: int, position_id: int, symbol: str = "BTC/USDT") -> dict:
+    return {
+        "id": trade_id, "position_id": position_id, "side": "OPEN",
+        "position_side": "LONG", "reason": "SIGNAL", "symbol": symbol,
+        "price": 100.0, "amount": 1.0, "cash_after": 500.0,
+        "timestamp": "2024-01-01T00:00:00+00:00",
+        "rsi": 50.0, "macd": 0.0, "macd_signal": 0.0, "sma200": 100.0,
+    }
+
+
+def _close_trade(trade_id: int, position_id: int, symbol: str = "ETH/USDT") -> dict:
+    trade = _open_trade(trade_id, position_id, symbol)
+    trade["side"] = "CLOSE"
+    trade["entry_price"] = 100.0
+    trade["pnl_pct"] = 0.0
+    return trade
+
+
+def _position(symbol: str, position_id: int) -> dict:
+    return {
+        "symbol": symbol,
+        "position_side": "LONG",
+        "amount": 1.0,
+        "entry_price": 100.0,
+        "margin": 100.0,
+        "position_id": position_id,
+        "entry_time": "2024-01-01T00:00:00+00:00",
+        "entry_rsi": 50.0,
+        "entry_macd": 0.0,
+        "entry_sma200": 100.0,
+        "entry_sentiment_score": None,
+    }
+
+
+def _base_state(trade_log=(), active_positions=None, **counters) -> dict:
+    state = {
+        "portfolio": {"cash": 1000.0, "active_positions": active_positions or {}},
+        "trade_log": list(trade_log),
+        "last_processed_ts": {},
+        "initial_cash": 1000.0,
+    }
+    state.update(counters)
+    return state
+
+
 class TestLoad:
     """Characterize TradeExecutor._load() behavior."""
 
@@ -166,23 +224,60 @@ class TestCorruptStateRecovery:
         ex = TradeExecutor(config, storage_path=path, live=False)
         assert ex.portfolio.cash == config.initial_cash
 
-    def test_wrong_type_json_crashes_unhandled(self, config, tmp_path):
-        """Valid JSON but list instead of dict → CRASH (AttributeError).
+    @pytest.mark.parametrize(
+        "payload, payload_id",
+        [
+            ("[1, 2, 3]", "list"),
+            ('"just a string"', "string"),
+            ("42", "number"),
+            ("3.5", "float"),
+            ("true", "boolean"),
+            ("null", "null"),
+        ],
+    )
+    def test_non_object_json_backs_up_and_resets(self, config, tmp_path, payload, payload_id):
+        """Any valid JSON whose top level is not an object fails closed:
+        the original file is backed up (left unchanged), no exception escapes,
+        and the executor starts from a fresh paper portfolio."""
+        path = str(tmp_path / "trades.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(payload)
+        original_bytes = open(path, "rb").read()
 
-        BUG: _load() at line 787 does state.get("portfolio", {}), but when
-        the JSON parses as a list, state is a list. list.get() raises
-        AttributeError, which is NOT in the except tuple at line 796
-        (only JSONDecodeError, TypeError, KeyError, OSError are caught).
+        ex = TradeExecutor(config, storage_path=path, live=False)
 
-        This means a list-valued trades.json crashes the application
-        unhandled rather than triggering backup-and-reset.
-        """
+        # Fresh in-memory state — no crash for any non-object top level.
+        assert ex.portfolio.cash == config.initial_cash
+        assert ex.portfolio.active_positions == {}
+        assert ex.trade_log == []
+        assert ex.next_trade_id == 1
+        assert ex.next_position_id == 1
+
+        # The original corrupt file is backed up and left byte-for-byte intact.
+        backups = list(tmp_path.glob("*.corrupt.*.bak"))
+        assert len(backups) == 1, f"expected exactly one backup for {payload_id!r} payload"
+        assert open(path, "rb").read() == original_bytes
+        assert backups[0].read_bytes() == original_bytes
+
+    def test_backup_failure_still_resets_fresh(self, config, tmp_path):
+        """When the best-effort backup copy itself fails, the load must still
+        fail closed to a fresh in-memory portfolio without crashing."""
         path = str(tmp_path / "trades.json")
         with open(path, "w", encoding="utf-8") as f:
             f.write("[1, 2, 3]")
+        original_bytes = open(path, "rb").read()
 
-        with pytest.raises(AttributeError, match="'list' object has no attribute 'get'"):
-            TradeExecutor(config, storage_path=path, live=False)
+        with patch("shutil.copy", side_effect=OSError("disk full")):
+            ex = TradeExecutor(config, storage_path=path, live=False)
+
+        assert ex.portfolio.cash == config.initial_cash
+        assert ex.portfolio.active_positions == {}
+        assert ex.trade_log == []
+        assert ex.next_trade_id == 1
+        assert ex.next_position_id == 1
+        # No backup could be made, and the original corrupt file was not touched.
+        assert list(tmp_path.glob("*.corrupt.*.bak")) == []
+        assert open(path, "rb").read() == original_bytes
 
     def test_missing_keys_loads_with_defaults(self, config, tmp_path):
         """JSON dict with missing optional keys loads successfully with defaults.
@@ -351,7 +446,9 @@ class TestLegacyMigration:
         assert ex.trade_log[0].sentiment_score is None
 
     def test_next_trade_id_defaults_from_log_length(self, config, tmp_path):
-        """When next_trade_id is missing, it's inferred from len(trade_log) + 1."""
+        """When next_trade_id is missing, it's inferred as max(existing trade
+        id) + 1 — equal to the old len(trade_log) + 1 rule here because the
+        loaded trade ids (1, 2) are contiguous."""
         path = str(tmp_path / "trades.json")
         state = {
             "portfolio": {"cash": 1000.0, "active_positions": {}},
@@ -384,56 +481,217 @@ class TestLegacyMigration:
             json.dump(state, f)
 
         ex = TradeExecutor(config, storage_path=path, live=False)
-        # next_trade_id falls back to len(trade_log) + 1 = 3
+        # next_trade_id is inferred as max(existing trade id) + 1 = 3
         assert ex.next_trade_id == 3
 
-    def test_legacy_position_id_reuse_detection(self, config, tmp_path):
-        """Characterize behavior when legacy state reuses position_ids.
-
-        If position_id=1 already exists in a legacy file, and next_position_id
-        also defaults to 1, there's no collision in-memory because
-        next_position_id is only used when creating NEW positions. Existing
-        positions in active_positions already have their IDs.
-        """
-        path = str(tmp_path / "trades.json")
-        state = {
-            "portfolio": {
-                "cash": 750.0,
-                "active_positions": {
-                    "BTC/USDT": {
-                        "symbol": "BTC/USDT",
-                        "amount": 0.005,
-                        "entry_price": 50000.0,
-                        "position_id": 1,
-                        "entry_time": "2024-01-01T00:00:00+00:00",
-                        "entry_rsi": 30.0,
-                        "entry_macd": 1.0,
-                        "entry_sma200": 48000.0,
-                    }
-                },
-            },
-            "trade_log": [],
-            "next_trade_id": 1,
-            # next_position_id missing — defaults to 1
-            "last_processed_ts": {},
-            "initial_cash": 1000.0,
-        }
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(state, f)
+    def test_legacy_position_id_restored_collision_free(self, config, tmp_path):
+        """Legacy state with an active position_id=1 and no next_position_id
+        counter restores the counter to max(existing) + 1 = 2, so a new
+        position never reuses the existing position_id=1."""
+        path = _write_state(tmp_path, _base_state(
+            active_positions={"BTC/USDT": _position("BTC/USDT", 1)},
+            next_trade_id=1,
+            # next_position_id missing — must be inferred, not defaulted to 1
+        ))
 
         ex = TradeExecutor(config, storage_path=path, live=False)
-        # next_position_id defaults to 1, but position_id=1 already exists
-        assert ex.next_position_id == 1
-        # Opening a new position would get position_id=1 again
+        assert ex.next_position_id == 2
+        assert ex.portfolio.active_positions["BTC/USDT"].position_id == 1
+
         from tests.conftest import _make_row
         row = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
         trade = ex.open_position("ETH/USDT", "LONG", 100.0, row, note="test")
-        # Both positions now share position_id=1
         assert trade is not None
         btc_pos = ex.portfolio.active_positions.get("BTC/USDT")
         eth_pos = ex.portfolio.active_positions.get("ETH/USDT")
-        # Both have the same position_id
-        assert btc_pos.position_id == eth_pos.position_id
+        # The new position gets a fresh ID, never a reuse of position_id=1.
+        assert btc_pos.position_id == 1
+        assert eth_pos.position_id == 2
+        assert eth_pos.position_id != btc_pos.position_id
+
+        # The repaired counter persists normally for the next load.
+        ex2 = TradeExecutor(config, storage_path=path, live=False)
+        assert ex2.next_position_id == 3
+
+
+class TestCounterRestoration:
+    """Collision-free restoration of next_trade_id / next_position_id."""
+
+    def test_missing_counters_infer_max_plus_one_sparse_ids(self, config, tmp_path):
+        """Legacy state without counters infers max(existing) + 1 from the
+        sparse IDs present in the trade log — never a reuse of an ID."""
+        path = _write_state(tmp_path, _base_state(trade_log=[
+            _open_trade(1, 3),
+            _open_trade(7, 7),
+            _open_trade(11, 12, "ETH/USDT"),
+        ]))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_trade_id == 12
+        assert ex.next_position_id == 13
+        # History is loaded unchanged, never renumbered.
+        assert [t.id for t in ex.trade_log] == [1, 7, 11]
+        assert [t.position_id for t in ex.trade_log] == [3, 7, 12]
+
+    def test_stale_counters_advance_to_max_plus_one(self, config, tmp_path):
+        """Valid but stale persisted counters advance deterministically to
+        max(existing) + 1 for both the trade and position ID spaces."""
+        path = _write_state(tmp_path, _base_state(
+            active_positions={"BTC/USDT": _position("BTC/USDT", 4)},
+            trade_log=[
+                _open_trade(1, 1),
+                _open_trade(2, 4),
+                _open_trade(5, 1, "ETH/USDT"),
+            ],
+            next_trade_id=3,   # stale: trade ids go up to 5
+            next_position_id=1,  # stale: position ids go up to 4
+        ))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_trade_id == 6
+        assert ex.next_position_id == 5
+
+    def test_counter_equal_to_max_still_advances(self, config, tmp_path):
+        """A counter equal to the observed maximum is still stale: the next ID
+        must be strictly greater than every existing ID."""
+        path = _write_state(tmp_path, _base_state(
+            trade_log=[_open_trade(1, 1), _open_trade(5, 5)],
+            next_trade_id=5,
+            next_position_id=5,
+        ))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_trade_id == 6
+        assert ex.next_position_id == 6
+
+    def test_higher_safe_counters_preserved(self, config, tmp_path):
+        """Valid persisted counters already above every observed ID are kept."""
+        path = _write_state(tmp_path, _base_state(
+            active_positions={"BTC/USDT": _position("BTC/USDT", 1)},
+            trade_log=[_open_trade(1, 1), _close_trade(2, 1)],
+            next_trade_id=20,
+            next_position_id=15,
+        ))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_trade_id == 20
+        assert ex.next_position_id == 15
+
+    def test_position_ids_from_active_positions_only(self, config, tmp_path):
+        """Position IDs used only by active positions (empty trade log) still
+        block counter reuse."""
+        path = _write_state(tmp_path, _base_state(
+            active_positions={"BTC/USDT": _position("BTC/USDT", 4)},
+        ))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_position_id == 5
+        assert ex.next_trade_id == 1  # no trade IDs exist
+
+    def test_position_ids_from_trade_log_only(self, config, tmp_path):
+        """Position IDs used only by historical trades (no active positions)
+        still block counter reuse."""
+        path = _write_state(tmp_path, _base_state(trade_log=[
+            _open_trade(1, 6),
+            _close_trade(2, 6),
+            _open_trade(3, 9, "ETH/USDT"),
+        ]))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_position_id == 10
+        assert ex.next_trade_id == 4
+
+    def test_open_close_shared_position_id_no_false_collision(self, config, tmp_path):
+        """An OPEN/CLOSE pair sharing one position ID counts that ID once, so
+        the inferred counter is max + 1, not max + 2."""
+        path = _write_state(tmp_path, _base_state(trade_log=[
+            _open_trade(1, 1),
+            _close_trade(2, 1),
+        ]))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_position_id == 2
+        assert ex.next_trade_id == 3
+
+    INVALID_COUNTER_VALUES = [
+        pytest.param(True, id="bool-true"),
+        pytest.param(False, id="bool-false"),
+        pytest.param(0, id="zero"),
+        pytest.param(-3, id="negative"),
+        pytest.param(2.5, id="float"),
+        pytest.param("3", id="string"),
+        pytest.param(None, id="null"),
+        pytest.param(float("nan"), id="nan"),
+    ]
+
+    @pytest.mark.parametrize("counter_key", ["next_trade_id", "next_position_id"])
+    @pytest.mark.parametrize("invalid_value", INVALID_COUNTER_VALUES)
+    def test_invalid_counters_fail_closed(self, config, tmp_path, counter_key, invalid_value):
+        """Any invalid persisted counter (bool, non-integer, non-positive,
+        null, NaN-like) is classified as incompatible state: the file is
+        backed up untouched and the executor starts fresh — never silently
+        coerced."""
+        state = _base_state(
+            trade_log=[_open_trade(1, 1)],
+            next_trade_id=2,
+            next_position_id=2,
+        )
+        state[counter_key] = invalid_value
+        path = _write_state(tmp_path, state)
+        original_bytes = open(path, "rb").read()
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+
+        # Fresh reset, no unhandled exception.
+        assert ex.portfolio.cash == config.initial_cash
+        assert ex.trade_log == []
+        assert ex.next_trade_id == 1
+        assert ex.next_position_id == 1
+        # Original bytes untouched; a backup was taken.
+        assert open(path, "rb").read() == original_bytes
+        assert len(list(tmp_path.glob("*.corrupt.*.bak"))) == 1
+
+    def test_next_open_close_uses_collision_free_ids_after_load(self, config, tmp_path):
+        """After a stale-counter load, the very next open and close use the
+        repaired collision-free IDs and persist them normally."""
+        path = _write_state(tmp_path, _base_state(
+            active_positions={"BTC/USDT": _position("BTC/USDT", 7)},
+            trade_log=[
+                _open_trade(1, 7, "BTC/USDT"),
+                _open_trade(2, 3, "ETH/USDT"),
+                _close_trade(3, 3, "ETH/USDT"),
+            ],
+            next_trade_id=2,   # stale: trade ids go up to 3
+            next_position_id=1,  # stale: position ids go up to 7
+        ))
+
+        ex = TradeExecutor(config, storage_path=path, live=False)
+        assert ex.next_trade_id == 4
+        assert ex.next_position_id == 8
+        # Existing history is untouched.
+        assert [t.id for t in ex.trade_log] == [1, 2, 3]
+        assert ex.portfolio.active_positions["BTC/USDT"].position_id == 7
+
+        from tests.conftest import _make_row
+        row = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+        open_trade = ex.open_position("SOL/USDT", "LONG", 100.0, row, note="test")
+        assert open_trade is not None
+        assert open_trade.id == 4
+        assert open_trade.position_id == 8
+        assert ex.portfolio.active_positions["SOL/USDT"].position_id == 8
+
+        close_trade = ex.close_position("SOL/USDT", 110.0, row, note="close")
+        assert close_trade is not None
+        assert close_trade.id == 5
+        assert close_trade.position_id == 8
+
+        # The repaired counters were persisted and reload collision-free.
+        ex2 = TradeExecutor(config, storage_path=path, live=False)
+        assert ex2.next_trade_id == 6
+        assert ex2.next_position_id == 9
+        assert ex2.portfolio.active_positions["BTC/USDT"].position_id == 7
+        trade_ids = [t.id for t in ex2.trade_log]
+        assert len(trade_ids) == len(set(trade_ids))  # no trade ID reused
 
 
 class TestConcurrentWriters:

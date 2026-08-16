@@ -20,6 +20,14 @@ import pandas as pd
 # Trade execution (paper trading now, live-ready structure for later)
 # ---------------------------------------------------------------------------
 
+def _is_valid_id(value) -> bool:
+    """A persisted trade/position ID counts for collision detection only when
+    it is a genuine positive integer. bools (an int subclass) and NaN-like
+    floats are excluded so malformed record IDs can neither create a false
+    collision nor mask a real one."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
 class TradeExecutor:
     """Executes trades against a persisted, simulated, multi-asset,
     long-and-short margin portfolio.
@@ -54,16 +62,33 @@ class TradeExecutor:
         try:
             with open(self.storage_path, "r", encoding="utf-8") as f:
                 state = json.load(f)
+            # Fail-closed shape validation: the persisted state must be a JSON
+            # object before any .get(). A list, string, number, boolean or null
+            # top level is classified as corrupt/incompatible and enters the
+            # backup-and-fresh-start path below.
+            if not isinstance(state, dict):
+                raise ValueError(
+                    f"invalid persisted state: top-level value must be a JSON object, "
+                    f"got {type(state).__name__}"
+                )
             p = state.get("portfolio", {})
             active_positions = {
                 sym: PositionRecord.from_dict(pos) for sym, pos in p.get("active_positions", {}).items()
             }
             self.portfolio = Portfolio(cash=p.get("cash", self.cfg.initial_cash), active_positions=active_positions)
             self.trade_log = [TradeRecord.from_dict(t) for t in state.get("trade_log", [])]
-            self.next_trade_id = state.get("next_trade_id", len(self.trade_log) + 1)
-            self.next_position_id = state.get("next_position_id", 1)
+            # Collision-free counter restoration: existing record IDs are never
+            # renumbered, but the next counters must stay strictly ahead of
+            # every valid ID observed in the loaded records.
+            trade_ids = {t.id for t in self.trade_log if _is_valid_id(t.id)}
+            position_ids = (
+                {pos.position_id for pos in active_positions.values() if _is_valid_id(pos.position_id)}
+                | {t.position_id for t in self.trade_log if _is_valid_id(t.position_id)}
+            )
+            self.next_trade_id = self._restore_counter(state, "next_trade_id", trade_ids)
+            self.next_position_id = self._restore_counter(state, "next_position_id", position_ids)
             self.last_processed_ts = state.get("last_processed_ts", {}) or {}
-        except (json.JSONDecodeError, TypeError, KeyError, OSError) as e:
+        except (json.JSONDecodeError, TypeError, KeyError, OSError, ValueError, AttributeError) as e:
             # Corrupt or incompatible file: back it up and start fresh rather than crash.
             backup_path = f"{self.storage_path}.corrupt.{int(time.time())}.bak"
             try:
@@ -77,6 +102,27 @@ class TradeExecutor:
             self.next_trade_id = 1
             self.next_position_id = 1
             self.last_processed_ts = {}
+
+    @staticmethod
+    def _restore_counter(state: dict, key: str, existing_ids) -> int:
+        """Fail-closed, collision-free restoration of a persisted ID counter.
+
+        - Counter absent (legacy state): infer max(existing) + 1, or 1 when
+          no IDs exist.
+        - Counter invalid (bool, non-integer, non-positive, NaN-like): raise
+          ValueError — the state is incompatible and must fail closed through
+          the backup-and-fresh-start path, never be silently coerced.
+        - Counter valid but stale/too small: advance it deterministically to
+          max(existing) + 1 so no existing ID can ever be reused.
+        - Counter valid and already above the observed maximum: preserved.
+        """
+        if key not in state:
+            return (max(existing_ids) + 1) if existing_ids else 1
+        value = state[key]
+        if not _is_valid_id(value):
+            raise ValueError(f"invalid persisted state: '{key}' must be a positive integer")
+        minimum = (max(existing_ids) + 1) if existing_ids else 1
+        return max(value, minimum)
 
     def _save(self) -> None:
         state = {

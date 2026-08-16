@@ -45,11 +45,51 @@ new evidence tests.
   `test_apply_all_adds_sma_ready` in `tests/test_indicators.py`, and
   `TestSMAReadinessGating` in `tests/test_signals.py`.
 
+### Disposition (2026-08-16) — issue #43, Phase 2B2
+
+**B1 and D10 are FIXED** by the `issue-43-phase-2b2-persistence-correctness`
+branch (issue #43). The original row text below is kept intact and marked
+FIXED; the "Expected Future Decision" cell of each row now carries the
+disposition and the new evidence tests.
+
+- **B1 (wrong top-level JSON type):** `TradeExecutor._load()` now requires the
+  parsed persisted state to be a JSON object before any `.get()`; a list,
+  string, number, boolean, or null top level raises a classified `ValueError`
+  that enters the existing backup-and-fresh-start path (best-effort backup of
+  the original file, warning without state-content leakage, fresh paper
+  portfolio, no unhandled exception). `ValueError` and `AttributeError` were
+  added to the caught exceptions so nested malformed shapes rejected by the
+  existing constructors/operations fail through the same path. The original
+  corrupt file is never overwritten during load; a later explicit save keeps
+  the existing atomic-save behavior. Evidence: `test_non_object_json_backs_up_and_resets`
+  (list, string, number, float, boolean, null) and
+  `test_backup_failure_still_resets_fresh` in `tests/test_persistence.py`.
+- **D10 (legacy position ID collision):** after all loaded records are parsed,
+  `_load()` restores both ID counters collision-free. Valid existing trade IDs
+  are collected from the trade log; valid existing position IDs are collected
+  from active positions and the trade log. A missing counter (legacy state) is
+  inferred as `max(existing) + 1` (or 1 when no IDs exist); a valid but stale
+  counter is advanced deterministically to `max(existing) + 1`; a valid
+  counter already above the observed maximum is preserved; existing record IDs
+  are never renumbered, and OPEN/CLOSE records sharing a position ID count it
+  once. Invalid counters (bool, non-integer, non-positive, null, NaN-like)
+  fail closed as incompatible state rather than being silently coerced.
+  Evidence: `test_legacy_position_id_restored_collision_free`,
+  `test_missing_counters_infer_max_plus_one_sparse_ids`,
+  `test_stale_counters_advance_to_max_plus_one`,
+  `test_counter_equal_to_max_still_advances`, `test_higher_safe_counters_preserved`,
+  `test_position_ids_from_active_positions_only`,
+  `test_position_ids_from_trade_log_only`,
+  `test_open_close_shared_position_id_no_false_collision`,
+  `test_invalid_counters_fail_closed`, and
+  `test_next_open_close_uses_collision_free_ids_after_load` in
+  `tests/test_persistence.py`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
 |----|---------------|----------|------------------|---------------|--------------------------|
-| B1 | `VERIFIED_BUG` | `trade_tool/execution.py` → `TradeExecutor._load()` | `_load()` catches `(json.JSONDecodeError, TypeError, KeyError, OSError)` but a JSON list `[1,2,3]` parses successfully, then `state.get("portfolio")` raises `AttributeError` on the list object — NOT caught, crashes the app. | `test_wrong_type_json_crashes_unhandled` in `test_persistence.py` | Add `AttributeError` to the except tuple so list-typed JSON triggers backup-and-reset. |
+| B1 | `VERIFIED_BUG` | `trade_tool/execution.py` → `TradeExecutor._load()` | `_load()` catches `(json.JSONDecodeError, TypeError, KeyError, OSError)` but a JSON list `[1,2,3]` parses successfully, then `state.get("portfolio")` raises `AttributeError` on the list object — NOT caught, crashes the app. | `test_wrong_type_json_crashes_unhandled` in `test_persistence.py` | Add `AttributeError` to the except tuple so list-typed JSON triggers backup-and-reset. **FIXED by issue #43 (Phase 2B2)** — see the dated disposition under the verification checkpoint; `_load()` now validates the top-level state is a JSON object and classifies every non-object top level (list, string, number, boolean, null) as corrupt/incompatible through the backup-and-reset path; the old characterization test was replaced by `test_non_object_json_backs_up_and_resets` and `test_backup_failure_still_resets_fresh`. |
 
 ## Design Limitations
 
@@ -64,7 +104,7 @@ new evidence tests.
 | D7 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `generate_eod_report()` and `_pair_trades_by_position()` | The "End-of-Day" report includes ALL persisted trade history with no date filter. Trades from any date appear. This is a session-summary, not a true daily report. | `test_eod_includes_all_history`, `test_multi_day_trades_all_included` in `test_eod_report.py` | Add a date-range filter parameter to `generate_eod_report()`. |
 | D8 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._save()`, concurrent access | Two processes sharing `trades.json` have a last-writer-wins race — no file locking, no merge strategy. One process's changes are silently overwritten. | `test_concurrent_writers_last_wins` in `test_persistence.py` | Add file locking (fcntl/msvcrt) or use SQLite with WAL mode for concurrent access. |
 | D9 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._load()` | `last_processed_ts = state.get("last_processed_ts", {}) or {}` — the `or {}` handles both missing key (None) and empty dict (falsy). Functional but obscured. | Inspected code: `_load()` in `trade_tool/execution.py` | Simplify to `state.get("last_processed_ts") or {}` with a comment. |
-| D10 | `DESIGN_LIMITATION` | `trade_tool/models.py` → `TradeRecord.from_dict()` / `PositionRecord.from_dict()`; default `next_position_id = 1` in `trade_tool/execution.py` → `TradeExecutor._load()` | `position_id` collision is possible when legacy state reuses IDs: `next_position_id` defaults to 1, but existing positions may already use ID 1. New positions share IDs with old ones. | `test_legacy_position_id_reuse_detection` in `test_persistence.py` | Compute `next_position_id` as `max(existing_ids) + 1` rather than defaulting to 1. |
+| D10 | `DESIGN_LIMITATION` | `trade_tool/models.py` → `TradeRecord.from_dict()` / `PositionRecord.from_dict()`; default `next_position_id = 1` in `trade_tool/execution.py` → `TradeExecutor._load()` | `position_id` collision is possible when legacy state reuses IDs: `next_position_id` defaults to 1, but existing positions may already use ID 1. New positions share IDs with old ones. | `test_legacy_position_id_reuse_detection` in `test_persistence.py` | Compute `next_position_id` as `max(existing_ids) + 1` rather than defaulting to 1. **FIXED by issue #43 (Phase 2B2)** — see the dated disposition under the verification checkpoint; both `next_position_id` and `next_trade_id` are now restored collision-free from active positions plus the trade log, and invalid counters fail closed; the old characterization test was replaced by `test_legacy_position_id_restored_collision_free` and the `TestCounterRestoration` suite. |
 
 ## Intentional Simulation Simplifications
 
