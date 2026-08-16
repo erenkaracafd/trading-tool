@@ -1,15 +1,17 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-16
-**Base commit:** `main` at `54c534a`; Phase 2B1 (issue #42) is delivered by the
-`issue-42-phase-2b1-signal-correctness` branch and Phase 2B2 (issue #43) is
-delivered by the `issue-43-phase-2b2-persistence-correctness` branch (see the
-Phase 2B1 and Phase 2B2 sections below).
+**Base commit:** `main` at `5d895c3`; Phase 2B1 (issue #42) is delivered by the
+`issue-42-phase-2b1-signal-correctness` branch, Phase 2B2 (issue #43) is
+delivered by the `issue-43-phase-2b2-persistence-correctness` branch, and
+Phase 2B3 pipeline retry semantics (issue #48) is delivered by the
+`issue-48-retry-safe-candles` branch (see the Phase 2B1, Phase 2B2, and
+Phase 2B3 sections below).
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1600 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1651 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -284,9 +286,55 @@ correctness):
   `tests/test_streamlit_app.py`).
 
 Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
-outstanding, including §17 2B5's other Streamlit items (session-state
-semantics, rerun behavior, data freshness indicators) and §17 2B3/2B4
-(pipeline retry and reporting semantics).
+outstanding: §17 2B4 (reporting semantics), §17 2B5's other Streamlit items
+(session-state semantics, rerun behavior, data freshness indicators), and
+§17 2B6 (concurrent state safety). §17 2B3 pipeline retry semantics is
+delivered by issue #48 (see the Phase 2B3 section below).
+
+## Phase 2B3 — Pipeline retry semantics (issue #48)
+
+Implemented on the `issue-48-retry-safe-candles` branch (issue #48). Scope is
+**confirmed-candle pipeline retry semantics only** (ARCHITECTURE.md §17 2B3):
+
+- `evaluate_and_trade_symbol` in `trade_tool/pipeline.py` now classifies each
+  confirmed-candle outcome as TERMINAL or RETRYABLE via the pure module-level
+  helper `_is_retryable(status, executed)`. Terminal outcomes — a successful
+  LONG/SHORT entry, a successful signal exit, an SL/TP exit, a neutral signal
+  with no position, a HOLD, and any unknown/unlisted state — set
+  `last_processed_ts[symbol] = confirmed_ts` and persist it. Retryable
+  outcomes — a sentiment-vetoed entry (action `NONE` with a
+  `BLOCKED (SENTIMENT)` label) or a valid entry that returned no trade
+  (blocked only by insufficient shared cash or the concurrent-position cap) —
+  perform no timestamp write and no `_save()`, so the same closed candle can
+  be retried once the blocking condition clears. A retry uses the latest
+  executor portfolio/config and the latest supplied sentiment score; a
+  successful retry creates at most one trade, and further calls on that
+  candle are deduplicated by the existing per-candle check. The
+  classification reads only the `status` dict and the `executed` trade
+  record — the sentiment-threshold arithmetic itself is never duplicated in
+  the pipeline.
+- An SL/TP exit now also marks the current confirmed candle before returning,
+  so the same candle cannot immediately re-open the symbol. The
+  `confirmed_row`/`confirmed_ts` computation moved above the SL/TP check; the
+  dedup short-circuit stays after it, so SL/TP always fires on the live
+  price regardless of dedup. Live-row SL/TP pricing and confirmed-candle
+  anti-repaint behavior are unchanged.
+- Unexpected exceptions propagate out of `evaluate_and_trade_symbol` without
+  marking the candle processed, and symbols omitted from a scan (market-data
+  failure) never mutate their stored timestamp. `evaluate_and_trade_all`
+  behavior is unchanged.
+- No strategy, indicator, threshold, provider, execution-contract, entry/exit
+  economics, or storage change: the scope was the four files
+  `trade_tool/pipeline.py`, `tests/test_pipeline.py`, `BUGS.md`, and
+  `PROJECT_STATUS.md`.
+- `BUGS.md` D3 is marked FIXED by this issue with evidence (the reworked
+  `TestLastProcessedTs` retry tests and the new `TestRetrySafety` suite in
+  `tests/test_pipeline.py`).
+
+Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
+outstanding: 2B4 (reporting semantics), the 2B5 Streamlit remainder
+(session-state semantics, rerun behavior, data freshness indicators), and
+2B6 (concurrent state safety). Phase 2B is not claimed complete.
 
 ## Known outstanding Phase 2A work
 
@@ -311,10 +359,12 @@ Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
 issue #34), Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
-Phase 2B2 (persistence correctness, issue #43), and Phase 2B3 (Streamlit
-scan cache correctness, issue #44) are approved and implemented at this
-checkpoint (see the Phase 2B1, Phase 2B2, and Phase 2B3 sections above); the
-rest of Phase 2B remains outstanding and is not claimed here. Any
+Phase 2B2 (persistence correctness, issue #43), Phase 2B3 Streamlit scan
+cache correctness (issue #44), and Phase 2B3 pipeline retry semantics
+(issue #48) are approved and implemented at this checkpoint (see the
+Phase 2B1, Phase 2B2, and Phase 2B3 sections above); the rest of Phase 2B
+(2B4 reporting semantics, the 2B5 Streamlit remainder, and 2B6 concurrent
+state safety) remains outstanding and is not claimed here. Any
 further Phase 2A sub-phase requires an explicit planning decision
 (issue or ADR) before implementation may begin.
 

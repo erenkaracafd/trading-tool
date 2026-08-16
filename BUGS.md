@@ -118,6 +118,48 @@ and the new evidence tests.
   `test_risk_and_sentiment_only_changes_do_not_recompute`, and
   `test_api_key_never_enters_the_scan_cache_key`.
 
+### Disposition (2026-08-16) — issue #48, Phase 2B3
+
+**D3 is FIXED** by the `issue-48-retry-safe-candles` branch (issue #48).
+The original row text below is kept intact and marked FIXED; the
+"Expected Future Decision" cell of the row now carries the disposition
+and the new evidence tests.
+
+- **D3 (one-shot-per-candle after blocked entries):** `evaluate_and_trade_symbol`
+  in `trade_tool/pipeline.py` now classifies each confirmed-candle outcome as
+  TERMINAL or RETRYABLE via the pure helper `_is_retryable(status, executed)`.
+  Terminal outcomes — a successful LONG/SHORT entry, a successful signal exit,
+  an SL/TP exit, a neutral signal with no position, a HOLD, and any unknown or
+  unlisted state — set `last_processed_ts[symbol] = confirmed_ts` and persist
+  exactly once per candle. Retryable outcomes — a sentiment-vetoed entry
+  (action `NONE` with a `BLOCKED (SENTIMENT)` label) or a valid entry that
+  returned no trade (blocked only by insufficient shared cash or the
+  concurrent-position cap) — perform no timestamp write and no `_save()`, so
+  the same closed candle can be retried once the blocking condition clears; a
+  successful retry creates at most one trade and later calls on that candle
+  are deduplicated by the existing per-candle check. An SL/TP exit now also
+  marks the current confirmed candle before returning, so the same candle
+  cannot immediately re-open the symbol. The `confirmed_row`/`confirmed_ts`
+  computation moved above the SL/TP check (the dedup short-circuit stays
+  after it); unexpected exceptions propagate without marking the candle, and
+  symbols omitted from a scan (market-data failure) never mutate their stored
+  timestamp. The strategy, indicators, thresholds, entry/exit economics,
+  `TradeExecutor` public contract, and live-row SL/TP pricing are unchanged.
+  Evidence: the reworked `TestLastProcessedTs` tests
+  `test_insufficient_cash_does_not_mark_candle_retries_same_candle`,
+  `test_position_cap_does_not_mark_candle_retries_same_candle`,
+  `test_sentiment_block_does_not_mark_candle_retries_same_candle`, and
+  `test_last_processed_ts_after_signal_exit`, plus the new `TestRetrySafety`
+  suite (`test_blocked_attempts_perform_no_save`,
+  `test_neutral_marks_once_and_dedups_before_evaluation`,
+  `test_hold_marks_once_and_dedups_before_evaluation`,
+  `test_sl_tp_exit_marks_confirmed_candle_and_blocks_same_candle_reentry`,
+  `test_symbol_absent_from_data_keeps_timestamp`,
+  `test_open_position_exception_propagates_without_marking`,
+  `test_evaluate_exception_propagates_without_marking`,
+  `test_short_sentiment_block_retries_same_candle`, and
+  `test_short_cash_block_retries_same_candle`) in `tests/test_pipeline.py`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
@@ -130,7 +172,7 @@ and the new evidence tests.
 |----|---------------|----------|------------------|---------------|--------------------------|
 | D1 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.rsi()` | RSI uses `avg_loss.replace(0, np.nan)` before division. A pure-trending market with ZERO losses or ZERO gains produces NaN RS → fillna(50). Monotonically rising prices always show RSI=50 after warmup, making extreme trends invisible to the indicator. | `test_rsi_zero_loss_always_produces_50` in `test_indicators.py` | Consider an alternative RS computation that handles zero-loss/zero-gain without collapsing to NaN (e.g., cap the ratio or use a small epsilon). **FIXED by issue #42 (Phase 2B1)** — see the dated disposition under the verification checkpoint; the old characterization test was replaced by `test_rsi_rising_prices_exactly_100_after_warmup`. |
 | D2 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.sma()` | `min_periods=1` means SMA200 returns values from the first candle onward. A symbol with 50 candles gets a 50-period average labeled "SMA200." Comparisons like `close > sma200` are valid only after SMA has converged (~200 candles). | `test_sma200_partial_window_is_average_of_available`, `test_sma200_never_returns_nan` in `test_indicators.py` | Warn or gate signals when the SMA window is not yet full, or require a minimum number of candles for signal evaluation. **FIXED by issue #42 (Phase 2B1)** — new entries are gated on `sma_ready` (see the dated disposition under the verification checkpoint); partial numeric SMA values remain for display. |
-| D3 | `DESIGN_LIMITATION` | `trade_tool/pipeline.py` → `evaluate_and_trade_symbol()` | `last_processed_ts` is set unconditionally after every evaluation. A candle where entry failed due to insufficient cash, position cap, or sentiment block is never retried — the signal opportunity is lost for that candle. | `test_last_processed_ts_after_insufficient_cash`, `test_last_processed_ts_after_position_limit`, `test_last_processed_ts_after_sentiment_block` in `test_pipeline.py` | Consider distinguishing "candle processed with action" from "candle evaluated but no action possible" for metrics, or allow retry when the blocking condition clears. |
+| D3 | `DESIGN_LIMITATION` | `trade_tool/pipeline.py` → `evaluate_and_trade_symbol()` | `last_processed_ts` is set unconditionally after every evaluation. A candle where entry failed due to insufficient cash, position cap, or sentiment block is never retried — the signal opportunity is lost for that candle. | `test_last_processed_ts_after_insufficient_cash`, `test_last_processed_ts_after_position_limit`, `test_last_processed_ts_after_sentiment_block` in `test_pipeline.py` | Consider distinguishing "candle processed with action" from "candle evaluated but no action possible" for metrics, or allow retry when the blocking condition clears. **FIXED by issue #48 (Phase 2B3)** — see the dated disposition under the verification checkpoint; `evaluate_and_trade_symbol` now classifies each outcome as TERMINAL or RETRYABLE via the pure helper `_is_retryable`: successful entries, signal exits, SL/TP exits, neutral, and hold are terminal (mark + persist `last_processed_ts`); sentiment vetoes and entries blocked only by cash or the position cap are retryable (no timestamp write, no save) and can succeed on the same closed candle once the blocking condition clears, after which the existing dedup prevents duplicates. The three old characterization tests were replaced by the retry-and-dedup tests in `TestLastProcessedTs` plus the `TestRetrySafety` suite in `tests/test_pipeline.py`. |
 | D4 | `DESIGN_LIMITATION` | `trade_tool/streamlit_app.py` → `_scan()` (`st.cache_data(ttl=55, ...)`) | The `_cfg` parameter (leading underscore) is excluded from `st.cache_data` hashing, so changes to the mutable `StrategyConfig` object (e.g. stop-loss %, allocation, sentiment threshold in the sidebar) do not invalidate the scan cache until the 55s TTL expires. | Inspected code: `_scan` definition in `trade_tool/streamlit_app.py` | Reconsider the caching key design — either include the config hash or shorten the TTL when config changes are detected. **FIXED by issue #44 (Phase 2B3, Streamlit scan-cache config keying)** — see the dated disposition under the verification checkpoint; the cached `_scan` now receives an immutable `ScanConfigKey` (the seven signal-affecting config fields only) as a normally hashed argument and derives the scan config from it inside the cached call, so signal-affecting changes invalidate the cache immediately while risk/sentiment-only changes never refetch. Evidence: `TestScanConfigKey` and `TestScanCacheKeying` in `tests/test_streamlit_app.py`. |
 | D5 | `DESIGN_LIMITATION` | `trade_tool/sentiment.py` → `SentimentAnalyzer._score_headline()` | Keyword-based sentiment has no negation handling. "Not bullish" scores as bullish because "bullish" keyword matches. The docstring explicitly documents this as a cheap heuristic, not NLP. | `test_negation_not_handled` in `test_sentiment.py` | Replace with AI-based news analysis (Phase 4). |
 | D6 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `_postmortem_for_position()` | The offsets `±5` RSI points for "fairly close to threshold" narrative are hardcoded. Affects only EOD report text, never trading decisions. | `test_stop_loss_report` in `test_eod_report.py` | Make the offset configurable or derive it from RSI period/volatility. |
