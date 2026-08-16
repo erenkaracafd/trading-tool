@@ -29,19 +29,19 @@ class TestRSI:
             "RSI should diverge from 50 on non-flat prices"
         )
 
-    def test_rsi_zero_loss_always_produces_50(self, ohlcv_rising):
-        """Monotonically rising prices → RSI stays at 50.
+    def test_rsi_rising_prices_exactly_100_after_warmup(self, ohlcv_rising):
+        """Monotonically rising prices → RSI exactly 100.0 after warm-up.
 
-        This is because the RSI implementation replaces avg_loss=0 with NaN
-        (line 427: avg_loss.replace(0, np.nan)), which makes the RS ratio
-        NaN. fillna(50) then fills it. Pure-trending markets with zero
-        losses or zero gains are invisible to this RSI implementation.
+        Issue #42 (Phase 2B1) fixes the old buggy zero-loss collapse to 50:
+        avg_gain > 0 with avg_loss == 0 must produce exactly 100.0, never
+        the neutral fill value, and the series must be finite everywhere.
         """
         result = TechnicalIndicators.rsi(ohlcv_rising, period=14)
-        # After warmup, all values are 50 because zero-loss → NaN RS → fillna(50)
+        assert np.isfinite(result).all(), "RSI must be finite everywhere"
+        assert not result.isna().any(), "RSI must never be NaN"
         after_warmup = result.iloc[20:]
-        assert (after_warmup == 50.0).all(), (
-            f"RSI on pure uptrend (zero loss) should be 50 due to avg_loss.replace(0, NaN), "
+        assert (after_warmup == 100.0).all(), (
+            f"RSI on pure uptrend (zero loss) should be exactly 100.0, "
             f"got values ranging from {after_warmup.min():.1f} to {after_warmup.max():.1f}"
         )
 
@@ -68,6 +68,148 @@ class TestRSI:
         assert not result.isna().any(), (
             "RSI should never be NaN, even with zero-loss periods"
         )
+
+    def test_rsi_falling_prices_exactly_0_after_warmup(self, ohlcv_falling):
+        """Monotonically falling prices → RSI exactly 0.0 after warm-up."""
+        result = TechnicalIndicators.rsi(ohlcv_falling, period=14)
+        after_warmup = result.iloc[20:]
+        assert (after_warmup == 0.0).all(), (
+            f"RSI on pure downtrend (zero gain) should be exactly 0.0, "
+            f"got values ranging from {after_warmup.min():.1f} to {after_warmup.max():.1f}"
+        )
+        assert np.isfinite(result).all()
+
+    def test_rsi_flat_prices_exactly_50_after_warmup(self):
+        """Flat prices → RSI exactly 50.0 after warm-up (both averages zero)."""
+        n = 40
+        flat = pd.DataFrame({"close": [100.0] * n})
+        result = TechnicalIndicators.rsi(flat, period=14)
+        assert (result.iloc[13:] == 50.0).all(), (
+            "flat prices (zero gain and zero loss) must stay at the neutral 50.0"
+        )
+
+    def test_rsi_pre_warmup_neutral_and_finite(self):
+        """Before warm-up every row is the neutral 50.0 and the series is finite."""
+        closes = np.linspace(100.0, 120.0, 10)
+        df = pd.DataFrame({"close": closes})
+        result = TechnicalIndicators.rsi(df, period=14)
+        assert (result == 50.0).all(), "pre-warm-up rows must be exactly the neutral 50.0"
+        assert np.isfinite(result).all()
+
+    @pytest.mark.parametrize(
+        "fixture_name",
+        ["ohlcv_300", "ohlcv_short", "ohlcv_flat", "ohlcv_rising", "ohlcv_falling"],
+    )
+    def test_rsi_no_nan_or_inf_any_regime(self, request, fixture_name):
+        """RSI contains no NaN and no inf across every characterized regime."""
+        df = request.getfixturevalue(fixture_name)
+        result = TechnicalIndicators.rsi(df, period=14)
+        assert result.isna().sum() == 0, f"NaN found in RSI for {fixture_name}"
+        assert np.isfinite(result).all(), f"non-finite values found in RSI for {fixture_name}"
+
+    @staticmethod
+    def _wilder_ewm(values: np.ndarray, period: int) -> np.ndarray:
+        """Independent explicit Wilder recursion (alpha=1/period, adjust=False).
+
+        Matches pandas' ewm(alpha=1/period, min_periods=period, adjust=False)
+        without using pandas: y0 = first observation; y_i = alpha*x_i +
+        (1-alpha)*y_{i-1}; NaN until `period` observations were seen.
+        """
+        alpha = 1.0 / period
+        out: list = []
+        prev = None
+        count = 0
+        for value in values:
+            if np.isnan(value):
+                out.append(np.nan)
+                continue
+            prev = value if prev is None else alpha * value + (1 - alpha) * prev
+            count += 1
+            out.append(prev if count >= period else np.nan)
+        return np.asarray(out, dtype=float)
+
+    @staticmethod
+    def _reference_rsi(closes: list, period: int) -> np.ndarray:
+        """Independent reference RSI: explicit EWM + explicit zero-regime masking."""
+        deltas = np.diff(np.asarray(closes, dtype=float))
+        gains = np.clip(deltas, 0.0, None)
+        losses = -np.clip(deltas, None, 0.0)
+        avg_gain = TestRSI._wilder_ewm(gains, period)
+        avg_loss = TestRSI._wilder_ewm(losses, period)
+        with np.errstate(all="ignore"):
+            rs = avg_gain / np.where(avg_loss == 0.0, np.nan, avg_loss)
+        rsi = 100.0 - (100.0 / (1.0 + rs))
+        rsi = np.where((avg_gain > 0) & (avg_loss == 0), 100.0, rsi)
+        rsi = np.where(np.isnan(rsi), 50.0, rsi)
+        return rsi
+
+    @pytest.mark.parametrize(
+        "closes",
+        [
+            # fall first: zero-gain regime (RSI 0), then mixed movement
+            [100.0, 98.0, 96.0, 94.0, 96.0, 98.0, 100.0, 102.0, 104.0, 106.0, 108.0, 110.0],
+            # rise first: zero-loss regime (RSI 100), then mixed movement
+            [100.0, 102.0, 104.0, 106.0, 104.0, 102.0, 100.0, 98.0, 96.0, 94.0, 92.0, 90.0],
+        ],
+    )
+    def test_rsi_mixed_series_matches_independent_reference(self, closes):
+        """RSI equals an independent explicit gain/loss EWM reference.
+
+        The reference implements the Wilder recursion by hand (no pandas
+        ewm) and applies the zero-regime semantics explicitly, so the test
+        does not share the production smoothing code path.
+        """
+        period = 4
+        df = pd.DataFrame({"close": closes})
+        result = TechnicalIndicators.rsi(df, period=period)
+
+        expected = np.full(len(closes), 50.0)
+        expected[1:] = TestRSI._reference_rsi(closes, period)
+
+        assert np.allclose(result.values, expected, rtol=1e-12, atol=1e-12), (
+            f"RSI diverged from the independent reference:\n"
+            f"got      {result.tolist()}\nexpected {expected.tolist()}"
+        )
+
+    def test_rsi_transition_rising_then_flat(self):
+        """Rise (zero loss → 100) then flat: avg_loss stays 0 → RSI stays 100."""
+        closes = list(np.linspace(100.0, 140.0, 21)) + [140.0] * 10
+        result = TechnicalIndicators.rsi(pd.DataFrame({"close": closes}), period=14)
+        assert (result.iloc[20:] == 100.0).all(), (
+            "during the rise avg_loss == 0 (→ 100) and during the flat "
+            "avg_loss remains exactly 0 while avg_gain > 0 (→ 100)"
+        )
+
+    def test_rsi_transition_falling_then_flat(self):
+        """Fall (zero gain → 0) then flat: avg_gain stays 0 → RSI stays 0."""
+        closes = list(np.linspace(100.0, 60.0, 21)) + [60.0] * 10
+        result = TechnicalIndicators.rsi(pd.DataFrame({"close": closes}), period=14)
+        assert (result.iloc[20:] == 0.0).all(), (
+            "during the fall avg_gain == 0 (→ 0) and during the flat "
+            "avg_gain remains exactly 0 while avg_loss > 0 (→ 0)"
+        )
+
+    def test_rsi_transition_mixed_after_zero_loss_regime(self):
+        """Once real losses appear after a pure rise, RSI leaves exactly 100."""
+        n_rise = 15
+        closes = list(np.linspace(100.0, 114.0, n_rise)) + [112.0, 110.0, 108.0]
+        result = TechnicalIndicators.rsi(pd.DataFrame({"close": closes}), period=7)
+        # the diff() leading NaN adds one warm-up row: first value at row 7
+        assert (result.iloc[7:n_rise] == 100.0).all(), "zero-loss rows must be exactly 100.0"
+        assert (result.iloc[n_rise:] < 100.0).all(), (
+            "after a loss the standard formula must apply (RSI < 100)"
+        )
+        assert (result.iloc[n_rise:] > 0.0).all(), "mixed rows must stay above 0"
+
+    def test_rsi_non_default_period(self):
+        """period=7: rising → exactly 100, falling → exactly 0 after warm-up."""
+        rising = pd.DataFrame({"close": np.linspace(100.0, 120.0, 20)})
+        falling = pd.DataFrame({"close": np.linspace(100.0, 80.0, 20)})
+        r = TechnicalIndicators.rsi(rising, period=7)
+        f = TechnicalIndicators.rsi(falling, period=7)
+        # warm-up: rows 0-6 (min_periods=7 plus the diff() leading NaN)
+        assert (r.iloc[7:] == 100.0).all(), "rising with period=7 must be exactly 100.0"
+        assert (f.iloc[7:] == 0.0).all(), "falling with period=7 must be exactly 0.0"
 
 
 class TestSMA200:
@@ -107,6 +249,42 @@ class TestSMA200:
         """SMA200 never returns NaN because min_periods=1."""
         result = TechnicalIndicators.sma(ohlcv_300, period=200)
         assert not result.isna().any(), "min_periods=1 prevents NaN"
+
+
+class TestSMAReady:
+    """Characterize sma_ready() — boolean full-window readiness for the SMA."""
+
+    def test_sma_ready_false_until_full_window(self):
+        """Readiness is False through period-1 and True from the first full window."""
+        n = 10
+        df = pd.DataFrame({"close": np.arange(1.0, n + 1.0)})
+        result = TechnicalIndicators.sma_ready(df, period=5)
+        assert result.dtype == bool
+        assert not result.iloc[:4].any(), "first period-1 rows must be False"
+        assert result.iloc[4:].all(), "rows from the first full window on must be True"
+
+    def test_sma_ready_default_period_on_ohlcv_300(self, ohlcv_300):
+        """Default period 200: False through row 198, True from row 199."""
+        result = TechnicalIndicators.sma_ready(ohlcv_300)  # default period=200
+        assert result.dtype == bool
+        assert not result.iloc[:199].any(), "rows 0-198 must be False (window not full)"
+        assert result.iloc[199:].all(), "rows 199-299 must be True (window full)"
+
+    def test_sma_ready_nan_close_delays_readiness(self):
+        """A NaN close delays readiness until it falls out of the window."""
+        closes = [1.0, 2.0, 3.0, np.nan, 5.0, 6.0, 7.0, 8.0, 9.0]
+        result = TechnicalIndicators.sma_ready(pd.DataFrame({"close": closes}), period=5)
+        assert result.tolist() == [False] * 8 + [True], (
+            "the NaN close keeps the window under 5 valid observations "
+            "until it falls out at the last row"
+        )
+
+    def test_sma_ready_partial_sma_values_remain_available(self, ohlcv_short):
+        """Readiness is False while the display SMA still has partial numeric values."""
+        sma = TechnicalIndicators.sma(ohlcv_short, period=200)
+        ready = TechnicalIndicators.sma_ready(ohlcv_short, period=200)
+        assert not sma.isna().any(), "min_periods=1 keeps display SMA values available"
+        assert not ready.any(), "a 10-row df is never SMA200-ready"
 
 
 class TestMACD:
@@ -150,3 +328,12 @@ class TestApplyAll:
         # Input should still only have original columns
         assert list(ohlcv_300.columns) == original_cols
         assert (ohlcv_300["close"] == original_close).all()
+
+    def test_apply_all_adds_sma_ready(self, ohlcv_300):
+        """apply_all adds a boolean sma_ready column matching sma_ready()."""
+        cfg = StrategyConfig()
+        result = TechnicalIndicators.apply_all(ohlcv_300, cfg)
+        assert "sma_ready" in result.columns, "apply_all must emit sma_ready"
+        assert result["sma_ready"].dtype == bool
+        expected = TechnicalIndicators.sma_ready(ohlcv_300, period=cfg.sma_period)
+        assert result["sma_ready"].tolist() == expected.tolist()

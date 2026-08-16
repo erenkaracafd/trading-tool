@@ -1,12 +1,14 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-16
-**Base commit:** `main` at `54c534a`
+**Base commit:** `main` at `54c534a`; Phase 2B1 (issue #42) is delivered by the
+`issue-42-phase-2b1-signal-correctness` branch (issue #42; see the Phase 2B1
+section below).
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1544 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1570 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -182,6 +184,33 @@ remains crypto-only and has no equity selection or scanning.
   request headers (`Authorization`) in the Twelve Data adapter and are read by
   Streamlit only from `os.environ` at the UI composition boundary.
 
+## Phase 2B1 — Indicator and signal correctness (issue #42)
+
+Implemented by the `issue-42-phase-2b1-signal-correctness` branch (issue #42).
+Scope is **indicator/signal correctness only** (ARCHITECTURE.md §17, 2B1):
+
+- `TechnicalIndicators.rsi()` now produces the required zero-regime semantics
+  after warm-up: pure uptrend (zero loss) → exactly 100.0, pure downtrend
+  (zero gain) → exactly 0.0, flat prices (both zero) → 50.0; pre-warm-up rows
+  stay at the neutral 50.0 and the output is NaN/inf-free. The Wilder EWM
+  (`ewm(alpha=1/period, min_periods=period, adjust=False)`) and the public
+  `rsi(df, period=14, column="close")` signature are unchanged.
+- `TechnicalIndicators.sma_ready()` returns a boolean readiness series (True
+  only once the rolling window holds `period` valid closes; NaN closes delay
+  readiness; no look-ahead). `apply_all()` now emits an `sma_ready` column,
+  and the numeric partial-window `sma()` remains unchanged for display.
+- `SignalGenerator.generate()` fails closed on a missing or malformed
+  `sma_ready` column and gates ONLY new `long_entry`/`short_entry` signals on
+  readiness; `long_exit`/`short_exit` are never gated so an open position can
+  always exit. `SignalGenerator.evaluate()`, `get_confirmed_row`,
+  `get_live_row`, MACD crossover, RSI turning, sentiment, and execution
+  semantics are unchanged.
+
+Phase 2C (ranking) is **NOT done**. The rest of Phase 2B (2B2–2B6) remains
+outstanding, as does the §17 2B1 item "measure change in candidate frequency"
+(not in this issue's scope). `BUGS.md` D1/D2 are marked FIXED by this issue
+with evidence.
+
 ## Known outstanding Phase 2A work
 
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
@@ -200,14 +229,15 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
   beyond the Streamlit equity slice (2A8C), e.g. scan-universe selection
   and chart-only instrument lookup.
 
-**No next implementation beyond Phase 2A8C is approved at this checkpoint.**
 Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
-issue #34), and Automation V2.2 hardening (issue #38, PR #39) are approved
-and implemented at this checkpoint. This documentation checkpoint (issue #40)
-reconciles `ARCHITECTURE.md`, `PHASE_2A0_DESIGN.md`, and `BUGS.md` with the
-post-2A8C state. Any further Phase 2A sub-phase requires an explicit planning
-decision (issue or ADR) before implementation may begin.
+issue #34), Automation V2.2 hardening (issue #38, PR #39), and the
+documentation checkpoint (issue #40) are approved and implemented at this
+checkpoint. Phase 2B1 (indicator and signal correctness, issue #42) is
+approved and implemented at this checkpoint (see the Phase 2B1 section
+above); the rest of Phase 2B (2B2–2B6) remains outstanding and is not claimed
+here. Any further Phase 2A sub-phase requires an explicit planning decision
+(issue or ADR) before implementation may begin.
 
 ## Automation V2 operating summary
 

@@ -21,6 +21,30 @@ inspection. No entry represents an assumption.
 - Deterministic bug fixes listed here remain **Phase 2B** work (ARCHITECTURE.md §17);
   they must not be fixed opportunistically during unrelated work.
 
+### Disposition (2026-08-16) — issue #42, Phase 2B1
+
+**D1 and D2 are FIXED** by the `issue-42-phase-2b1-signal-correctness` branch
+(issue #42). The original row text below is kept intact and marked FIXED; the
+"Expected Future Decision" cell of each row now carries the disposition and the
+new evidence tests.
+
+- **D1 (RSI zero-denominator):** `TechnicalIndicators.rsi()` now masks zero-loss
+  rows to exactly 100.0 and lets zero-gain rows compute to exactly 0.0 after
+  warm-up; flat (both-zero) and pre-warm-up rows stay at the neutral 50.0, and
+  the output is NaN/inf-free. Evidence: `test_rsi_rising_prices_exactly_100_after_warmup`,
+  `test_rsi_falling_prices_exactly_0_after_warmup`,
+  `test_rsi_flat_prices_exactly_50_after_warmup`,
+  `test_rsi_mixed_series_matches_independent_reference`, `test_rsi_no_nan_or_inf_any_regime`,
+  and the transition/period tests in `tests/test_indicators.py`.
+- **D2 (partial SMA200):** `TechnicalIndicators.sma_ready()` and the `sma_ready`
+  column emitted by `apply_all()` provide boolean full-window readiness (NaN
+  closes delay readiness). `SignalGenerator.generate()` fails closed on a
+  missing or malformed `sma_ready` column and gates ONLY new `long_entry` /
+  `short_entry` signals on readiness; exits are never gated. The numeric
+  partial-window `sma()` remains for display. Evidence: `TestSMAReady` and
+  `test_apply_all_adds_sma_ready` in `tests/test_indicators.py`, and
+  `TestSMAReadinessGating` in `tests/test_signals.py`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
@@ -31,8 +55,8 @@ inspection. No entry represents an assumption.
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
 |----|---------------|----------|------------------|---------------|--------------------------|
-| D1 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.rsi()` | RSI uses `avg_loss.replace(0, np.nan)` before division. A pure-trending market with ZERO losses or ZERO gains produces NaN RS → fillna(50). Monotonically rising prices always show RSI=50 after warmup, making extreme trends invisible to the indicator. | `test_rsi_zero_loss_always_produces_50` in `test_indicators.py` | Consider an alternative RS computation that handles zero-loss/zero-gain without collapsing to NaN (e.g., cap the ratio or use a small epsilon). |
-| D2 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.sma()` | `min_periods=1` means SMA200 returns values from the first candle onward. A symbol with 50 candles gets a 50-period average labeled "SMA200." Comparisons like `close > sma200` are valid only after SMA has converged (~200 candles). | `test_sma200_partial_window_is_average_of_available`, `test_sma200_never_returns_nan` in `test_indicators.py` | Warn or gate signals when the SMA window is not yet full, or require a minimum number of candles for signal evaluation. |
+| D1 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.rsi()` | RSI uses `avg_loss.replace(0, np.nan)` before division. A pure-trending market with ZERO losses or ZERO gains produces NaN RS → fillna(50). Monotonically rising prices always show RSI=50 after warmup, making extreme trends invisible to the indicator. | `test_rsi_zero_loss_always_produces_50` in `test_indicators.py` | Consider an alternative RS computation that handles zero-loss/zero-gain without collapsing to NaN (e.g., cap the ratio or use a small epsilon). **FIXED by issue #42 (Phase 2B1)** — see the dated disposition under the verification checkpoint; the old characterization test was replaced by `test_rsi_rising_prices_exactly_100_after_warmup`. |
+| D2 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.sma()` | `min_periods=1` means SMA200 returns values from the first candle onward. A symbol with 50 candles gets a 50-period average labeled "SMA200." Comparisons like `close > sma200` are valid only after SMA has converged (~200 candles). | `test_sma200_partial_window_is_average_of_available`, `test_sma200_never_returns_nan` in `test_indicators.py` | Warn or gate signals when the SMA window is not yet full, or require a minimum number of candles for signal evaluation. **FIXED by issue #42 (Phase 2B1)** — new entries are gated on `sma_ready` (see the dated disposition under the verification checkpoint); partial numeric SMA values remain for display. |
 | D3 | `DESIGN_LIMITATION` | `trade_tool/pipeline.py` → `evaluate_and_trade_symbol()` | `last_processed_ts` is set unconditionally after every evaluation. A candle where entry failed due to insufficient cash, position cap, or sentiment block is never retried — the signal opportunity is lost for that candle. | `test_last_processed_ts_after_insufficient_cash`, `test_last_processed_ts_after_position_limit`, `test_last_processed_ts_after_sentiment_block` in `test_pipeline.py` | Consider distinguishing "candle processed with action" from "candle evaluated but no action possible" for metrics, or allow retry when the blocking condition clears. |
 | D4 | `DESIGN_LIMITATION` | `trade_tool/streamlit_app.py` → `_scan()` (`st.cache_data(ttl=55, ...)`) | The `_cfg` parameter (leading underscore) is excluded from `st.cache_data` hashing, so changes to the mutable `StrategyConfig` object (e.g. stop-loss %, allocation, sentiment threshold in the sidebar) do not invalidate the scan cache until the 55s TTL expires. | Inspected code: `_scan` definition in `trade_tool/streamlit_app.py` | Reconsider the caching key design — either include the config hash or shorten the TTL when config changes are detected. |
 | D5 | `DESIGN_LIMITATION` | `trade_tool/sentiment.py` → `SentimentAnalyzer._score_headline()` | Keyword-based sentiment has no negation handling. "Not bullish" scores as bullish because "bullish" keyword matches. The docstring explicitly documents this as a cheap heuristic, not NLP. | `test_negation_not_handled` in `test_sentiment.py` | Replace with AI-based news analysis (Phase 4). |

@@ -61,6 +61,154 @@ class TestSignalColumns:
         assert row["short_exit"] is True
 
 
+class TestSMAReadinessGating:
+    """Characterize entry gating on sma_ready (Issue #42 / Phase 2B1)."""
+
+    @staticmethod
+    def _base_row(close: float, sma200: float, rsi: float, macd: float,
+                  macd_signal: float, sma_ready: bool) -> dict:
+        return {
+            "close": close,
+            "sma200": sma200,
+            "rsi": rsi,
+            "macd": macd,
+            "macd_signal": macd_signal,
+            "sma_ready": sma_ready,
+        }
+
+    def test_entries_gated_when_not_ready(self):
+        """Fewer than cfg.sma_period rows → no entries even with every
+        technical entry condition forced true on the final row."""
+        cfg = StrategyConfig(sma_period=5)
+        gen = SignalGenerator(cfg)
+
+        # LONG-shaped: close > sma200, RSI oversold and rising, MACD crosses
+        # up on the last row — but sma_ready is False everywhere.
+        long_rows = [
+            self._base_row(105.0, 100.0, rsi, macd, 0.0, False)
+            for rsi, macd in [
+                (33.0, -0.5), (34.0, -0.4), (34.5, -0.3), (34.9, 0.5),
+            ]
+        ]
+        out_long = gen.generate(pd.DataFrame(long_rows))
+        assert out_long["long_entry"].dtype == bool
+        assert not out_long["long_entry"].any(), (
+            "long_entry must stay False while sma_ready is False"
+        )
+
+        # SHORT-shaped: close < sma200, RSI overbought and falling, MACD
+        # crosses down on the last row — but sma_ready is False everywhere.
+        short_rows = [
+            self._base_row(95.0, 100.0, rsi, macd, 0.0, False)
+            for rsi, macd in [
+                (75.0, 0.5), (74.0, 0.4), (73.0, 0.3), (72.5, -0.5),
+            ]
+        ]
+        out_short = gen.generate(pd.DataFrame(short_rows))
+        assert out_short["short_entry"].dtype == bool
+        assert not out_short["short_entry"].any(), (
+            "short_entry must stay False while sma_ready is False"
+        )
+
+    def test_entries_possible_once_ready(self):
+        """The same setup extended to a full window fires the entry exactly
+        on the row where readiness becomes true."""
+        cfg = StrategyConfig(sma_period=5)
+        gen = SignalGenerator(cfg)
+
+        long_rows = [
+            self._base_row(105.0, 100.0, rsi, macd, 0.0, ready)
+            for rsi, macd, ready in [
+                (32.0, -0.5, False), (33.0, -0.4, False), (34.0, -0.3, False),
+                (34.5, -0.2, False), (34.9, 0.5, True),  # cross up on the ready row
+            ]
+        ]
+        out_long = gen.generate(pd.DataFrame(long_rows))
+        assert out_long["long_entry"].tolist() == [False, False, False, False, True]
+        assert out_long["long_entry"].dtype == bool
+
+        short_rows = [
+            self._base_row(95.0, 100.0, rsi, macd, 0.0, ready)
+            for rsi, macd, ready in [
+                (75.0, 0.5, False), (74.0, 0.4, False), (73.0, 0.3, False),
+                (72.5, 0.2, False), (72.2, -0.5, True),  # cross down on the ready row
+            ]
+        ]
+        out_short = gen.generate(pd.DataFrame(short_rows))
+        assert out_short["short_entry"].tolist() == [False, False, False, False, True]
+        assert out_short["short_entry"].dtype == bool
+
+    def test_exits_not_gated_by_readiness(self):
+        """Exits fire even when sma_ready is False everywhere — an open
+        position must never be trapped by SMA readiness."""
+        cfg = StrategyConfig(sma_period=5)
+        gen = SignalGenerator(cfg)
+
+        # RSI overbought → long_exit on every row
+        long_exit_rows = [
+            self._base_row(100.0, 100.0, rsi, 0.0, 0.0, False)
+            for rsi in (71.0, 71.5, 72.0, 72.5)
+        ]
+        out = gen.generate(pd.DataFrame(long_exit_rows))
+        assert out["long_exit"].all(), "RSI overbought must exit even when not ready"
+
+        # MACD crossing below signal → long_exit with neutral RSI
+        macd_exit_rows = [
+            self._base_row(100.0, 100.0, 50.0, macd, 0.0, False)
+            for macd in (0.5, 0.4, 0.3, -0.2)
+        ]
+        out2 = gen.generate(pd.DataFrame(macd_exit_rows))
+        assert bool(out2["long_exit"].iloc[-1]), (
+            "MACD cross down must exit even when not ready"
+        )
+
+        # RSI oversold → short_exit on every row
+        short_exit_rows = [
+            self._base_row(100.0, 100.0, rsi, 0.0, 0.0, False)
+            for rsi in (34.0, 34.5, 34.2, 34.0)
+        ]
+        out3 = gen.generate(pd.DataFrame(short_exit_rows))
+        assert out3["short_exit"].all(), "RSI oversold must exit even when not ready"
+
+    def test_generate_missing_sma_ready_raises(self):
+        """generate() fails closed when the sma_ready column is absent."""
+        df = pd.DataFrame({
+            "close": [100.0], "sma200": [100.0], "rsi": [50.0],
+            "macd": [0.0], "macd_signal": [0.0],
+        })
+        with pytest.raises(ValueError, match="sma_ready"):
+            SignalGenerator(StrategyConfig()).generate(df)
+
+    def test_generate_sma_ready_with_nan_raises(self):
+        """A sma_ready column containing NaN is malformed → ValueError."""
+        df = pd.DataFrame({
+            "close": [100.0, 101.0], "sma200": [100.0, 100.0],
+            "rsi": [50.0, 50.0], "macd": [0.0, 0.0], "macd_signal": [0.0, 0.0],
+            "sma_ready": [True, None],  # object dtype with a NaN entry
+        })
+        with pytest.raises(ValueError, match="sma_ready"):
+            SignalGenerator(StrategyConfig()).generate(df)
+
+    def test_generate_sma_ready_wrong_dtype_raises(self):
+        """A non-boolean sma_ready column → ValueError."""
+        df = pd.DataFrame({
+            "close": [100.0, 101.0], "sma200": [100.0, 100.0],
+            "rsi": [50.0, 50.0], "macd": [0.0, 0.0], "macd_signal": [0.0, 0.0],
+            "sma_ready": [1, 0],  # int dtype
+        })
+        with pytest.raises(ValueError, match="sma_ready"):
+            SignalGenerator(StrategyConfig()).generate(df)
+
+    def test_compute_signals_gates_entries_when_not_ready(self, ohlcv_short, config):
+        """compute_signals on fewer than cfg.sma_period rows yields no entries."""
+        from app import compute_signals
+        out = compute_signals(ohlcv_short, config)
+        assert "sma_ready" in out.columns
+        assert not out["sma_ready"].any(), "a 10-row df is never SMA200-ready"
+        assert not out["long_entry"].any()
+        assert not out["short_entry"].any()
+
+
 class TestEvaluateFlat:
     """Characterize SignalGenerator.evaluate() with no open position."""
 
