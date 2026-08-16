@@ -1,12 +1,12 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-15
-**Base commit:** `main` at `bd48d9b`
+**Dated:** 2026-08-16
+**Base commit:** `main` at `54c534a`
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1520 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1544 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -16,29 +16,37 @@
 
 ### Current user-visible application behavior
 
-- CLI (`python app.py`) and Streamlit (`streamlit run app.py`) scan the hard-coded crypto
-  `WATCHLIST` (BTC, ETH, SOL, BNB, XRP, ADA, DOT vs USDT) through the Binance-oriented
-  ccxt path: `DataFetcher("binance")` / `CcxtCryptoProvider`, routed via
-  `MarketDataService` with `DEFAULT_ROUTE_POLICY` (only the `CCXT_BINANCE` provider is
-  registered). Timeframes `15m/1h/4h/1d`, RSI/MACD/SMA200 signals, sentiment entry
-  filter, shared-cash paper portfolio persisted in `trades.json`.
-- The Streamlit app now also renders a separate, clearly labeled
-  **Multi-market daily analysis (no execution)** section (Phase 2A8C): explicit
-  Twelve Data equity search (EQUITY only, venues XIST/XNAS/XNYS, limit 25), a
-  canonical-ID watchlist persisted through `WatchlistStore` (`watchlist.json`,
-  never `trades.json`, bounded at 100 entries, stored order preserved, corrupt
-  files fail closed without rewrite), and an explicit **Run daily analysis**
-  action that resolves the ordered IDs through `instrument_from_canonical_id`
-  and scans them via `run_instrument_scan` with `Timeframe("1d")`, the default
-  history limit, and the current `StrategyConfig`. Summary table (canonical ID,
-  symbol, venue, latest close, RSI, MACD, signal) plus a chart selection keyed
-  by canonical ID. Requires a `TWELVE_DATA_API_KEY` environment variable;
-  without it the section shows a disabled/info state and the legacy crypto
-  panel remains fully usable. Analysis-only by construction: the section never
-  calls `gather_sentiment`, `evaluate_and_trade_all`, or `TradeExecutor`, and
-  never writes `trades.json`.
+- The legacy hard-coded Binance crypto panel and the CLI remain, unchanged from
+  Phase 1: the CLI (`python app.py`) and the Streamlit crypto radar scan the
+  hard-coded crypto `WATCHLIST` (BTC, ETH, SOL, BNB, XRP, ADA, DOT vs USDT)
+  through the Binance-oriented ccxt path: `DataFetcher("binance")` /
+  `CcxtCryptoProvider`, routed via `MarketDataService` with
+  `DEFAULT_ROUTE_POLICY` (only the `CCXT_BINANCE` provider is registered).
+  Timeframes `15m/1h/4h/1d`, RSI/MACD/SMA200 signals, sentiment entry filter,
+  shared-cash paper portfolio persisted in `trades.json`.
+- The Streamlit app also renders a separate, clearly labeled
+  **Multi-market daily analysis (no execution)** section (Phase 2A8C):
+  * explicit **EQUITY search** for supported XIST/XNAS/XNYS results
+    (`MarketDataService.search_instruments`, EQUITY only, limit 25);
+  * a **canonical-ID watchlist** persisted through `WatchlistStore`
+    (`watchlist.json`, never `trades.json`, bounded at 100 entries, stored
+    order preserved, corrupt files fail closed without rewrite);
+  * an explicit **Run daily analysis** action that resolves the ordered IDs
+    through `instrument_from_canonical_id` and scans them via
+    `run_instrument_scan` with `Timeframe("1d")`, the default history limit,
+    and the current `StrategyConfig`. Summary table (canonical ID, symbol,
+    venue, latest close, RSI, MACD, signal) plus a chart selection keyed by
+    canonical ID;
+  * enabled by an **environment-supplied `TWELVE_DATA_API_KEY`**; without it
+    the section shows a disabled/info state and the legacy crypto panel
+    remains fully usable.
+- The equity section is analysis-only by construction: it never calls
+  `gather_sentiment`, `evaluate_and_trade_all`, or `TradeExecutor`, and never
+  writes `trades.json`.
+- Not available anywhere at this checkpoint: equity execution, equity
+  sentiment, intraday equities, ETF/INDEX selection, IPO-calendar coverage,
+  and real-money trading (execution remains paper trading only).
 - The CLI is unchanged: no equity search, watchlist, or equity analysis there yet.
-- Real-money execution remains unavailable.
 
 ### Implemented foundation (not yet fully application-wired)
 
@@ -56,7 +64,8 @@
   `MarketDataService.search_instruments` — capability-gated delegation to
   registered providers with per-result validation, exact-mapping
   deduplication, deterministic ordering, and a single global limit.
-  Foundation capability only; not wired into any UI.
+  Wired into the Streamlit equity section (2A8C); not exposed through the
+  CLI or the legacy crypto panel.
 - Canonical-ID watchlist persistence (Phase 2A7B): `trade_tool/watchlists.py`
   (`WatchlistStore` — explicit `load`/`save`/`add`/`remove` operations; opaque
   canonical-ID strings in a versioned `{"version": 1, "canonical_ids": [...]}`
@@ -64,8 +73,9 @@
   100 entries; preserves user order; atomic same-directory temp-file save with
   `os.replace`; immutable tuple snapshots; fails closed on corrupt,
   invalid-UTF-8, or unsupported data and on duplicate JSON object keys;
-  `save` accepts only explicit ordered `list`/`tuple` input). Persistence
-  foundation only — not wired into Streamlit/CLI or scanning.
+  `save` accepts only explicit ordered `list`/`tuple` input). Wired into the
+  Streamlit equity section (2A8C); CLI-side watchlist management remains
+  unwired.
 - Canonical Instrument analysis scan (Phase 2A7C): `run_instrument_scan` in
   `trade_tool/pipeline.py` — bounded (1..100), duplicate-free canonical-ID
   scan through `MarketDataService`, explicit adjustment policy per asset
@@ -73,7 +83,7 @@
   deterministic per-instrument error without fetching), results/errors keyed
   by `canonical_id`, per-instrument `MarketDataError` isolation with
   fail-fast on programming errors; analysis-only (no execution, sentiment,
-  persistence, or UI).
+  or persistence). Used by the Streamlit equity section (2A8C).
 - Centralized fail-closed canonical-ID resolution (Phase 2A8A):
   `instrument_from_canonical_id` in `trade_tool/instruments.py` — the single
   conversion boundary from persisted canonical IDs to runtime `Instrument`
@@ -85,9 +95,9 @@
   `ValueError`; no trimming, uppercasing or repair; constructs through the
   existing factories with a final `resolved.canonical_id == canonical_id`
   round-trip assertion; identity-only output (display name, timezone and
-  provider facts stay at factory defaults until provider enrichment).
-  Foundation only — not user-visible, not wired into
-  watchlist/scan/service/UI.
+  provider facts stay at factory defaults until provider enrichment). Used
+  by the Streamlit equity section (2A8C) to resolve persisted watchlist
+  IDs; unresolved IDs are reported and skipped, never removed or rewritten.
 - Deterministic application market-data composition (Phase 2A8B):
   `build_application_market_data_service` in
   `trade_tool/market_data/bootstrap.py` — the single application composition
@@ -133,10 +143,11 @@
 | Provider | Asset classes | Venues | Timeframes | Adjustment | Search | Notes |
 |----------|---------------|--------|------------|------------|--------|-------|
 | `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by CLI/Streamlit today |
-| `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI); **not** wired into application selection; no route exists in `DEFAULT_ROUTE_POLICY`, so equity instruments raise `InstrumentNotFoundError` through the default service |
+| `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section composes its own service via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
 
-The adapter existence claim ends here: no CLI/Streamlit feature can select or scan
-equities at this checkpoint.
+The adapter capability now reaches the application through the Streamlit
+equity section (2A8C): it can select and scan equities there. The CLI
+remains crypto-only and has no equity selection or scanning.
 
 ## Truthful limitations (verified at this checkpoint)
 
@@ -190,43 +201,47 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
   and chart-only instrument lookup.
 
 **No next implementation beyond Phase 2A8C is approved at this checkpoint.**
-Phase 2A8B (deterministic application market-data composition, issue #33) and
+Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
-issue #34) are approved and implemented at this checkpoint; `ARCHITECTURE.md`
-still describes the pre-2A8C state and its next reconciliation remains a
-human documentation checkpoint. Any further Phase 2A sub-phase requires an
-explicit planning decision (issue or ADR) before implementation may begin.
+issue #34), and Automation V2.2 hardening (issue #38, PR #39) are approved
+and implemented at this checkpoint. This documentation checkpoint (issue #40)
+reconciles `ARCHITECTURE.md`, `PHASE_2A0_DESIGN.md`, and `BUGS.md` with the
+post-2A8C state. Any further Phase 2A sub-phase requires an explicit planning
+decision (issue or ADR) before implementation may begin.
 
 ## Automation V2 operating summary
 
 The repository runs a bounded unattended issue-to-PR queue — see
 [`tools/automation/README.md`](tools/automation/README.md) for full mechanics.
 Automation V2.1 is merged (PR #23: Pro-only model pin, bounded spend per run,
-optional shutdown). Automation V2.2 (issue #38) refines the workflow
-mechanics — no trading behavior, architectural authority, or provider behavior
-changes:
+optional shutdown). Automation V2.2 (issue #38) is merged as of PR #39
+(`62c9629`, merged 2026-08-16). It refined the workflow mechanics — no
+trading behavior, architectural authority, or provider behavior changed:
 
-- Estimated-USD caps are optional: `max_budget_usd` and `total_run_budget_usd`
-  each accept `null` (= unlimited by the orchestrator) independently, and no
-  `--max-budget-usd` is passed to Claude when no effective per-call cap
-  exists. Reported `total_cost_usd` is always parsed, validated, persisted,
-  and reported as telemetry — list-price estimation, **not** provider invoice
-  certainty — even with no caps configured. Execution remains bounded
-  regardless of caps: the wall-clock timeout, max turns, max issues per run,
-  API balance, pause controls, and the reviewer/deterministic merge gates all
-  stay active; "unlimited by the orchestrator" never means unlimited
-  execution.
-- Stale-queue race protection: the selected issue's exact state is re-fetched
-  immediately before the Claude invocation; a closed or de-labelled issue is
-  skipped without BLOCKED and excluded from the rest of that run.
-- Every owned `claude -p` child sets
-  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` so a Claude background-agent wait
-  cannot extend the run past the authoritative `claude_timeout_seconds`.
-- Every terminal outcome (MERGED, READY_FOR_HUMAN, BLOCKED, and clean no-work
-  completions) writes a fresh redacted `report-<run_id>-<nn>.md` with unique
-  naming; a BLOCKED report includes the run id, the selected issue (when
-  any), the stage, the exact redacted block reason, validation evidence, and
-  Claude session/exit/turn/cost telemetry when available.
+- Optional estimated-USD caps (implemented): `max_budget_usd` and
+  `total_run_budget_usd` each accept `null` (= unlimited by the orchestrator)
+  independently, and no `--max-budget-usd` is passed to Claude when no
+  effective per-call cap exists. Reported `total_cost_usd` is always parsed,
+  validated, persisted, and reported as telemetry — list-price estimation,
+  **not** provider invoice certainty — even with no caps configured.
+  Execution remains bounded regardless of caps: the wall-clock timeout, max
+  turns, max issues per run, API balance, pause controls, and the
+  reviewer/deterministic merge gates all stay active; "unlimited by the
+  orchestrator" never means unlimited execution.
+- Stale-queue race protection (implemented): the selected issue's exact state
+  is re-fetched immediately before the Claude invocation; a closed or
+  de-labelled issue is skipped without BLOCKED and excluded from the rest of
+  that run.
+- Background-agent wait handling (implemented): every owned `claude -p`
+  child sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` so a Claude
+  background-agent wait cannot extend the run past the authoritative
+  `claude_timeout_seconds`.
+- Terminal reports (implemented): every terminal outcome (MERGED,
+  READY_FOR_HUMAN, BLOCKED, and clean no-work completions) writes a fresh
+  redacted `report-<run_id>-<nn>.md` with unique naming; a BLOCKED report
+  includes the run id, the selected issue (when any), the stage, the exact
+  redacted block reason, validation evidence, and Claude
+  session/exit/turn/cost telemetry when available.
 
 Standing automation properties (unchanged):
 

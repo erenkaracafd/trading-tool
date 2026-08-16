@@ -3,7 +3,7 @@
 **Status:** Approved — architectural contract (historical design baseline)
 **Phase:** 2A0 (design only — no implementation)
 **Historical baseline:** commit `c4d5c48`, 299 tests, clean tree
-**Implementation checkpoint (2026-08-14):** `main` at `25feef6`, 1165 tests passing — see §31 "Implementation Status and Errata" and [`PROJECT_STATUS.md`](PROJECT_STATUS.md)
+**Implementation checkpoint (2026-08-16):** `main` at `54c534a`, 1544 tests passing — see §31 "Implementation Status and Errata" and [`PROJECT_STATUS.md`](PROJECT_STATUS.md)
 
 > This document is the approved Phase 2A design contract. Sections 1–30 preserve the
 > historical contract as approved at `c4d5c48`, except for explicitly labelled
@@ -26,7 +26,7 @@ breaking existing Binance crypto behaviour.
 ## 2. Current constraints
 
 These describe the pre-2A implementation state at design time. Where a constraint no
-longer holds at the 2026-08-14 implementation checkpoint, it is noted in §31.
+longer holds at the 2026-08-16 implementation checkpoint, it is noted in §31.
 
 1. **Indicators consume `pd.DataFrame`** with columns `open, high, low, close, volume` and a UTC `DatetimeIndex`.
 2. **Pipeline functions** use `symbol: str` as dictionary keys.
@@ -897,8 +897,9 @@ do not claim it was. The implemented boundary is:
 * `RAW` → `adjust=none`, `SPLIT_ADJUSTED` → `adjust=splits`; `TOTAL_RETURN` explicitly
   unsupported (`NotImplementedError`, never a silent fallback).
 * Instrument search lives in the provider adapter (`search_instruments`, common stocks
-  only, canonical-MIC-filtered) and is **not yet exposed through `MarketDataService`
-  or any application selection UI**.
+  only, canonical-MIC-filtered) and is exposed through
+  `MarketDataService.search_instruments` (2A7A) and the Streamlit equity section
+  (2A8C).
 * Offline-first: all HTTP calls go through an injected session; the API key travels
   only via the `Authorization` header. Live-provider behavior is not covered by the
   offline CI suite.
@@ -908,7 +909,7 @@ do not claim it was. The implemented boundary is:
 ## 25. Testing contract
 
 > Historical contract numbers (299 tests, `c4d5c48` baseline) refer to the design-time
-> baseline and remain historical. The current baseline (1165 tests, `main@25feef6`) is
+> baseline and remain historical. The current baseline (1544 tests, `main@54c534a`) is
 > maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 
 ### 25.1 Instrument tests
@@ -967,7 +968,7 @@ do not claim it was. The implemented boundary is:
 ## 26. Migration sequence
 
 > Historical migration plan as approved at `c4d5c48`. Each sub-phase below carries an
-> **Implementation status** line verified against `main@25feef6` (2026-08-14).
+> **Implementation status** line verified against `main@54c534a` (2026-08-16).
 
 ### Phase 2A1 — Domain models
 
@@ -1051,9 +1052,11 @@ CCXT timing guesses via PR #7). The service enriches timing metadata for **known
 `trade_tool/market_data/providers/twelve_data.py` — not `equity.py`; `674d305`
 conservative equity session metadata in `trade_tool/market_data/sessions.py`; PRs
 #9/#11). See §24.1 for the honest deviation: the adapter is daily (`1d`) only and the
-original intraday-mandatory scorecard criterion is not met. Equity instruments are
-fetchable **through the provider only** — no route exists in `DEFAULT_ROUTE_POLICY`
-and no application feature can select an equity.
+original intraday-mandatory scorecard criterion is not met (the daily-only boundary
+is unchanged). `DEFAULT_ROUTE_POLICY` has no equity route; application-level equity
+selection now exists in the Streamlit equity section (2A8C), which composes its
+service via `build_application_market_data_service` (2A8B) with an
+environment-supplied `TWELVE_DATA_API_KEY`.
 
 ---
 
@@ -1068,10 +1071,13 @@ and no application feature can select an equity.
 **Implementation status:** PARTIAL, implemented as slices **2A6A–B** — offline
 multi-market characterization only (`2c14ab3` routing characterization,
 `25feef6` discovery/identity/adjustment characterization; PRs #15/#19, 2A6B head
-commit `b485445`). The original 2A6 goals
-(symbol search integrated into Streamlit, dynamic watchlist persistence) are **not
-implemented**: no Streamlit search UI exists, and no watchlist persistence store
-exists.
+commit `b485445`). Errata: the original 2A6 goals (symbol search integrated into
+Streamlit, dynamic watchlist persistence) were **not** delivered by 2A6A–B itself
+but were delivered later by the continuation slices — 2A7A (service-level search),
+2A7B (canonical-ID watchlist persistence), 2A8A (canonical-ID resolver), 2A8B
+(application composition), and 2A8C (Streamlit equity search/watchlist/daily
+analysis) — see §31. Remaining 2A6 work: bounded-universe (scan-universe)
+selection and chart-only instrument lookup.
 
 ---
 
@@ -1272,23 +1278,30 @@ Phase 2A does NOT implement: second provider, equity API adapter, WebSockets/str
 
 ---
 
-## 31. Implementation status and errata (2026-08-14)
+## 31. Implementation status and errata (2026-08-16)
 
-Checkpoint: `main` at `25feef643df7a3200adcb1ad4e12988cb7c2e3f0`; **1165 tests
+Checkpoint: `main` at `54c534a0a847d466c94450e69d78d73299460b37`; **1544 tests
 passing**; protected `trades.json` hash unchanged
-(`4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`). Live operational
-facts are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+(`4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`);
+documentation-only checkpoint (issue #40). Live operational facts are maintained
+in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 
 | Slice | Commit(s) | Status | Notes |
 |-------|-----------|--------|-------|
 | 2A0 contract | `1a7a7af` | COMPLETE | This document; design only |
 | 2A1 domain | `0ecb4fe` | COMPLETE | `trade_tool/instruments.py`, `tests/test_instruments.py` |
 | 2A2 provider boundary + module→package | `481286f` | COMPLETE | `market_data/provider.py`, `ccxt_crypto.py`, `DataFetcher` compat shim in `market_data/__init__.py`; tests flat (`tests/test_market_data_provider.py`) |
-| 2A3A–D routing/service/compatibility wiring | `fc3c8c2`, `2cc33c7`, `be5b4b1`, `cfd71f3` | COMPLETE | `RoutePolicy`/`MarketDataService`/`DEFAULT_ROUTE_POLICY`; CLI + Streamlit route through the service with only `CCXT_BINANCE` registered. Roadmap 2A3's dynamic instrument selection (search, watchlists, scan universes) is NOT implemented |
+| 2A3A–D routing/service/compatibility wiring | `fc3c8c2`, `2cc33c7`, `be5b4b1`, `cfd71f3` | COMPLETE | `RoutePolicy`/`MarketDataService`/`DEFAULT_ROUTE_POLICY`; CLI + Streamlit route through the service with only `CCXT_BINANCE` registered. Dynamic instrument selection landed later via 2A7A–C and 2A8A–C |
 | 2A4A–C timing/session foundation | `97558fb` (direct commit), `b79dfe6` (PR #3), `7382d24` (PR #5), `6ca260b` (PR #7) | PARTIAL | `timing.py` (24/7) + service enrichment for known 24/7 venues. Session-aware freshness for non-24/7 venues NOT implemented |
-| 2A5A Twelve Data adapter | `a5e617f` (PR #9) | PARTIAL | Daily (`1d`) only — see §24.1 deviation. Not wired into application selection; no `DEFAULT_ROUTE_POLICY` route |
+| 2A5A Twelve Data adapter | `a5e617f` (PR #9) | PARTIAL | Daily (`1d`) only — see §24.1 deviation. Application wiring came later via 2A8B/2A8C |
 | 2A5B equity session metadata | `674d305` (PR #11) | PARTIAL | Conservative weekday templates for XIST/XNAS/XNYS; holidays/half-days not represented |
-| 2A6A–B offline characterization | `2c14ab3` (PR #15), `25feef6` (PR #19, head commit `b485445`) | PARTIAL | `test_multi_market_characterization.py`, `test_multi_market_discovery_characterization.py`; fully offline. Search/watchlist UI integration (original 2A6) NOT implemented |
+| 2A6A–B offline characterization | `2c14ab3` (PR #15), `25feef6` (PR #19, head commit `b485445`) | PARTIAL | `test_multi_market_characterization.py`, `test_multi_market_discovery_characterization.py`; fully offline. Search/watchlist UI integration delivered later by 2A7A/2A7B/2A8C |
+| 2A7A service-level search | `69918c5` (PR #27) | COMPLETE | `MarketDataService.search_instruments` — capability-gated delegation, per-result validation, exact-mapping deduplication, deterministic ordering, single global limit |
+| 2A7B canonical-ID watchlist persistence | `bd6931a` (PR #28); hardening `340769a` (PR #31) | COMPLETE | `WatchlistStore` in `trade_tool/watchlists.py` — versioned, bounded (100), order-preserving, fail-closed JSON store; hardening adds fail-closed UTF-8/duplicate-JSON-key load and ordered save input |
+| 2A7C canonical Instrument analysis scan | `7cfad5a` (PR #30) | COMPLETE | `run_instrument_scan` in `trade_tool/pipeline.py` — bounded duplicate-free canonical-ID scan, explicit per-asset-class adjustment policy, per-instrument error isolation; analysis-only |
+| 2A8A canonical-ID resolver | `8555436` (PR #35) | COMPLETE | `instrument_from_canonical_id` in `trade_tool/instruments.py` — single fail-closed persisted-ID → `Instrument` boundary |
+| 2A8B application market-data composition | `ed19eaf` (PR #36) | COMPLETE | `build_application_market_data_service` in `trade_tool/market_data/bootstrap.py` — registers `TWELVE_DATA` only when a non-blank API key is supplied; `DEFAULT_ROUTE_POLICY` unchanged |
+| 2A8C Streamlit equity search/watchlist/daily analysis | `9abe4e9` (PR #37) | COMPLETE | First user-visible multi-market slice; EQUITY-only, XIST/XNAS/XNYS, daily (`1d`) only, analysis-only (no execution/sentiment/`trades.json` writes) |
 
 **Reconciliation of §2 constraints (what changed since design time):**
 
@@ -1300,14 +1313,20 @@ facts are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 * §19/§20 target signatures — the implemented `run_scan` keeps `list[str]` input and
   converts at the boundary instead of accepting `list[Instrument]`; `TradeRecord`/
   `PositionRecord.symbol` migration remains deferred to Phase 2B (unchanged).
+* §24.1/ADR-14 consequence wording ("the adapter is not wired into application
+  selection; search lives in the adapter only") — **superseded** by 2A7A (service-level
+  search delegation) and 2A8B/2A8C (application composition + Streamlit equity
+  section). The daily-only deviation itself is unchanged.
 
 **What this document does NOT claim (verified at this checkpoint):**
 
-* Streamlit instrument search and dynamic watchlist persistence do **not** exist.
-* The Twelve Data adapter's existence does not imply any CLI/Streamlit capability to
-  use it — no route exists for equity instruments in `DEFAULT_ROUTE_POLICY`, and the
-  service has no search delegation.
-* Offline characterization is not live-provider validation.
+* 2A8C is Streamlit-only and EQUITY-only: venues XIST/XNAS/XNYS, daily (`1d`) candles
+  only, analysis-only (no execution, no sentiment, no `trades.json` writes).
+* No CLI equity support exists; the CLI and the legacy crypto panel remain
+  Binance-oriented.
+* No intraday equities, ETF/INDEX UI, or IPO-calendar coverage exists.
+* Offline characterization is not live-provider validation; live Twelve Data behavior
+  is not covered by the CI suite.
 * Phase 2A is not complete (see the outstanding items in `PROJECT_STATUS.md`).
 
 **Historical baselines preserved:** the design contract (Sections 1–30, `c4d5c48`,
