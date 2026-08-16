@@ -250,6 +250,44 @@ behavior" items remain open, as does `BUGS.md` P1):
   semantics are unchanged. `BUGS.md` B1/D10 are marked FIXED by this issue
   with evidence.
 
+## Phase 2B3 — Streamlit scan cache correctness (issue #44)
+
+Implemented on the `issue-44-streamlit-scan-cache-config-key` branch
+(issue #44). Scope is **Streamlit scan-cache config keying only** — the
+"cache/config hashing" item of ARCHITECTURE.md §17 2B5 (Streamlit
+correctness):
+
+- `run_streamlit_app` in `trade_tool/streamlit_app.py` now passes the cached
+  legacy `_scan` an immutable `ScanConfigKey` (module-level frozen dataclass)
+  as a normally hashed `st.cache_data` argument, replacing the
+  underscore-excluded `_cfg` parameter. The key contains exactly the seven
+  `StrategyConfig` fields that affect the computed signal DataFrames
+  (`rsi_period`, `rsi_oversold`, `rsi_overbought`, `macd_fast`, `macd_slow`,
+  `macd_signal`, `sma_period`); the config evaluated by `run_scan` is derived
+  from the key inside the cached call (`ScanConfigKey.to_config()`), and
+  malformed values (wrong types, bools, NaN/inf) raise `ValueError` instead
+  of being hashed. The key holds primitive values only — no API keys,
+  services, or secrets.
+- A signal-affecting configuration change now invalidates the 55s scan cache
+  immediately; risk/execution-only and sentiment-only sidebar changes never
+  trigger a refetch and still synchronize the live executor/analyzer exactly
+  as before. The 55s TTL, spinner text, hard-coded crypto watchlist,
+  timeframe default, paper execution, sentiment collection, and
+  confirmed-candle semantics are unchanged; the 2A8C equity section is
+  untouched.
+- Measured baseline before this change (verified on the `issue-44` branch,
+  project-local venv): full offline suite **1600 tests passing**;
+  `trades.json` SHA-256 unchanged at
+  `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
+- `BUGS.md` D4 is marked FIXED by this issue with evidence
+  (`TestScanConfigKey` and `TestScanCacheKeying` in
+  `tests/test_streamlit_app.py`).
+
+Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
+outstanding, including §17 2B5's other Streamlit items (session-state
+semantics, rerun behavior, data freshness indicators) and §17 2B3/2B4
+(pipeline retry and reporting semantics).
+
 ## Known outstanding Phase 2A work
 
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
@@ -272,10 +310,11 @@ Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
 issue #34), Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
-checkpoint. Phase 2B1 (indicator and signal correctness, issue #42) and
-Phase 2B2 (persistence correctness, issue #43) are approved and implemented
-at this checkpoint (see the Phase 2B1 and Phase 2B2 sections above); the
-rest of Phase 2B (2B3–2B6) remains outstanding and is not claimed here. Any
+checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
+Phase 2B2 (persistence correctness, issue #43), and Phase 2B3 (Streamlit
+scan cache correctness, issue #44) are approved and implemented at this
+checkpoint (see the Phase 2B1, Phase 2B2, and Phase 2B3 sections above); the
+rest of Phase 2B remains outstanding and is not claimed here. Any
 further Phase 2A sub-phase requires an explicit planning decision
 (issue or ADR) before implementation may begin.
 

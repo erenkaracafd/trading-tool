@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime
 
 import pandas as pd
@@ -32,6 +34,101 @@ from trade_tool.reporting import (
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+
+# ---------------------------------------------------------------------------
+# Immutable scan-config cache key (Phase 2B3, issue #44)
+# ---------------------------------------------------------------------------
+# ``run_scan`` derives the cached signal DataFrames from exactly seven
+# ``StrategyConfig`` fields: ``TechnicalIndicators.apply_all`` reads the
+# indicator periods and ``SignalGenerator.generate`` reads the two RSI
+# thresholds.  ``ScanConfigKey`` is the immutable, hashable subset of those
+# fields that the cached ``_scan`` receives as a normally hashed cache
+# argument, so a signal-affecting configuration change invalidates the 55s
+# cache immediately while risk/execution-only or sentiment-only sidebar
+# changes never trigger a refetch.  It contains primitive values only —
+# never API keys, service objects, secrets, or anything mutable.
+# ---------------------------------------------------------------------------
+
+
+def _require_int_period(name: str, value) -> int:
+    """Validate a signal-affecting period field (usable in pandas ewm/rolling)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an int, got {type(value).__name__}")
+    return value
+
+
+def _require_float_threshold(name: str, value) -> float:
+    """Validate a signal-affecting RSI threshold field (finite float)."""
+    if isinstance(value, bool) or not isinstance(value, float):
+        raise ValueError(f"{name} must be a float, got {type(value).__name__}")
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return value
+
+
+@dataclass(frozen=True)
+class ScanConfigKey:
+    """Immutable cache key for the legacy scan's signal-affecting config.
+
+    Contains exactly the ``StrategyConfig`` fields that change the signal
+    DataFrames produced by ``run_scan``:
+
+    * ``TechnicalIndicators.apply_all``: ``rsi_period``, ``macd_fast``,
+      ``macd_slow``, ``macd_signal``, ``sma_period`` (indicator columns,
+      including the ``sma_ready`` entry gating).
+    * ``SignalGenerator.generate``: ``rsi_oversold``, ``rsi_overbought``
+      (entry/exit thresholds).
+
+    Risk/execution fields (``stop_loss_pct``, ``take_profit_pct``,
+    ``initial_cash``, ``max_concurrent_positions``, ``allocation_per_trade``)
+    and sentiment fields (``enable_sentiment_filter``,
+    ``sentiment_reject_threshold``, ``sentiment_fng_weight``,
+    ``sentiment_news_weight``) are applied only after the scan and must
+    never be part of this key.
+    """
+
+    rsi_period: int
+    rsi_oversold: float
+    rsi_overbought: float
+    macd_fast: int
+    macd_slow: int
+    macd_signal: int
+    sma_period: int
+
+    @classmethod
+    def from_config(cls, cfg: StrategyConfig) -> "ScanConfigKey":
+        """Build the immutable key from a live (mutable) ``StrategyConfig``.
+
+        Raises ``ValueError`` for malformed signal fields (wrong types,
+        bools, non-finite floats) instead of silently hashing them.
+        """
+        return cls(
+            rsi_period=_require_int_period("rsi_period", cfg.rsi_period),
+            rsi_oversold=_require_float_threshold("rsi_oversold", cfg.rsi_oversold),
+            rsi_overbought=_require_float_threshold("rsi_overbought", cfg.rsi_overbought),
+            macd_fast=_require_int_period("macd_fast", cfg.macd_fast),
+            macd_slow=_require_int_period("macd_slow", cfg.macd_slow),
+            macd_signal=_require_int_period("macd_signal", cfg.macd_signal),
+            sma_period=_require_int_period("sma_period", cfg.sma_period),
+        )
+
+    def to_config(self) -> StrategyConfig:
+        """A fresh ``StrategyConfig`` carrying exactly the keyed signal fields.
+
+        All other fields stay at their defaults: they do not affect the
+        computed signal DataFrames, so they must never be smuggled into the
+        cached scan through this key.
+        """
+        cfg = StrategyConfig()
+        cfg.rsi_period = self.rsi_period
+        cfg.rsi_oversold = self.rsi_oversold
+        cfg.rsi_overbought = self.rsi_overbought
+        cfg.macd_fast = self.macd_fast
+        cfg.macd_slow = self.macd_slow
+        cfg.macd_signal = self.macd_signal
+        cfg.sma_period = self.sma_period
+        return cfg
 
 
 def run_streamlit_app() -> None:
@@ -114,13 +211,21 @@ def run_streamlit_app() -> None:
         )
 
     # --- Cached multi-symbol scan --------------------------------------------
+    # ``scan_key`` is a normally hashed argument (immutable, signal-fields
+    # only), so a signal-affecting config change invalidates the cache
+    # immediately; the live mutable ``cfg`` keeps flowing to executor,
+    # analyzer, and reporting exactly as before.
     @st.cache_data(ttl=55, show_spinner=f"Scanning {len(WATCHLIST)} symbols...")
     def _scan(symbols: tuple, timeframe: str, limit: int,
-              _cfg: StrategyConfig, _service=None):
-        return run_scan(list(symbols), timeframe, limit, _cfg, service=_service)
+              scan_key: ScanConfigKey, _service=None):
+        # Derive the scan config from the hashed key so the computed signals
+        # can never diverge from what the cache key promises.
+        return run_scan(list(symbols), timeframe, limit, scan_key.to_config(),
+                        service=_service)
 
     data, errors = _scan(
-        tuple(WATCHLIST), timeframe, DEFAULT_LIMIT, cfg,
+        tuple(WATCHLIST), timeframe, DEFAULT_LIMIT,
+        ScanConfigKey.from_config(cfg),
         _get_market_data_service(),
     )
 
