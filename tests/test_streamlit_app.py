@@ -7,10 +7,12 @@ No live server, network, or exchange calls.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 
 
@@ -77,6 +79,13 @@ def _make_mock_streamlit_module():
     st.sidebar.checkbox.return_value = False
     st.sidebar.number_input.side_effect = lambda *_a, **kw: kw.get("value", 0)
     st.sidebar.button.return_value = False
+
+    # Main-panel equity-section controls default to inert so no action
+    # (search, add, remove, analysis) fires during unrelated tests.
+    st.button.return_value = False
+    st.form_submit_button.return_value = False
+    st.text_input.return_value = ""
+    st.selectbox.return_value = None
 
     _columns_results = []
     def _columns_fn(n, **kw):
@@ -156,8 +165,15 @@ def _run_with_mocks(st, go, **overrides):
 
     mocks = {}
 
+    # The equity panel reads TWELVE_DATA_API_KEY from the environment at the
+    # UI composition boundary.  Default it to blank so legacy tests are
+    # deterministic regardless of the developer's real environment.
+    env = {"TWELVE_DATA_API_KEY": ""}
+    env.update(overrides.get("env", {}))
+
     try:
-        with patch("trade_tool.streamlit_app.TradeExecutor") as mock_te, \
+        with patch.dict(os.environ, env, clear=False), \
+             patch("trade_tool.streamlit_app.TradeExecutor") as mock_te, \
              patch("trade_tool.streamlit_app.SentimentAnalyzer") as mock_sa, \
              patch("trade_tool.streamlit_app.StrategyConfig") as mock_sc, \
              patch("trade_tool.streamlit_app.run_scan",
@@ -175,7 +191,11 @@ def _run_with_mocks(st, go, **overrides):
                    return_value="# report") as mock_md, \
              patch("trade_tool.streamlit_app.eod_report_to_csv",
                    return_value="csv") as mock_csv, \
-             patch("trade_tool.streamlit_app.time.sleep") as mock_sleep:
+             patch("trade_tool.streamlit_app.time.sleep") as mock_sleep, \
+             patch("trade_tool.streamlit_app.build_application_market_data_service",
+                   return_value=overrides.get("equity_service", MagicMock())) as mock_builder, \
+             patch("trade_tool.streamlit_app.run_instrument_scan",
+                   return_value=overrides.get("run_instrument_scan", ({}, {}))) as mock_ris:
 
             mock_cfg = MagicMock()
             mock_cfg.stop_loss_pct = 2.0
@@ -210,6 +230,8 @@ def _run_with_mocks(st, go, **overrides):
             mocks["sleep"] = mock_sleep
             mocks["cfg"] = mock_cfg
             mocks["main_executor"] = main_executor
+            mocks["build_application_market_data_service"] = mock_builder
+            mocks["run_instrument_scan"] = mock_ris
 
     finally:
         for name in modules_patch:
@@ -731,3 +753,600 @@ class TestStreamlitServiceWiring:
         )
 
         assert mocks["run_scan"].call_args[1]["service"] is sentinel
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A8C — Multi-market daily analysis section (equity, no execution)
+# ---------------------------------------------------------------------------
+
+_EQUITY_ENV = {"TWELVE_DATA_API_KEY": "test-key-123"}
+
+_VENUE_EXCHANGE_PARAM = {"XIST": "BIST", "XNAS": "NASDAQ", "XNYS": "NYSE"}
+
+
+def _equity_search_result(symbol, venue, name=None):
+    """A real InstrumentSearchResult for the TWELVE_DATA provider."""
+    from trade_tool.instruments import (
+        Instrument,
+        InstrumentSearchResult,
+        ProviderInstrument,
+    )
+    inst = Instrument.equity(
+        venue=venue, symbol=symbol, display_name=name or f"{symbol} Company"
+    )
+    provider_instrument = ProviderInstrument(
+        instrument=inst,
+        provider="TWELVE_DATA",
+        provider_symbol=symbol,
+        provider_venue_id=_VENUE_EXCHANGE_PARAM[venue],
+    )
+    return InstrumentSearchResult(
+        instrument=inst,
+        provider_instrument=provider_instrument,
+        display_name=name or f"{symbol} Company",
+    )
+
+
+def _make_fake_equity_service(search_results=None, search_error=None):
+    """A MagicMock MarketDataService with a configured search_instruments."""
+    service = MagicMock()
+    if search_error is not None:
+        service.search_instruments.side_effect = search_error
+    else:
+        service.search_instruments.return_value = search_results or []
+    return service
+
+
+def _enable_real_cached_composition(st):
+    """Make st.cache_resource a pass-through so the cached composition
+    functions run their real bodies (offline: lazy ccxt construction only)."""
+    st.cache_resource = MagicMock(side_effect=lambda fn: fn)
+
+
+def _seed_watchlist(tmp_path, canonical_ids):
+    from trade_tool.watchlists import WatchlistStore
+    return WatchlistStore().save(canonical_ids)
+
+
+def _watchlist_file_text(tmp_path):
+    return (tmp_path / "watchlist.json").read_text(encoding="utf-8")
+
+
+class TestEquitySectionKeyHandling:
+    """TWELVE_DATA_API_KEY gates the equity section only."""
+
+    def test_missing_key_disables_equity_controls_and_keeps_crypto(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        df = _mock_df()
+
+        with patch("trade_tool.streamlit_app.WatchlistStore") as mock_wls:
+            st, go, mocks = _run_with_mocks(
+                st, go, run_scan=({"BTC/USDT": df}, {}))
+
+        # Legacy crypto panel keeps working unchanged.
+        mocks["run_scan"].assert_called_once()
+        mocks["gather_sentiment"].assert_called_once()
+        mocks["evaluate_and_trade_all"].assert_called_once()
+
+        # Equity controls are disabled: no composition, no store, no scan,
+        # no forms/buttons rendered.
+        mocks["build_application_market_data_service"].assert_not_called()
+        mock_wls.assert_not_called()
+        mocks["run_instrument_scan"].assert_not_called()
+        assert not st.form_submit_button.called
+        assert not st.button.called
+
+        info_texts = [c[0][0] for c in st.info.call_args_list]
+        assert any("TWELVE_DATA_API_KEY" in t for t in info_texts)
+
+    @pytest.mark.parametrize("blank_key", ["", "   "])
+    def test_blank_key_disables_equity_section(self, blank_key):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": blank_key},
+            run_scan=({"BTC/USDT": _mock_df()}, {}),
+        )
+
+        mocks["build_application_market_data_service"].assert_not_called()
+        mocks["run_scan"].assert_called_once()
+
+    def test_key_passed_to_factory_and_never_displayed(self):
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        go = _make_mock_plotly_module()
+        secret = "sekret-abc-123"
+
+        st, go, mocks = _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": secret},
+            run_scan=({"BTC/USDT": _mock_df()}, {}),
+        )
+
+        builder = mocks["build_application_market_data_service"]
+        builder.assert_called_once()
+        assert builder.call_args.kwargs["twelve_data_api_key"] == secret
+        # The key never reaches any Streamlit call argument (display/log).
+        for call in st.mock_calls:
+            assert secret not in str(call)
+
+
+class TestEquitySearchBehavior:
+    """Search runs only on explicit submission, with EQUITY and limit 25."""
+
+    def _equity_st(self, service):
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        return st
+
+    def test_search_not_invoked_without_explicit_action(self):
+        service = _make_fake_equity_service([_equity_search_result("AAPL", "XNAS")])
+        st = self._equity_st(service)
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(st, go, env=_EQUITY_ENV, equity_service=service)
+
+        service.search_instruments.assert_not_called()
+
+    def test_search_uses_equity_and_limit_25(self):
+        result = _equity_search_result("AAPL", "XNAS")
+        service = _make_fake_equity_service([result])
+        st = self._equity_st(service)
+        st.text_input.return_value = "AAPL"
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_search_submit"
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(st, go, env=_EQUITY_ENV, equity_service=service)
+
+        from trade_tool.instruments import AssetClass
+        service.search_instruments.assert_called_once_with(
+            "AAPL", AssetClass.EQUITY, limit=25)
+        assert st.session_state.get("equity_search_results") == [result]
+
+    def test_blank_query_rejected_and_submit_disabled(self):
+        service = _make_fake_equity_service([_equity_search_result("AAPL", "XNAS")])
+        st = self._equity_st(service)
+        st.text_input.return_value = "   "
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_search_submit"
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(st, go, env=_EQUITY_ENV, equity_service=service)
+
+        service.search_instruments.assert_not_called()
+        submit_calls = [
+            c for c in st.form_submit_button.call_args_list
+            if c[1].get("key") == "equity_search_submit"
+        ]
+        assert submit_calls and submit_calls[0][1]["disabled"] is True
+        error_texts = [c[0][0] for c in st.error.call_args_list]
+        assert any("must not be blank" in t for t in error_texts)
+
+    def test_results_rendered_without_losing_canonical_id_identity(self):
+        results = [
+            _equity_search_result("AAPL", "XNAS", "Apple Inc."),
+            _equity_search_result("AAPL", "XNYS", "Apple Inc."),
+        ]
+        service = _make_fake_equity_service(results)
+        st = self._equity_st(service)
+        st.text_input.return_value = "AAPL"
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_search_submit"
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(st, go, env=_EQUITY_ENV, equity_service=service)
+
+        rendered = None
+        for c in st.dataframe.call_args_list:
+            arg = c[0][0]
+            if (isinstance(arg, pd.DataFrame)
+                    and {"Canonical ID", "Display Name"} <= set(arg.columns)):
+                rendered = arg
+        assert rendered is not None
+        assert list(rendered["Canonical ID"]) == [
+            "EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL"]
+        assert list(rendered["Symbol"]) == ["AAPL", "AAPL"]
+        assert list(rendered["Venue"]) == ["XNAS", "XNYS"]
+        assert list(rendered["Display Name"]) == ["Apple Inc.", "Apple Inc."]
+
+        # Add-form options carry the exact canonical IDs, never display text.
+        add_calls = [
+            c for c in st.selectbox.call_args_list
+            if c[1].get("key") == "equity_add_select"
+        ]
+        assert add_calls and add_calls[0][1]["options"] == [
+            "EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL"]
+
+    def test_provider_failure_is_sanitized_and_app_remains_usable(self):
+        from trade_tool.market_data.provider import RateLimitError
+        service = _make_fake_equity_service(
+            search_error=RateLimitError("Twelve Data rate limit exceeded"))
+        st = self._equity_st(service)
+        st.text_input.return_value = "AAPL"
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_search_submit"
+        )
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": "sekrit-999"},
+            equity_service=service,
+            run_scan=({"BTC/USDT": _mock_df()}, {}),
+        )
+
+        error_texts = [c[0][0] for c in st.error.call_args_list]
+        assert any("rate limit" in t for t in error_texts)
+        assert all("sekrit-999" not in t for t in error_texts)
+        mocks["run_scan"].assert_called_once()
+
+
+class TestEquityWatchlistBehavior:
+    """Watchlist add/remove/corruption semantics through the real store."""
+
+    def _equity_st(self):
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.session_state["equity_search_results"] = [
+            _equity_search_result("AAPL", "XNAS")]
+        st.selectbox.side_effect = (
+            lambda *a, **kw: ("EQUITY:XNAS:AAPL"
+                              if kw.get("key") == "equity_add_select" else None)
+        )
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_add_submit"
+        )
+        return st
+
+    def test_add_remove_round_trip_persists_through_watchlist_store(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from trade_tool.watchlists import WatchlistStore
+        store = WatchlistStore()
+
+        st = self._equity_st()
+        go = _make_mock_plotly_module()
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        assert store.load() == ("EQUITY:XNAS:AAPL",)
+        assert (tmp_path / "watchlist.json").exists()
+        assert "trades.json" not in os.listdir(tmp_path)
+        success_texts = [c[0][0] for c in st.success.call_args_list]
+        assert any("Added EQUITY:XNAS:AAPL" in t for t in success_texts)
+
+        # Second session: remove the entry.
+        st2 = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st2)
+        st2.selectbox.side_effect = (
+            lambda *a, **kw: ("EQUITY:XNAS:AAPL"
+                              if kw.get("key") == "equity_remove_select" else None)
+        )
+        st2.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_remove_submit"
+        )
+        go2 = _make_mock_plotly_module()
+        _run_with_mocks(st2, go2, env=_EQUITY_ENV)
+
+        assert store.load() == ()
+        success_texts2 = [c[0][0] for c in st2.success.call_args_list]
+        assert any("Removed EQUITY:XNAS:AAPL" in t for t in success_texts2)
+
+    def test_duplicate_add_failure_is_visible_and_fails_closed(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from trade_tool.watchlists import WatchlistStore
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        st = self._equity_st()
+        go = _make_mock_plotly_module()
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        assert WatchlistStore().load() == ("EQUITY:XNAS:AAPL",)
+        error_texts = [c[0][0] for c in st.error.call_args_list]
+        assert any("already in watchlist" in t for t in error_texts)
+
+    def test_capacity_failure_is_visible_and_fails_closed(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from trade_tool.watchlists import MAX_ENTRIES, WatchlistStore
+        ids = [f"EQUITY:XNAS:SYM{i:03d}" for i in range(MAX_ENTRIES)]
+        _seed_watchlist(tmp_path, ids)
+
+        st = self._equity_st()
+        go = _make_mock_plotly_module()
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        assert WatchlistStore().load() == tuple(ids)
+        error_texts = [c[0][0] for c in st.error.call_args_list]
+        assert any("full" in t for t in error_texts)
+
+    def test_corrupt_watchlist_fails_closed_without_rewrite(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        corrupt = "{not valid json"
+        (tmp_path / "watchlist.json").write_text(corrupt, encoding="utf-8")
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        go = _make_mock_plotly_module()
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        error_texts = [c[0][0] for c in st.error.call_args_list]
+        assert any("not valid JSON" in t for t in error_texts)
+        assert _watchlist_file_text(tmp_path) == corrupt
+        run_calls = [
+            c for c in st.button.call_args_list
+            if c[1].get("key") == "equity_run_analysis"
+        ]
+        assert run_calls and run_calls[0][1]["disabled"] is True
+
+    def test_unresolvable_id_reported_without_rewriting_storage(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        from trade_tool.watchlists import WatchlistStore
+        bad = "not a canonical id"
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL", bad])
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_run_analysis"
+        )
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        mocks["run_instrument_scan"].assert_called_once()
+        instruments = mocks["run_instrument_scan"].call_args[0][0]
+        assert [i.canonical_id for i in instruments] == ["EQUITY:XNAS:AAPL"]
+
+        # Storage untouched: the malformed ID stays exactly where it was.
+        assert WatchlistStore().load() == ("EQUITY:XNAS:AAPL", bad)
+        warning_texts = [c[0][0] for c in st.warning.call_args_list]
+        assert any(bad in t for t in warning_texts)
+
+    def test_watchlist_order_preserved_into_analysis(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ids = [
+            "EQUITY:XIST:THYAO", "EQUITY:XNAS:MSFT", "EQUITY:XNYS:AAPL",
+        ]
+        _seed_watchlist(tmp_path, ids)
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_run_analysis"
+        )
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        instruments = mocks["run_instrument_scan"].call_args[0][0]
+        assert [i.canonical_id for i in instruments] == ids
+
+    def test_empty_watchlist_is_a_valid_state(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        go = _make_mock_plotly_module()
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        caption_texts = [c[0][0] for c in st.caption.call_args_list]
+        assert any("Watchlist is empty" in t for t in caption_texts)
+        run_calls = [
+            c for c in st.button.call_args_list
+            if c[1].get("key") == "equity_run_analysis"
+        ]
+        assert run_calls and run_calls[0][1]["disabled"] is True
+
+    def test_add_invalidates_cached_analysis(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+
+        st = self._equity_st()
+        st.session_state["equity_analysis"] = {"sentinel": True}
+        go = _make_mock_plotly_module()
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        assert "equity_analysis" not in st.session_state
+
+
+class TestEquityAnalysisBehavior:
+    """Explicit daily analysis through run_instrument_scan."""
+
+    def _analysis_st(self):
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_run_analysis"
+        )
+        return st
+
+    def test_analysis_not_invoked_automatically(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        mocks["run_instrument_scan"].assert_not_called()
+
+    def test_analysis_uses_timeframe_1d_default_limit_and_composed_service(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        service = _make_fake_equity_service()
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(
+            st, go, env=_EQUITY_ENV, equity_service=service)
+
+        from trade_tool.config import DEFAULT_LIMIT
+        from trade_tool.instruments import Timeframe
+        mocks["run_instrument_scan"].assert_called_once()
+        args = mocks["run_instrument_scan"].call_args[0]
+        assert [i.canonical_id for i in args[0]] == ["EQUITY:XNAS:AAPL"]
+        assert args[1] == Timeframe("1d")
+        assert args[2] == DEFAULT_LIMIT
+        assert args[3] is mocks["cfg"]
+        assert args[4] is service
+
+    def test_mixed_success_and_error_rendering(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, [
+            "EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL", "EQUITY:XIST:THYAO"])
+
+        df = _mock_df()
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=(
+                {"EQUITY:XNAS:AAPL": df, "EQUITY:XNYS:AAPL": df},
+                {"EQUITY:XIST:THYAO": "Twelve Data rate limit exceeded"},
+            ),
+        )
+
+        rendered = None
+        for c in st.dataframe.call_args_list:
+            arg = c[0][0]
+            if isinstance(arg, pd.DataFrame) and "Signal" in arg.columns:
+                rendered = arg
+        assert rendered is not None
+        assert list(rendered["Canonical ID"]) == [
+            "EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL"]
+        assert list(rendered["Symbol"]) == ["AAPL", "AAPL"]
+        assert list(rendered["Venue"]) == ["XNAS", "XNYS"]
+        assert {"Latest Close", "RSI (14)", "MACD", "Signal"} <= set(rendered.columns)
+
+        caption_texts = [c[0][0] for c in st.caption.call_args_list]
+        assert any(
+            "EQUITY:XIST:THYAO" in t and "rate limit" in t
+            for t in caption_texts)
+
+    def test_same_symbol_different_venue_chart_selection_is_unambiguous(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL"])
+
+        df = _mock_df()
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=(
+                {"EQUITY:XNAS:AAPL": df, "EQUITY:XNYS:AAPL": df}, {}),
+        )
+
+        chart_calls = [
+            c for c in st.selectbox.call_args_list
+            if c[1].get("key") == "equity_chart_select"
+        ]
+        assert chart_calls and chart_calls[0][1]["options"] == [
+            "EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL"]
+
+    def test_chart_selection_renders_close_chart(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        df = _mock_df()
+        st = self._analysis_st()
+        st.selectbox.side_effect = (
+            lambda *a, **kw: ("EQUITY:XNAS:AAPL"
+                              if kw.get("key") == "equity_chart_select" else None)
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=({"EQUITY:XNAS:AAPL": df}, {}),
+        )
+
+        st.plotly_chart.assert_called()
+        equity_trace = [
+            c for c in go.Scatter.call_args_list
+            if c[1].get("name") == "close" and c[1].get("mode") == "lines"
+        ]
+        assert equity_trace
+
+    def test_new_panel_never_invokes_legacy_trading_paths(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.text_input.return_value = "AAPL"
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_search_submit"
+        )
+        st.button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_run_analysis"
+        )
+        go = _make_mock_plotly_module()
+        df = _mock_df()
+
+        service = _make_fake_equity_service([_equity_search_result("AAPL", "XNAS")])
+        st, go, mocks = _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            equity_service=service,
+            run_scan=({"BTC/USDT": df}, {}),
+            run_instrument_scan=({"EQUITY:XNAS:AAPL": df}, {}),
+        )
+
+        # Sentiment and paper execution run once, for the legacy panel only,
+        # and never receive equity results.
+        assert mocks["gather_sentiment"].call_count == 1
+        assert mocks["gather_sentiment"].call_args[0][0] == ["BTC/USDT"]
+        assert mocks["evaluate_and_trade_all"].call_count == 1
+        assert mocks["evaluate_and_trade_all"].call_args[0][0] == {"BTC/USDT": df}
+        assert mocks["TradeExecutor"].call_count == 1
+        # No trades.json was created by the equity panel.
+        assert not (tmp_path / "trades.json").exists()
+
+    def test_watchlist_mutation_marks_cached_analysis_stale(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL", "EQUITY:XIST:THYAO"])
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.session_state["equity_analysis"] = {
+            "canonical_ids": ("EQUITY:XNAS:AAPL",),
+            "data": {"EQUITY:XNAS:AAPL": _mock_df()},
+            "errors": {},
+            "resolve_errors": {},
+        }
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        info_texts = [c[0][0] for c in st.info.call_args_list]
+        assert any(
+            "Watchlist changed since the last daily analysis" in t
+            for t in info_texts)
+        for c in st.dataframe.call_args_list:
+            arg = c[0][0]
+            if isinstance(arg, pd.DataFrame):
+                assert "Latest Close" not in arg.columns
