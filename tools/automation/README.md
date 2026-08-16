@@ -1,13 +1,22 @@
-# Automation V2.1: bounded, Pro-only, budgeted unattended `/work-issue` queue
+# Automation V2.2: Pro-only unattended `/work-issue` queue (optional estimated-USD caps)
 
 Unattended orchestrator for the trading-tool repository. It picks the
-lowest-numbered open issue labelled `automation-ready`, runs the repository's
+lowest-numbered open issue labelled `automation-ready`, re-validates that
+exact state immediately before invoking, runs the repository's
 `/work-issue` skill through `claude -p` with a bounded turn budget, then
 independently verifies the result and either leaves a draft PR for a human or
 merges it. The overnight run is bounded (three successfully merged issues by
-default), Pro-only (the user has explicitly prohibited `deepseek-v4-flash`),
-explicitly budgeted (per-call and total-run USD caps), and exits when the
-prepared queue is empty.
+default, a hard wall-clock timeout per Claude call, and a maximum turn count),
+Pro-only (the user has explicitly prohibited `deepseek-v4-flash`), and exits
+when the prepared queue is empty. Estimated-USD caps (`max_budget_usd` /
+`total_run_budget_usd`) are **optional**: `null` in `policy.json` means
+"unlimited by the orchestrator", and no `--max-budget-usd` is passed to
+Claude when no effective cap exists.
+
+**"Unlimited by the orchestrator" is not unlimited execution.** The wall-clock
+timeout (`claude_timeout_seconds`), the per-call turn limit (`max_turns`), the
+per-run issue limit (`max_issues_per_run`), the provider's API balance, pause
+controls, and the reviewer/deterministic merge gates all remain active.
 
 **This is paper-trading infrastructure. It never trades, never moves money,
 and never bypasses deterministic risk, accounting, persistence, or execution
@@ -33,17 +42,47 @@ human is offline.
   containing the forbidden substring (`flash`, case-insensitive) → `BLOCKED`,
   and missing/empty/malformed evidence → `BLOCKED`. Pro-only execution is
   never silently claimed without evidence.
-- **Bounded spend.** A positive finite per-call budget and a positive finite
-  total-run budget are mandatory (no unlimited unattended runs). `--max-budget-usd`
-  is always passed, clamped to the remaining total-run budget; cumulative spend
-  is persisted in `run_state.json` and stops the run cleanly before a new issue
-  when exhausted. Claude's reported `total_cost_usd` is the automation's
-  enforcement/accounting signal — **not** provider invoice certainty.
+- **Optional estimated-USD caps.** `max_budget_usd` (per-call cap) and
+  `total_run_budget_usd` (cumulative cap) may each be a positive finite
+  number or `null` (unlimited by the orchestrator), independently. A
+  per-call-only cap is passed as `--max-budget-usd <cap>`; a total-run-only
+  cap clamps every call to the remaining total; with neither cap no
+  `--max-budget-usd` flag is passed at all. Supplied caps are validated
+  (finite, positive, per-call ≤ total-run when both are set). Claude's
+  reported `total_cost_usd` is always parsed, validated, accumulated, and
+  reported as telemetry (list-price estimation, **not** provider invoice
+  certainty) even when no caps are configured; a malformed, non-finite, or
+  negative reported cost is still `BLOCKED`. When a total-run cap exists,
+  exhausting it stops the run cleanly before the next issue; provider balance
+  exhaustion remains an ordinary Claude/API failure that blocks safely.
+- **Stale-queue race protection.** Immediately before invoking Claude, the
+  orchestrator re-fetches the selected issue's exact state with a
+  repo-anchored `gh issue view <n> --json state,labels`. If the issue is no
+  longer `OPEN` or no longer carries the queue label it is skipped **without
+  BLOCKED** and excluded from this run's selection (the run reselects the
+  next eligible issue, still lowest-numbered first). A malformed or ambiguous
+  response is fail-closed (`BLOCKED`), never guessed. No sleeps or
+  eventual-consistency polling are involved.
+- **Background-agent waits cannot extend the wall clock.** Every owned
+  `claude -p` child (initial and correction invocations) receives
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, so a Claude background subagent
+  wait can never stretch the run past the orchestrator's authoritative
+  `claude_timeout_seconds`. The parent process environment is never mutated.
 - **Independent validation.** After `claude` finishes, the orchestrator runs
-  its own deterministic checks (branch, clean tree, upstream, draft PR with
-  `Closes #<issue>`, reviewer verdict in the PR body, compileall, the full
-  pytest suite, `trades.json` SHA-256 vs the protected hash). Every check is
-  recorded as evidence. Any failure → `BLOCKED`, never a partial approval.
+  its own deterministic checks (branch, clean tree, upstream, exactly one
+  draft PR with `Closes #<issue>`, reviewer verdict in the PR body,
+  compileall, the full pytest suite, `trades.json` SHA-256 vs the protected
+  hash). Every check is recorded as evidence. Any failure → `BLOCKED`, never
+  a partial approval.
+- **Every terminal outcome is reported.** Each terminal outcome — `MERGED`,
+  `READY_FOR_HUMAN`, `BLOCKED`, and a clean no-work completion — writes a
+  fresh redacted `report-<run_id>-<nn>.md` under `state/logs/` (unique
+  suffix per run, so a prior report is never overwritten or misidentified).
+  A `BLOCKED` report carries the run id, the selected issue (when any), the
+  stage, the exact redacted block reason, the validation evidence, Claude
+  session/exit/turn/cost telemetry when available, and branch/PR/SHA when
+  available, plus human recovery guidance. A report-write failure is logged
+  and never hides the original block reason or terminal outcome.
 - **Secrets never touch disk or logs.** Every log line, state payload, and
   report is redacted (`gho_*`, `sk-*`, `Bearer ...`, `key=...`). Environment
   values are never logged; only the configured model names may appear.
@@ -62,10 +101,10 @@ human is offline.
 
 | File | Purpose |
 |---|---|
-| `orchestrator.py` | State machine, adapters, run loop, CLI (`--repo`, `--once`, `--dry-run`, `--per-call-budget-usd`, `--total-run-budget-usd`), pure `shutdown_plan` helper |
+| `orchestrator.py` | State machine, adapters, run loop, stale-queue revalidation, terminal reports, CLI (`--repo`, `--once`, `--dry-run`, optional `--per-call-budget-usd`, `--total-run-budget-usd`), pure `shutdown_plan` helper |
 | `reviewer.py` | Optional SHA-bound OpenAI review (Responses API) + shared redaction |
-| `policy.json` | All tunables (models, forbidden substring, budgets, timeouts, labels, protected paths, hash) |
-| `start.ps1` | Windows launcher resolving `.venv\Scripts\python.exe`; budget params; optional delayed shutdown |
+| `policy.json` | All tunables (models, forbidden substring, nullable budgets, timeouts, labels, protected paths, hash) |
+| `start.ps1` | Windows launcher resolving `.venv\Scripts\python.exe`; optional budget params; optional delayed shutdown |
 
 ## Requirements
 
@@ -80,7 +119,8 @@ human is offline.
   (`gh pr list ... --repo owner/repo`), running with the repository root as
   working directory, so it works correctly from any directory. The remote
   pause check is an anchored `gh issue list` for an open issue carrying the
-  configured pause label.
+  configured pause label. The stale-queue revalidation is the anchored
+  `gh issue view <n> --json state,labels`.
 - `claude` CLI on `PATH` with permission to run `/work-issue`. The Pro-only
   pin requires the installed result schema to carry model-usage evidence
   (`modelUsage`; the exact installed Claude Code 2.1.227 schema does) so the
@@ -91,17 +131,24 @@ human is offline.
 
 ## Running it
 
-Foreground (one issue, then exit — good for trying it out; per-call budget
-from the parameter or the checked-in non-null policy value):
+Foreground (one issue, then exit — good for trying it out):
 
 ```powershell
 .\tools\automation\start.ps1 -Once
 ```
 
-Bounded overnight run (stops at the first `BLOCKED` or `READY_FOR_HUMAN`,
-after `max_issues_per_run` successful merges, when the total-run budget is
-exhausted, or when the queue is empty). A real continuous run **must** pass
-both budgets explicitly:
+Continuous run (stops at the first `BLOCKED` or `READY_FOR_HUMAN`, after
+`max_issues_per_run` successful merges, or when the queue is empty). No
+budget arguments are required — the checked-in policy defaults (`null` =
+unlimited by the orchestrator) apply when they are omitted:
+
+```powershell
+.\tools\automation\start.ps1
+```
+
+The same run with explicit estimated-USD caps (each optional on its own;
+omitted parameters fall through to the nullable policy values and are never
+turned into CLI arguments):
 
 ```powershell
 .\tools\automation\start.ps1 -PerCallBudgetUsd 10 -TotalRunBudgetUsd 40
@@ -127,23 +174,43 @@ Directly (without the launcher), from anywhere:
 ```powershell
 C:\Users\Eren\Desktop\trading-tool\.venv\Scripts\python.exe `
   C:\Users\Eren\Desktop\trading-tool\tools\automation\orchestrator.py `
-  --repo C:\Users\Eren\Desktop\trading-tool --once `
-  --per-call-budget-usd 10 --total-run-budget-usd 40
+  --repo C:\Users\Eren\Desktop\trading-tool --once
 ```
 
 `--per-call-budget-usd` / `--total-run-budget-usd` override the policy values
-for the run; a real (non-dry) run refuses to start when the effective budgets
-are missing, non-finite, non-positive, or when the per-call budget exceeds the
-total-run budget (exit 1). `--dry-run` works without budget arguments.
+for the run; omitted CLI arguments inherit the policy values, and `null`
+policy values mean unlimited by the orchestrator. Any supplied value must be
+finite and positive, and the per-call cap must not exceed the total-run cap
+(exit 1 otherwise). `--dry-run` works without budget arguments.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Success (processed and merged; or nothing to do; or prior run already final) |
-| 1 | Startup/environment failure (tools missing, auth, dirty tree, lock held, ambiguous state) |
+| 1 | Startup/environment failure (tools missing, auth, dirty tree, lock held, ambiguous state, invalid supplied budget) |
 | 2 | Run ended `BLOCKED` — manual inspection required |
 | 130 | Interrupted with Ctrl+C (lock released, durable state preserved) |
+
+## Terminal reports
+
+Every terminal outcome writes a fresh redacted `state/logs/report-<run_id>-<nn>.md`
+(unique `-<nn>` suffix computed from existing files for that run id, so a
+prior report is never overwritten or misidentified):
+
+- `MERGED`: issue, branch, PR, head SHA, validation evidence, Claude
+  telemetry, merge outcome.
+- `READY_FOR_HUMAN`: the same plus the merge-gate reason and human next steps.
+- `BLOCKED`: run id, selected issue (when any), stage, the exact redacted
+  block reason, validation evidence, Claude session/exit/turn/cost telemetry
+  when available, branch/PR/SHA when available, and recovery guidance
+  (inspect logs, fix the cause, clear `run_state.json`; never stash, reset,
+  clean, overwrite, or force-push).
+- Clean no-work completion (empty queue, pause, budget-exhausted stop):
+  a report is still written so the run leaves a durable trace.
+
+All USD figures in reports are the Claude-reported telemetry (list-price
+estimation), not provider invoice certainty.
 
 ## Stopping gracefully
 
@@ -186,14 +253,16 @@ On restart:
 - `READY_FOR_HUMAN` / `MERGED` resumes only when GitHub reports the recorded
   PR as merged — then a fresh run starts.
 - `BLOCKED` and every in-issue stage require a human: read the logs under
-  `state/logs/` (timestamped `run-*.log` plus a `report-*.md` for
-  READY_FOR_HUMAN), fix the cause, and clear `run_state.json` to restart.
+  `state/logs/` (timestamped `run-*.log` plus a `report-*.md` for **every**
+  terminal outcome), fix the cause, and clear `run_state.json` to restart.
 
 ## Windows Task Scheduler (overnight example)
 
 - Program: `powershell.exe`
 - Arguments:
-  `-NoProfile -ExecutionPolicy Bypass -File C:\Users\Eren\Desktop\trading-tool\tools\automation\start.ps1 -PerCallBudgetUsd 10 -TotalRunBudgetUsd 40`
+  `-NoProfile -ExecutionPolicy Bypass -File C:\Users\Eren\Desktop\trading-tool\tools\automation\start.ps1`
+  (add `-PerCallBudgetUsd 10 -TotalRunBudgetUsd 40` only if you want the
+  estimated-USD caps; without them the nullable policy defaults apply)
 - To shut the machine down after the run (opt-in; the task's machine must be
   allowed to shut down): append
   `-ShutdownAfterRun -ShutdownDelaySeconds 120` to the Arguments. Shutdown is
@@ -217,27 +286,30 @@ Defaults (all tunable without code changes):
   Every `claude -p` invocation passes `--model <primary_model>` plus the six
   environment overrides (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
   `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
-  `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` → auxiliary);
-  no fallback model is configured. The successful final result event must
-  carry a non-empty `modelUsage` (or `model_usage`) object; any used model ID
-  or canonical model containing the forbidden substring — and any
-  missing/empty/malformed evidence — is `BLOCKED` and never merged.
-- **Budgets (required, positive, finite):** `max_budget_usd`: `10.0`
-  (per-Claude-call cap via `--max-budget-usd`, always passed, clamped to the
-  remaining total-run budget) and `total_run_budget_usd`: `40.0` (the prior
-  run spent ~$9.10 on one issue; three issues plus correction rounds are
-  explicitly bounded). Validation requires `max_budget_usd <=
-  total_run_budget_usd`; `null` is no longer accepted. Cumulative spend from
-  every Claude invocation (initial, corrections, and failed terminal results
-  with recoverable usage) is persisted in `state/run_state.json`
-  (`total_cost_usd`), included in heartbeats/reports, and stops the run
-  cleanly (exit 0) before a new issue when exhausted. A malformed,
-  non-finite, or negative reported cost is `BLOCKED`; a merely absent cost
-  counts as $0.00 (logged as unknown). Claude's reported `total_cost_usd` is
-  the automation's enforcement/accounting signal, not provider invoice
-  certainty.
-- `claude_timeout_seconds`: 3600; `claude_heartbeat_seconds`: 30 (prints a
-  visible liveness line, including cumulative spend, while Claude works);
+  `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` → auxiliary)
+  plus `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (no Claude background-agent
+  wait ceiling in print mode; the orchestrator's `claude_timeout_seconds`
+  stays the authoritative wall clock). No fallback model is configured. The
+  successful final result event must carry a non-empty `modelUsage` (or
+  `model_usage`) object; any used model ID or canonical model containing the
+  forbidden substring — and any missing/empty/malformed evidence — is
+  `BLOCKED` and never merged.
+- **Estimated-USD caps (optional; each independently `null` = unlimited by
+  the orchestrator):** the checked-in defaults are `max_budget_usd`: `null`
+  and `total_run_budget_usd`: `null`. Any non-null value must be finite and
+  positive, and `max_budget_usd <= total_run_budget_usd` when both are set.
+  With no effective per-call cap no `--max-budget-usd` is passed; a
+  total-run-only cap clamps every call to the remaining total. Claude's
+  reported `total_cost_usd` is validated (malformed/non-finite/negative →
+  `BLOCKED`), accumulated into durable cumulative spend in
+  `state/run_state.json`, and included in heartbeats and reports as
+  telemetry (list-price estimation, not provider invoice certainty) even
+  when no caps exist. With a total-run cap, exhaustion stops the run cleanly
+  (exit 0) before the next issue. Provider balance exhaustion is an ordinary
+  Claude/API failure and blocks safely.
+- `claude_timeout_seconds`: 3600 (authoritative hard wall-clock bound per
+  Claude call); `claude_heartbeat_seconds`: 30 (prints a visible liveness
+  line, including cumulative spend, while Claude works);
   `idle_sleep_seconds`: 300
 - `max_corrections`: 2 (CHANGES_REQUESTED loops)
 - `max_issues_per_run`: 3; `stop_when_queue_empty`: `true`
@@ -253,48 +325,58 @@ Defaults (all tunable without code changes):
 1. Environment checks (tools, `gh auth status`, checkout, clean tree).
 2. Lock `state/run.lock`; load or resume `run_state.json`.
 3. Select the lowest-numbered open issue labelled `automation-ready`
-   (skips when paused).
+   (skips when paused). Issues merged or revalidated as ineligible during
+   this run are never re-selected, so a stale queue-list response cannot
+   re-select them.
 4. `git switch main` + `git pull --ff-only origin main` (fail closed on
    divergence).
-5. `claude -p "Run the /work-issue skill for issue N" --permission-mode auto
+5. Immediately before invoking, re-fetch the selected issue's exact state
+   (`gh issue view <n> --json state,labels`): no longer `OPEN` or no longer
+   carrying the queue label → skip without BLOCKED and reselect the next
+   eligible issue; a failed call or malformed/ambiguous response → `BLOCKED`.
+6. `claude -p "Run the /work-issue skill for issue N" --permission-mode auto
    --output-format stream-json --verbose --max-turns 100 --model
-   deepseek-v4-pro[1m] --max-budget-usd <cap>` as an argument array — never
-   via a shell; no `--bare`, no `bypassPermissions`. The `--model` flag is
-   always present (Pro-only pin) and `--max-budget-usd` is always present
-   (`cap` = min(per-call budget, remaining total-run budget); never
-   unlimited). The child environment overrides all six model-selection
-   variables; the parent environment is never mutated. Timeout, non-zero exit,
-   or an invalid stream (`--output-format stream-json` must end with a
-   successful `result` event: every line parses as JSON, no result event
-   reports an error, the last result event has `subtype: "success"`) →
-   `BLOCKED`. The successful result must carry non-empty model-usage evidence
-   proving Pro-only execution (a `flash`-containing model ID or canonical
-   model, or missing/malformed evidence → `BLOCKED`). Claude's reported
-   `total_cost_usd` is validated (malformed/non-finite/negative →
-   `BLOCKED`) and accumulated into durable cumulative spend before the next
-   step; with no positive total-run budget left the run stops cleanly (exit
-   0) before selecting or invoking another issue.
-6. Independent validation (11 checks, each recorded as evidence) → any
+   deepseek-v4-pro[1m]` (plus `--max-budget-usd <cap>` only when an effective
+   cap exists) as an argument array — never via a shell; no `--bare`, no
+   `bypassPermissions`. The `--model` flag is always present (Pro-only pin).
+   The child environment overrides all six model-selection variables and
+   sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; the parent environment is
+   never mutated. Timeout, non-zero exit, or an invalid stream
+   (`--output-format stream-json` must end with a successful `result` event:
+   every line parses as JSON, no result event reports an error, the last
+   result event has `subtype: "success"`) → `BLOCKED`. The successful result
+   must carry non-empty model-usage evidence proving Pro-only execution (a
+   `flash`-containing model ID or canonical model, or missing/malformed
+   evidence → `BLOCKED`). Claude's reported `total_cost_usd` is validated
+   (malformed/non-finite/negative → `BLOCKED`) and accumulated into durable
+   cumulative spend before the next step; with a total-run cap exhausted the
+   run stops cleanly (exit 0) before selecting or invoking another issue.
+7. Independent validation (11 checks, each recorded as evidence) → any
    failure `BLOCKED`.
-7. Require one unambiguous built-in `trading-reviewer: APPROVE` (accepting
+8. Require one unambiguous built-in `trading-reviewer: APPROVE` (accepting
    the real `/work-issue` PR wording as well as `verdict: APPROVE`; rejecting
    negative, conflicting, and ambiguous wording). Optional SHA-bound reviewer
    (`OPENAI_API_KEY`): when configured, it must echo
    the exact head SHA; a mismatch, malformed/refused/truncated response, or
    timeout is `BLOCKED`, never approval.
-8. `CHANGES_REQUESTED` → correction loop (≤ `max_corrections` rounds; each
+9. `CHANGES_REQUESTED` → correction loop (≤ `max_corrections` rounds; each
    round re-runs all validation plus a new SHA-bound review; no progress →
-   `BLOCKED`).
-9. Merge gate: protected paths → `auto_merge` → built-in `trading-reviewer`
-   `APPROVE` → optional SHA-bound `APPROVE` when configured → fresh
-   head-SHA check → `gh pr ready <n>` (draft PRs cannot merge) → re-fetch and
-   revalidate (state `OPEN`, head SHA == reviewed SHA, headRefName == current
-   branch) → `gh pr merge <n> --merge --match-head-commit <reviewed_sha>`
-   (never squash or rebase; the CLI flag binds the merge to the reviewed head
-   commit) → verify GitHub reports `MERGED` → `git switch main` +
-   `git pull --ff-only`. Any gate not passed stops at `READY_FOR_HUMAN` with
-   a local report; any failure inside the ready/revalidate/merge steps is
-   `BLOCKED`.
+   `BLOCKED`). Every correction invocation gets the same environment (model
+   pin plus `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`) and the same cap rules.
+10. Merge gate: protected paths → `auto_merge` → built-in `trading-reviewer`
+    `APPROVE` → optional SHA-bound `APPROVE` when configured → fresh
+    head-SHA check → `gh pr ready <n>` (draft PRs cannot merge) → re-fetch and
+    revalidate (state `OPEN`, head SHA == reviewed SHA, headRefName == current
+    branch) → `gh pr merge <n> --merge --match-head-commit <reviewed_sha>`
+    (never squash or rebase; the CLI flag binds the merge to the reviewed head
+    commit) → verify GitHub reports `MERGED` → `git switch main` +
+    `git pull --ff-only`. Any gate not passed stops at `READY_FOR_HUMAN` with
+    a fresh report; any failure inside the ready/revalidate/merge steps is
+    `BLOCKED`.
+11. Every terminal outcome writes a fresh redacted
+    `state/logs/report-<run_id>-<nn>.md` (unique naming; never overwrites a
+    prior report). A progress-only run that produced no commit or PR still
+    `BLOCKED`s — exit code 0 alone is never completion.
 
 After a successful merge, the loop pulls `main` and selects the next prepared
 `automation-ready` issue. It never invents work: an empty queue exits, and the

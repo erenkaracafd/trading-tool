@@ -307,6 +307,15 @@ def happy_script(
             ok(json.dumps([issue_json(issue_number)])),
             ok("[]"),
         ],
+        # V2.2: exact-state revalidation of the selected issue immediately
+        # before the Claude invocation.
+        gh_cmd(
+            "issue", "view", str(issue_number), "--json", "state,labels",
+        ): [
+            ok(json.dumps(
+                {"state": "OPEN", "labels": [{"name": "automation-ready"}]}
+            )),
+        ],
         ("git", "rev-parse", "--abbrev-ref", "@{u}"): [ok(f"origin/{branch}")] * n_rounds,
         ("git", "rev-parse", "@{u}"): [ok(sha)] * n_rounds,
         ("git", "rev-parse", "HEAD"): [ok(sha)] * (n_rounds + int(merge)),
@@ -582,12 +591,33 @@ class TestPolicy:
         assert policy.total_run_budget_usd == 6000
         assert policy.reviewer_model == "gpt-4.1-mini"
 
-    def test_null_budget_rejected(self):
-        # V2.1: budgets are mandatory; null no longer means "feature off".
+    def test_null_budgets_mean_unlimited(self):
+        # V2.2: null caps mean "unlimited by the orchestrator" — the checked-in
+        # default has no estimated-price cutoff.
         data = make_policy_d()
         data["max_budget_usd"] = None
-        with pytest.raises(ConfigError, match="max_budget_usd"):
-            Policy.from_dict(data)
+        data["total_run_budget_usd"] = None
+        policy = Policy.from_dict(data)
+        assert policy.max_budget_usd is None
+        assert policy.total_run_budget_usd is None
+
+    def test_null_total_run_with_positive_per_call_accepted(self):
+        # Independent optionality: per-call-only caps are valid.
+        data = make_policy_d()
+        data["max_budget_usd"] = 5.0
+        data["total_run_budget_usd"] = None
+        policy = Policy.from_dict(data)
+        assert policy.max_budget_usd == 5.0
+        assert policy.total_run_budget_usd is None
+
+    def test_null_per_call_with_positive_total_run_accepted(self):
+        # Independent optionality: total-only caps are valid.
+        data = make_policy_d()
+        data["max_budget_usd"] = None
+        data["total_run_budget_usd"] = 40.0
+        policy = Policy.from_dict(data)
+        assert policy.max_budget_usd is None
+        assert policy.total_run_budget_usd == 40.0
 
     def test_blank_primary_model_rejected(self):
         data = make_policy_d()
@@ -631,11 +661,14 @@ class TestPolicy:
         with pytest.raises(ConfigError, match="missing"):
             Policy.from_dict(data)
 
-    def test_missing_total_run_budget_key_rejected(self):
+    def test_omitted_budgets_mean_unlimited(self):
+        # V2.2: omitted budget keys default to "unlimited by the orchestrator".
         data = make_policy_d()
+        del data["max_budget_usd"]
         del data["total_run_budget_usd"]
-        with pytest.raises(ConfigError, match="missing"):
-            Policy.from_dict(data)
+        policy = Policy.from_dict(data)
+        assert policy.max_budget_usd is None
+        assert policy.total_run_budget_usd is None
 
     def test_total_run_budget_non_positive_rejected(self):
         data = make_policy_d()
@@ -1678,9 +1711,110 @@ class TestQueueSelection:
 
         monkeypatch.setattr(orch, "_select_issue", select_issue)
         monkeypatch.setattr(orch, "_process_issue", process_issue)
+        monkeypatch.setattr(orch, "_issue_still_queued", lambda number: True)
         orch._loop(once=False)
         assert selected == [1, 2, 3]
         assert any("run limit reached: 3/3" in line for line in lines)
+
+
+# ===================================================================
+# V2.2: stale-queue race protection
+# ===================================================================
+
+class TestStaleQueueProtection:
+    def test_merged_issue_excluded_from_same_run(self, tmp_path):
+        # A stale queue-list response that still lists the just-merged issue
+        # can never re-select it during the same run: the in-memory merged
+        # set excludes it and the run then stops on the (filtered) empty
+        # queue without ever invoking Claude again.
+        root = tmp_path / "repo"
+        script = happy_script(root, merge=True)
+        script[
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
+                "--json", "number,title,body,labels",
+            )
+        ] = [ok(json.dumps([issue_json(7)]))] * 2
+        orch, runner, _, state_dir = build(
+            tmp_path, script, policy=make_policy(tmp_path, auto_merge=True)
+        )
+        assert orch.run(once=False) == 0
+        claude_calls = [c[0] for c in runner.calls if c[0][0] == "claude"]
+        assert len(claude_calls) == 1  # never re-invoked for the merged issue
+        assert merge_calls(runner) == [
+            gh_cmd("pr", "merge", "7", "--merge", "--match-head-commit", SHA)
+        ]
+        assert orch._merged_issue_numbers == {7}
+        assert read_state(state_dir)["stage"] == "idle"
+
+    @pytest.mark.parametrize(
+        "exact_state",
+        [
+            {"state": "CLOSED", "labels": [{"name": "automation-ready"}]},
+            {"state": "OPEN", "labels": [{"name": "other-label"}]},
+        ],
+    )
+    def test_selected_issue_no_longer_queued_is_skipped_and_reselects(
+        self, tmp_path, exact_state
+    ):
+        # The selected issue changed between list and invoke (closed or
+        # de-labelled): skipped WITHOUT BLOCKED, permanently excluded from
+        # this run, and the next eligible issue is selected and processed.
+        root = tmp_path / "repo"
+        script = happy_script(
+            root, issue_number=5, pr_body="Closes #5\n\nverdict: APPROVE"
+        )
+        script[
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
+                "--json", "number,title,body,labels",
+            )
+        ] = [ok(json.dumps([issue_json(3), issue_json(5)]))] * 2
+        script[gh_cmd("issue", "view", "3", "--json", "state,labels")] = [
+            ok(json.dumps(exact_state))
+        ]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+        assert orch.run(once=False) == 0
+        views = [c[0] for c in runner.calls if c[0][:3] == gh_cmd("issue", "view")[:3]]
+        assert gh_cmd("issue", "view", "3", "--json", "state,labels") in views
+        assert gh_cmd("issue", "view", "5", "--json", "state,labels") in views
+        claude_calls = [c[0] for c in runner.calls if c[0][0] == "claude"]
+        assert len(claude_calls) == 1
+        assert "Run the /work-issue skill for issue 5." in claude_calls[0][2]
+        assert orch._revalidated_ineligible == {3}
+        assert not any(
+            line.strip().startswith("BLOCKED:") or "run BLOCKED:" in line
+            for line in lines
+        )
+        data = read_state(state_dir)
+        assert data["stage"] == "ready_for_human"
+        assert data["issue_number"] == 5
+        assert not any(e["check"] == "block" for e in data["evidence"])
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            ok("not json"),
+            ok('{"state": "OPEN"}'),  # missing labels
+            ok('{"state": "OPEN", "labels": "not-a-list"}'),
+            ok('{"state": 42, "labels": []}'),
+            fail(1, "gh boom"),
+        ],
+    )
+    def test_malformed_exact_state_response_blocks(self, tmp_path, response):
+        # An ambiguous exact-state response is fail-closed: BLOCK, never a
+        # guess, and Claude is never invoked for the unverified issue.
+        root = tmp_path / "repo"
+        script = happy_script(root)
+        script[gh_cmd("issue", "view", "7", "--json", "state,labels")] = [response]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+        assert orch.run(once=True) == 2
+        assert all(c[0][0] != "claude" for c in runner.calls)
+        data = read_state(state_dir)
+        assert data["stage"] == "blocked"
+        block = [e for e in data["evidence"] if e["check"] == "block"][0]
+        assert "revalidation" in block["detail"]
+        assert any("BLOCKED" in line for line in lines)
 
 
 # ===================================================================
@@ -2737,8 +2871,9 @@ class TestMain:
         assert policy.primary_model == PRIMARY_MODEL
         assert policy.auxiliary_model == AUXILIARY_MODEL
         assert policy.forbidden_model_substring == FORBIDDEN_SUBSTRING
-        assert policy.max_budget_usd == PER_CALL_BUDGET
-        assert policy.total_run_budget_usd == TOTAL_RUN_BUDGET
+        # V2.2: the checked-in caps are null = unlimited by the orchestrator.
+        assert policy.max_budget_usd is None
+        assert policy.total_run_budget_usd is None
 
 
 # ===================================================================
@@ -2964,6 +3099,42 @@ class TestClaudeEnv:
             assert f"secret-value-{key}" not in state_text, key
             assert key not in state_text, key
 
+    def test_bg_wait_ceiling_env_on_initial_and_correction_calls(self, tmp_path, monkeypatch):
+        # V2.2: every owned `claude -p` child — the initial invocation AND
+        # correction invocations — receives CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+        # so a background subagent wait can never extend the wall-clock time
+        # past the orchestrator's authoritative claude_timeout_seconds.
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
+        review, calls = echoing_review(
+            verdict="CHANGES_REQUESTED", blockers=("fix everything",)
+        )
+        approve, _ = echoing_review(verdict="APPROVE")
+
+        def two_stage_review(api_key, payload, timeout):
+            if len(calls) == 0:
+                return review(api_key, payload, timeout)
+            return approve(api_key, payload, timeout)
+
+        script = happy_script(tmp_path / "repo", n_rounds=2)
+        _advance_shas(script, (SHA, OTHER_SHA))
+        orch, runner, _, _ = build(tmp_path, script, review=two_stage_review)
+        assert orch.run(once=True) == 0
+        claude_indexes = [i for i, c in enumerate(runner.calls) if c[0][0] == "claude"]
+        assert len(claude_indexes) == 2  # initial + one correction
+        for i in claude_indexes:
+            assert runner.envs[i] is not None
+            assert runner.envs[i].get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS") == "0"
+
+    def test_bg_wait_env_parent_environment_unchanged(self, tmp_path, monkeypatch):
+        # The child override is composed locally: the parent process
+        # environment keeps its own value untouched.
+        monkeypatch.setenv("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "600000")
+        orch, runner, _, _ = build(tmp_path, happy_script(tmp_path / "repo"))
+        assert orch.run(once=True) == 0
+        claude_index = [i for i, c in enumerate(runner.calls) if c[0][0] == "claude"][0]
+        assert runner.envs[claude_index].get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS") == "0"
+        assert os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS") == "600000"
+
 
 # ===================================================================
 # V2.1: budget envelope
@@ -3073,6 +3244,128 @@ class TestBudgetEnvelope:
         assert all(c[0][0] != "claude" for c in runner.calls)
         assert any("per-call $0.00" in line for line in lines)
 
+    def test_no_caps_no_max_budget_flag_and_telemetry_recorded(self, tmp_path):
+        # V2.2: with neither cap, no --max-budget-usd is passed and issue
+        # selection never stops on cumulative estimated USD; the reported
+        # cost is still parsed, validated, persisted, and reported.
+        policy = make_policy(tmp_path, max_budget_usd=None, total_run_budget_usd=None)
+        orch, runner, _, state_dir = build(
+            tmp_path, happy_script(tmp_path / "repo"), policy=policy
+        )
+        assert orch.run(once=True) == 0
+        claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
+        assert "--max-budget-usd" not in claude_call
+        state = read_state(state_dir)
+        assert state["total_cost_usd"] == 0.42
+        assert state["claude"]["total_cost_usd"] == 0.42
+        assert state["claude"]["session_id"] == "sess_abc123"
+        assert state["stage"] == "ready_for_human"
+
+    def test_total_only_cap_clamps_each_call_to_remaining(self, tmp_path):
+        # V2.2: a total-only cap clamps every call to the remaining total and
+        # therefore passes --max-budget-usd <remaining>.
+        policy = make_policy(tmp_path, max_budget_usd=None, total_run_budget_usd=10.0)
+        orch, runner, _, state_dir = build(
+            tmp_path, happy_script(tmp_path / "repo"), policy=policy
+        )
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "run_state.json").write_text(
+            json.dumps({
+                "run_id": "prior-run-0001",
+                "stage": "selecting",
+                "started_at": "2026-08-15T00:00:00+00:00",
+                "updated_at": "2026-08-15T00:00:00+00:00",
+                "issue_number": None,
+                "head_sha": None,
+                "pr_number": None,
+                "branch": None,
+                "corrections": 0,
+                "session_id": None,
+                "claude": None,
+                "review": None,
+                "evidence": [],
+                "total_cost_usd": 7.5,
+                "interrupted": False,
+            }),
+            encoding="utf-8",
+        )
+        assert orch.run(once=True) == 0
+        claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
+        idx = claude_call.index("--max-budget-usd")
+        assert claude_call[idx + 1] == "2.5"
+
+    def test_per_call_only_cap_passes_flag_without_total_run_cap(self, tmp_path):
+        # Independent optionality: a per-call-only cap is passed as-is and no
+        # cumulative exhaustion stop exists without a total-run cap.
+        policy = make_policy(tmp_path, max_budget_usd=5.0, total_run_budget_usd=None)
+        orch, runner, _, state_dir = build(
+            tmp_path, happy_script(tmp_path / "repo"), policy=policy
+        )
+        assert orch.run(once=True) == 0
+        claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
+        idx = claude_call.index("--max-budget-usd")
+        assert claude_call[idx + 1] == "5"
+        # Reported spend exceeds nothing: no budget-stop, cost still durable.
+        assert read_state(state_dir)["total_cost_usd"] == 0.42
+
+    def test_total_only_budget_exhaustion_stops_cleanly(self, tmp_path):
+        policy = make_policy(tmp_path, max_budget_usd=None, total_run_budget_usd=10.0)
+        orch, runner, lines, state_dir = build(
+            tmp_path, happy_script(tmp_path / "repo"), policy=policy
+        )
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "run_state.json").write_text(
+            json.dumps({
+                "run_id": "prior-run-0001",
+                "stage": "selecting",
+                "started_at": "2026-08-15T00:00:00+00:00",
+                "updated_at": "2026-08-15T00:00:00+00:00",
+                "issue_number": None,
+                "head_sha": None,
+                "pr_number": None,
+                "branch": None,
+                "corrections": 0,
+                "session_id": None,
+                "claude": None,
+                "review": None,
+                "evidence": [],
+                "total_cost_usd": 10.0,
+                "interrupted": False,
+            }),
+            encoding="utf-8",
+        )
+        assert orch.run(once=True) == 0
+        assert all(c[0][0] != "claude" for c in runner.calls)
+        assert any("budget" in line for line in lines)
+
+    def test_cli_override_wins_over_null_policy_caps(self, tmp_path):
+        # CLI/launcher values override nullable policy values; omitted values
+        # fall back to the policy (null = unlimited).
+        policy = make_policy(tmp_path, max_budget_usd=None, total_run_budget_usd=None)
+        orch, runner, _, _ = build(
+            tmp_path, happy_script(tmp_path / "repo"), policy=policy,
+            per_call_budget_usd=3.0,
+        )
+        assert orch.per_call_budget_usd == 3.0
+        assert orch.total_run_budget_usd is None
+        assert orch.run(once=True) == 0
+        claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
+        idx = claude_call.index("--max-budget-usd")
+        assert claude_call[idx + 1] == "3"
+
+    def test_omitted_cli_override_inherits_null_policy_caps(self, tmp_path):
+        policy = make_policy(tmp_path, max_budget_usd=None, total_run_budget_usd=8.0)
+        orch, runner, _, _ = build(
+            tmp_path, happy_script(tmp_path / "repo"), policy=policy
+        )
+        assert orch.per_call_budget_usd is None
+        assert orch.total_run_budget_usd == 8.0
+        assert orch.run(once=True) == 0
+        # Total-only inheritance: the call is clamped to the remaining total.
+        claude_call = [c[0] for c in runner.calls if c[0][0] == "claude"][0]
+        idx = claude_call.index("--max-budget-usd")
+        assert claude_call[idx + 1] == "8"
+
 
 # ===================================================================
 # V2.1: cumulative cost accounting
@@ -3164,6 +3457,130 @@ class TestCostAccounting:
 
 
 # ===================================================================
+# V2.2: terminal reports
+# ===================================================================
+
+class TestTerminalReports:
+    def _reports(self, orch):
+        return sorted(orch.fs.logs_dir.glob(f"report-{orch.run_id}-*.md"))
+
+    def test_blocked_report_is_current_and_never_overwrites_prior(self, tmp_path):
+        # A BLOCKED terminal report is freshly named (never overwrites an
+        # earlier report for the same run) and carries redacted actionable
+        # evidence: run id, issue, stage, exact block reason, validation
+        # evidence, Claude telemetry, and branch/PR/SHA.
+        root = tmp_path / "repo"
+        script = happy_script(root)
+        script[("git", "status", "--porcelain")] = [ok(""), ok(" M app.py")]
+        orch, runner, _, state_dir = build(tmp_path, script)
+        orch.fs.ensure_dirs()
+        stale_path = orch.fs.logs_dir / f"report-{orch.run_id}-01.md"
+        stale_content = "# stale prior outcome: MERGED\n"
+        stale_path.write_text(stale_content, encoding="utf-8")
+        assert orch.run(once=True) == 2
+        reports = self._reports(orch)
+        assert len(reports) == 2  # the stale file plus one fresh report
+        assert stale_path.read_text(encoding="utf-8") == stale_content
+        new_report = reports[-1].read_text(encoding="utf-8")
+        assert "- outcome: blocked" in new_report
+        assert f"- run_id: {orch.run_id}" in new_report
+        assert "- issue: #7" in new_report
+        # The pre-existing draft PR was adopted before the failing check, so
+        # branch/PR/SHA are available and included truthfully.
+        assert "- branch: issue-7-test" in new_report
+        assert f"- head_sha: {SHA}" in new_report
+        assert "- pr: 7" in new_report
+        assert "## Claude invocation" in new_report
+        assert "sess_abc123" in new_report
+        assert "reported total_cost_usd (telemetry): 0.42" in new_report
+        assert "## Validation evidence" in new_report
+        assert "[FAIL] working_tree_clean" in new_report
+        assert "## Block" in new_report
+        assert "deterministic validation failed" in new_report
+        assert "## Recovery guidance (human)" in new_report
+        assert "clear run_state.json" in new_report
+        for key in CLAUDE_ENV_OVERRIDES:
+            assert key not in new_report, key
+
+    def test_report_write_failure_does_not_hide_block_reason(self, tmp_path, monkeypatch):
+        root = tmp_path / "repo"
+        script = happy_script(root)
+        script[("git", "status", "--porcelain")] = [ok(""), ok(" M app.py")]
+        orch, runner, lines, state_dir = build(tmp_path, script)
+
+        def boom():
+            raise OSError("disk full")
+
+        monkeypatch.setattr(orch, "_write_report", boom)
+        assert orch.run(once=True) == 2
+        data = read_state(state_dir)
+        assert data["stage"] == "blocked"
+        block = [e for e in data["evidence"] if e["check"] == "block"][0]
+        assert block["detail"] == "deterministic validation failed"
+        assert any("report write failed" in line for line in lines)
+        assert any("run BLOCKED: deterministic validation failed" in line for line in lines)
+
+    def test_merged_run_writes_report(self, tmp_path):
+        root = tmp_path / "repo"
+        orch, runner, _, _ = build(
+            tmp_path,
+            happy_script(root, merge=True),
+            policy=make_policy(tmp_path, auto_merge=True),
+        )
+        assert orch.run(once=True) == 0
+        reports = self._reports(orch)
+        assert len(reports) == 1
+        text = reports[0].read_text(encoding="utf-8")
+        assert "- outcome: merged" in text
+        assert "## Outcome" in text
+        assert "The PR was merged (normal merge commit)" in text
+        assert f"- run_id: {orch.run_id}" in text
+        assert "[PASS] merge_completed" in text
+        assert "- branch: issue-7-test" in text
+        assert f"- head_sha: {SHA}" in text
+        assert "- pr: 7" in text
+        assert orch._reports_written == 1
+
+    def test_ready_for_human_report_content(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-abcdefghijklm")
+        review, _ = make_review(verdict="APPROVE", sha=SHA)
+        orch, runner, _, _ = build(
+            tmp_path, happy_script(tmp_path / "repo"), review=review
+        )
+        assert orch.run(once=True) == 0
+        reports = self._reports(orch)
+        assert len(reports) == 1
+        text = reports[0].read_text(encoding="utf-8")
+        assert "- outcome: ready_for_human" in text
+        assert "## Next steps (human)" in text
+        assert "sess_abc123" in text
+        assert f"## Project-manager review: APPROVE (head_sha {SHA})" in text
+        # Validation passed, so branch/PR/SHA are available and included.
+        assert "- branch: issue-7-test" in text
+        assert f"- head_sha: {SHA}" in text
+        assert "- pr: 7" in text
+
+    def test_no_work_completion_report(self, tmp_path):
+        root = tmp_path / "repo"
+        script = {
+            **env_script(root),
+            PAUSE_ISSUE_CMD: [ok("[]")],
+            gh_cmd(
+                "issue", "list", "--label", "automation-ready", "--state", "open",
+                "--json", "number,title,body,labels",
+            ): [ok("[]")],
+        }
+        orch, runner, _, _ = build(tmp_path, script)
+        assert orch.run(once=True) == 0
+        reports = self._reports(orch)
+        assert len(reports) == 1
+        text = reports[0].read_text(encoding="utf-8")
+        assert "- outcome: idle" in text
+        assert f"- run_id: {orch.run_id}" in text
+        assert "stopped cleanly without producing a terminal work outcome" in text
+
+
+# ===================================================================
 # V2.1: optional delayed Windows shutdown
 # ===================================================================
 
@@ -3224,11 +3641,23 @@ class TestStartPs1:
         assert "[switch]$ShutdownAfterRun" in start_ps1_text
         assert "[int]$ShutdownDelaySeconds = 120" in start_ps1_text
 
-    def test_continuous_run_requires_explicit_budgets(self, start_ps1_text):
+    def test_continuous_run_without_budgets_is_allowed(self, start_ps1_text):
+        # V2.2: caps are optional — omitted parameters fall through to the
+        # nullable policy values (null = unlimited by the orchestrator).
         assert (
             "a continuous run requires -PerCallBudgetUsd and "
-            "-TotalRunBudgetUsd explicitly" in start_ps1_text
+            "-TotalRunBudgetUsd explicitly" not in start_ps1_text
         )
+        assert "if (-not $perCallGiven -or -not $totalGiven)" not in start_ps1_text
+        assert "$isContinuous" in start_ps1_text  # still used by the shutdown decision
+
+    def test_omitted_budget_params_fall_through_to_policy(self, start_ps1_text):
+        # Only GIVEN budgets are forwarded; an omitted parameter never becomes
+        # a CLI argument, so the orchestrator falls back to the policy value.
+        assert "if ($perCallGiven) { $scriptArgs += \"--per-call-budget-usd\"" in start_ps1_text
+        assert "if ($totalGiven) { $scriptArgs += \"--total-run-budget-usd\"" in start_ps1_text
+        assert "if ($perCallGiven -and -not (Test-PositiveFiniteDouble" in start_ps1_text
+        assert "if ($totalGiven -and -not (Test-PositiveFiniteDouble" in start_ps1_text
 
     def test_budget_values_forwarded_to_orchestrator(self, start_ps1_text):
         assert "--per-call-budget-usd" in start_ps1_text
@@ -3251,12 +3680,14 @@ class TestStartPs1:
         assert "$null -ne $PerCallBudgetUsd" not in start_ps1_text
         assert "$null -ne $TotalRunBudgetUsd" not in start_ps1_text
 
-    def test_continuous_requires_both_given_flags(self, start_ps1_text):
-        assert "if (-not $perCallGiven -or -not $totalGiven)" in start_ps1_text
-        assert (
-            "a continuous run requires -PerCallBudgetUsd and "
-            "-TotalRunBudgetUsd explicitly" in start_ps1_text
-        )
+    def test_caps_remain_optional_params_not_mandatory_switches(self, start_ps1_text):
+        # The launcher must not reintroduce a mandatory-budget gate: both
+        # parameters stay plain optional [double] parameters (no mandatory
+        # attribute, no positional requirement).
+        assert "[double]$PerCallBudgetUsd" in start_ps1_text
+        assert "[double]$TotalRunBudgetUsd" in start_ps1_text
+        assert "[Parameter(Mandatory" not in start_ps1_text
+        assert "a continuous run requires" not in start_ps1_text
 
     def test_shutdown_incompatible_with_once_and_dry_run(self, start_ps1_text):
         assert "$ShutdownAfterRun -and ($Once -or $DryRun)" in start_ps1_text

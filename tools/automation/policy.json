@@ -13,8 +13,8 @@
   "max_issues_per_run": 3,
   "stop_when_queue_empty": true,
   "claude_heartbeat_seconds": 30,
-  "max_budget_usd": 10.0,
-  "total_run_budget_usd": 40.0,
+  "max_budget_usd": null,
+  "total_run_budget_usd": null,
   "idle_sleep_seconds": 300,
   "python_executable": ".venv/Scripts/python.exe",
   "protected_paths": [

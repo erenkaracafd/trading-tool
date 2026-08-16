@@ -1,13 +1,14 @@
-# start.ps1 - Launch the automation orchestrator for trading-tool (V2.1).
+# start.ps1 - Launch the automation orchestrator for trading-tool (V2.2).
 #
 # Resolves the project virtual environment's python.exe and runs the
 # orchestrator as a plain script (no module imports, no cloning, no network
 # besides the orchestrator's own gh/claude/reviewer calls).
 #
 # Usage:
+#   .\tools\automation\start.ps1                  # continuous run, no USD caps
 #   .\tools\automation\start.ps1 -PerCallBudgetUsd 10 -TotalRunBudgetUsd 40
-#   .\tools\automation\start.ps1 -Once         # process one queued issue
-#   .\tools\automation\start.ps1 -DryRun       # read-only plan, no mutations
+#   .\tools\automation\start.ps1 -Once            # process one queued issue
+#   .\tools\automation\start.ps1 -DryRun          # read-only plan, no mutations
 #   .\tools\automation\start.ps1 -PerCallBudgetUsd 10 -TotalRunBudgetUsd 40 `
 #       -ShutdownAfterRun -ShutdownDelaySeconds 120
 #
@@ -17,21 +18,22 @@
 #   2   run ended BLOCKED (manual inspection required)
 #   130 interrupted by Ctrl+C
 #
-# Bounded spend (V2.1):
-#   A real continuous run (no -Once, no -DryRun) MUST receive both
-#   -PerCallBudgetUsd and -TotalRunBudgetUsd explicitly. Both must be finite
-#   positive numbers and -PerCallBudgetUsd must not exceed
-#   -TotalRunBudgetUsd. -Once keeps backward compatibility: the per-call
-#   budget comes from the parameter when given, otherwise from the checked-in
-#   non-null policy value (still validated positive). -DryRun needs no
-#   budgets. Explicit values are passed through to the orchestrator; omitted
-#   values are left unset so the orchestrator falls back to the policy.
+# Optional estimated-USD caps (V2.2):
+#   -PerCallBudgetUsd / -TotalRunBudgetUsd are OPTIONAL. When given they must
+#   be finite positive numbers and -PerCallBudgetUsd must not exceed
+#   -TotalRunBudgetUsd. When omitted, the values are left unset so the
+#   orchestrator falls back to the (nullable) policy values; a null policy
+#   value means "unlimited by the orchestrator" and no --max-budget-usd is
+#   passed to Claude. Reported total_cost_usd remains fail-closed telemetry
+#   (list-price estimation, not provider invoice certainty). Explicit values
+#   are passed through to the orchestrator; omitted values are never turned
+#   into CLI arguments.
 #
 #   NOTE: an unbound [double] parameter is 0.0 in PowerShell, not $null, so
 #   "was the parameter given?" is detected with $PSBoundParameters, never by
 #   comparing the value to $null.
 #
-# Optional delayed Windows shutdown (V2.1):
+# Optional delayed Windows shutdown (V2.2):
 #   -ShutdownAfterRun is opt-in (default off) and incompatible with -Once and
 #   -DryRun. -ShutdownDelaySeconds must be a bounded positive integer
 #   (1..86400; default 120). Shutdown is scheduled ONLY after the continuous
@@ -82,15 +84,8 @@ function Test-PositiveFiniteDouble {
 $perCallGiven = $PSBoundParameters.ContainsKey('PerCallBudgetUsd')
 $totalGiven = $PSBoundParameters.ContainsKey('TotalRunBudgetUsd')
 
-$isContinuous = -not ($Once -or $DryRun)
-if ($isContinuous) {
-    if (-not $perCallGiven -or -not $totalGiven) {
-        Write-Error "start.ps1: a continuous run requires -PerCallBudgetUsd and -TotalRunBudgetUsd explicitly"
-        exit 1
-    }
-}
-# Validate only values that were actually given; -Once/-DryRun may omit the
-# budgets and fall back to the checked-in policy value.
+# Optional caps: omitted parameters fall through to the (nullable) policy
+# values in policy.json. Validate only values that were actually given.
 if ($perCallGiven -and -not (Test-PositiveFiniteDouble $PerCallBudgetUsd)) {
     Write-Error "start.ps1: -PerCallBudgetUsd must be a finite positive number"
     exit 1
@@ -103,6 +98,9 @@ if ($perCallGiven -and $totalGiven -and $PerCallBudgetUsd -gt $TotalRunBudgetUsd
     Write-Error "start.ps1: -PerCallBudgetUsd must not exceed -TotalRunBudgetUsd"
     exit 1
 }
+
+# Continuous = no -Once and no -DryRun; used only by the shutdown decision.
+$isContinuous = -not ($Once -or $DryRun)
 
 $repoPath = [System.IO.Path]::GetFullPath($Repo)
 if (-not (Test-Path -LiteralPath $repoPath -PathType Container)) {
