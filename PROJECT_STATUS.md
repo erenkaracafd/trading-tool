@@ -124,7 +124,9 @@
 - Offline characterization through Phase 2A6B:
   `tests/test_multi_market_characterization.py` (2A6A) and
   `tests/test_multi_market_discovery_characterization.py` (2A6B).
-- Automation V2 bounded unattended queue: `tools/automation/`.
+- Automation V2.2 unattended queue: `tools/automation/` (optional estimated-USD
+  caps, stale-queue revalidation, background-agent wait handling,
+  all-terminal-outcome reporting).
 
 ## Current providers and capability boundaries
 
@@ -198,14 +200,41 @@ explicit planning decision (issue or ADR) before implementation may begin.
 ## Automation V2 operating summary
 
 The repository runs a bounded unattended issue-to-PR queue — see
-[`tools/automation/README.md`](tools/automation/README.md) for full mechanics:
+[`tools/automation/README.md`](tools/automation/README.md) for full mechanics.
+Automation V2.1 is merged (PR #23: Pro-only model pin, bounded spend per run,
+optional shutdown). Automation V2.2 (issue #38) refines the workflow
+mechanics — no trading behavior, architectural authority, or provider behavior
+changes:
 
-- Automation V2.1 is merged (PR #23): Pro-only model pin, bounded spend per run,
-  optional shutdown.
+- Estimated-USD caps are optional: `max_budget_usd` and `total_run_budget_usd`
+  each accept `null` (= unlimited by the orchestrator) independently, and no
+  `--max-budget-usd` is passed to Claude when no effective per-call cap
+  exists. Reported `total_cost_usd` is always parsed, validated, persisted,
+  and reported as telemetry — list-price estimation, **not** provider invoice
+  certainty — even with no caps configured. Execution remains bounded
+  regardless of caps: the wall-clock timeout, max turns, max issues per run,
+  API balance, pause controls, and the reviewer/deterministic merge gates all
+  stay active; "unlimited by the orchestrator" never means unlimited
+  execution.
+- Stale-queue race protection: the selected issue's exact state is re-fetched
+  immediately before the Claude invocation; a closed or de-labelled issue is
+  skipped without BLOCKED and excluded from the rest of that run.
+- Every owned `claude -p` child sets
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` so a Claude background-agent wait
+  cannot extend the run past the authoritative `claude_timeout_seconds`.
+- Every terminal outcome (MERGED, READY_FOR_HUMAN, BLOCKED, and clean no-work
+  completions) writes a fresh redacted `report-<run_id>-<nn>.md` with unique
+  naming; a BLOCKED report includes the run id, the selected issue (when
+  any), the stage, the exact redacted block reason, validation evidence, and
+  Claude session/exit/turn/cost telemetry when available.
+
+Standing automation properties (unchanged):
+
 - Only issues labelled `automation-ready` are selected, lowest-numbered first.
 - Work is bounded: `max_issues_per_run = 3`, stops when the queue is empty or paused.
 - Fail-closed by design: dirty tree, missing tools, ambiguous state, or any validation
-  failure → `BLOCKED`, never a partial approval.
+  failure → `BLOCKED`, never a partial approval. Exit code 0 alone is never
+  completion.
 - Mandatory gates: built-in `trading-reviewer` `APPROVE`, full pytest suite,
   `compileall`, `trades.json` SHA-256 vs the protected hash, and an unchanged head SHA
   immediately before merge.

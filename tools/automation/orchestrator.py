@@ -6,7 +6,7 @@ the resulting branch and draft PR, optionally requests a SHA-bound
 project-manager review (OpenAI Responses API), and either stops at
 READY_FOR_HUMAN or merges behind explicit policy gates.
 
-Automation V2.1 envelope:
+Automation V2.2 envelope:
 - Pro-only model pin: every `claude -p` invocation passes
   ``--model <primary_model>`` and a dedicated child environment that overrides
   every model-selection variable (no fallback model). The terminal result's
@@ -14,12 +14,32 @@ Automation V2.1 envelope:
   the forbidden substring (case-insensitive) blocks; missing/malformed
   evidence blocks too. The exact installed Claude Code result schema carries
   ``modelUsage``, so evidence is available and mandatory.
-- Bounded spend: a positive finite per-call budget and a positive finite
-  total-run budget are mandatory. ``--max-budget-usd`` is always passed and
-  clamped to the remaining total-run budget; cumulative spend (Claude's
-  reported ``total_cost_usd`` — the automation's enforcement/accounting
-  signal, not provider invoice certainty) is persisted in durable state and
-  stops the run cleanly before a new issue when exhausted.
+- Optional estimated-USD caps: ``max_budget_usd`` / ``total_run_budget_usd``
+  may be null or omitted, meaning "unlimited by the orchestrator". With no
+  effective per-call cap, ``--max-budget-usd`` is NOT passed to Claude; with
+  a total-run cap each call may be clamped to the remaining total and pass
+  ``--max-budget-usd <remaining>``. Claude's reported ``total_cost_usd`` is
+  still parsed, validated (malformed/non-finite/negative is fail-closed),
+  persisted, logged, and reported as telemetry — the automation's
+  enforcement/accounting signal, not provider invoice certainty. A supplied
+  cap must be positive and finite; when both are supplied the per-call cap
+  must not exceed the total-run cap.
+- Stale-queue race protection: an in-memory set of issue numbers merged during
+  the current run is never selected again, and the selected issue's exact
+  state is re-fetched (repo-anchored ``gh issue view <n> --json state,labels``)
+  immediately before invoking Claude. An issue that is no longer OPEN or no
+  longer carries the queue label is skipped WITHOUT BLOCKED and the next
+  eligible issue is selected (lowest-numbered first); a malformed or
+  ambiguous direct response blocks.
+- Claude Code background agents: the dedicated child environment sets
+  ``CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`` so print-mode background
+  subagents are not terminated by the default 600s wait ceiling;
+  ``claude_timeout_seconds`` remains the authoritative hard wall-clock bound.
+- Terminal reports: every terminal outcome (MERGED, READY_FOR_HUMAN, BLOCKED,
+  and clean no-work completion where state exists) writes a fresh, uniquely
+  named, redacted ``report-*.md``; a prior report is never overwritten or
+  misidentified, and a report-write failure is logged without hiding the
+  original block reason.
 - Optional delayed Windows shutdown is decided by ``start.ps1`` after the
   orchestrator exits (exit 0 or 2 may schedule; 130 and 1 never do); the pure
   ``shutdown_plan`` helper mirrors that rule for offline testing.
@@ -184,8 +204,8 @@ class Policy:
     primary_model: str
     auxiliary_model: str
     forbidden_model_substring: str
-    max_budget_usd: float
-    total_run_budget_usd: float
+    max_budget_usd: Optional[float]
+    total_run_budget_usd: Optional[float]
     reviewer_model: Optional[str] = None
 
     @classmethod
@@ -220,8 +240,6 @@ class Policy:
             "primary_model": str,
             "auxiliary_model": str,
             "forbidden_model_substring": str,
-            "max_budget_usd": (int, float),
-            "total_run_budget_usd": (int, float),
         }
         for key, typ in required.items():
             if key not in data:
@@ -282,19 +300,28 @@ class Policy:
             raise ConfigError(
                 "policy auxiliary_model must not contain the forbidden model substring"
             )
-        # Bounded spend: both budgets are required, positive, and finite; the
-        # per-call budget must not exceed the total-run budget.
-        budget = data["max_budget_usd"]
-        total_run = data["total_run_budget_usd"]
-        if not math.isfinite(float(budget)) or budget <= 0:
-            raise ConfigError(
-                "policy max_budget_usd must be a finite number > 0"
-            )
-        if not math.isfinite(float(total_run)) or total_run <= 0:
-            raise ConfigError(
-                "policy total_run_budget_usd must be a finite number > 0"
-            )
-        if budget > total_run:
+        # Optional estimated-USD caps (V2.2): null/omitted means "unlimited by
+        # the orchestrator". A supplied cap must be a positive finite number
+        # and, when both caps are supplied, the per-call cap must not exceed
+        # the total-run cap.
+        budget = data.get("max_budget_usd")
+        total_run = data.get("total_run_budget_usd")
+        for key, value in (("max_budget_usd", budget), ("total_run_budget_usd", total_run)):
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                raise ConfigError(
+                    f"policy key {key!r} has wrong type: {type(value).__name__}"
+                )
+            if (
+                not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or value <= 0
+            ):
+                raise ConfigError(
+                    f"policy {key} must be a finite number > 0 or null (unlimited)"
+                )
+        if budget is not None and total_run is not None and budget > total_run:
             raise ConfigError(
                 "policy max_budget_usd must not exceed total_run_budget_usd"
             )
@@ -1121,7 +1148,7 @@ class Orchestrator:
         self.state: Dict[str, Any] = self._fresh_state()
         self._log_file: Optional[Any] = None
         # Effective budgets: CLI/launcher overrides win; the policy provides
-        # the required checked-in defaults.
+        # the checked-in defaults (null = unlimited by the orchestrator).
         self.per_call_budget_usd = (
             policy.max_budget_usd
             if per_call_budget_usd is None
@@ -1132,6 +1159,13 @@ class Orchestrator:
             if total_run_budget_usd is None
             else total_run_budget_usd
         )
+        # Stale-queue race protection: in-memory per-run sets so a stale
+        # queue-list response can never re-select an issue this run already
+        # merged or already revalidated as no longer eligible.
+        self._merged_issue_numbers: set = set()
+        self._revalidated_ineligible: set = set()
+        # Number of terminal-outcome reports written by this run so far.
+        self._reports_written = 0
 
     # -- state helpers ------------------------------------------------------
 
@@ -1186,6 +1220,9 @@ class Orchestrator:
         except StateTransitionError:
             self.state["stage"] = RunState.BLOCKED.value
             self._persist_state()
+        # Every terminal outcome gets a fresh report; a write failure is
+        # logged but never hides the original block reason.
+        self._write_report_safely()
         self._log(f"BLOCKED: {reason}")
         raise RunBlocked(reason)
 
@@ -1391,21 +1428,30 @@ class Orchestrator:
 
     # -- main loop ----------------------------------------------------------
 
-    def _remaining_run_budget(self) -> float:
-        """Positive total-run budget still available for claude calls."""
+    def _remaining_run_budget(self) -> Optional[float]:
+        """Estimated USD still available under the total-run cap.
+
+        Returns None when no total-run cap is configured (unlimited by the
+        orchestrator).
+        """
+        if self.total_run_budget_usd is None:
+            return None
         return self.total_run_budget_usd - (self.state.get("total_cost_usd") or 0.0)
 
     def _validate_effective_budgets(self) -> None:
-        """Refuse to start a real run without valid, finite, positive budgets.
+        """Refuse to start a real run with invalid effective budget values.
 
-        Missing or invalid effective budgets are a startup failure (exit 1),
-        never a silent default; the per-call budget must not exceed the
-        total-run budget. ``--dry-run`` deliberately skips this gate.
+        ``None`` is the valid "unlimited by the orchestrator" value. Any
+        supplied budget must be a positive finite number and, when both are
+        supplied, the per-call budget must not exceed the total-run budget.
+        ``--dry-run`` deliberately skips this gate.
         """
         for label, value in (
             ("per-call", self.per_call_budget_usd),
             ("total-run", self.total_run_budget_usd),
         ):
+            if value is None:
+                continue
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
@@ -1413,10 +1459,14 @@ class Orchestrator:
                 or value <= 0
             ):
                 raise StartupError(
-                    f"effective {label} budget missing or invalid: "
-                    "must be a finite number > 0"
+                    f"effective {label} budget invalid: "
+                    "must be a finite number > 0 (or null for unlimited)"
                 )
-        if self.per_call_budget_usd > self.total_run_budget_usd:
+        if (
+            self.per_call_budget_usd is not None
+            and self.total_run_budget_usd is not None
+            and self.per_call_budget_usd > self.total_run_budget_usd
+        ):
             raise StartupError(
                 "effective per-call budget must not exceed the total-run budget"
             )
@@ -1439,7 +1489,11 @@ class Orchestrator:
                 self._loop(once)
             except StopRun as exc:
                 self._print(str(exc))
-                return 0
+            # A clean completion that never produced a terminal report (queue
+            # empty, pause, budget-exhausted stop) still gets one; a run that
+            # already reported a terminal outcome does not overwrite it.
+            if self._reports_written == 0:
+                self._write_report_safely()
             return 0
         except RunBlocked as exc:
             self._print(f"run BLOCKED: {exc}")
@@ -1469,7 +1523,8 @@ class Orchestrator:
     def _loop(self, once: bool) -> None:
         processed = 0
         while True:
-            if self._remaining_run_budget() <= 0:
+            remaining = self._remaining_run_budget()
+            if remaining is not None and remaining <= 0:
                 self._log(
                     "total-run budget exhausted "
                     f"(spent ${self.state.get('total_cost_usd') or 0.0:.2f} of "
@@ -1495,6 +1550,24 @@ class Orchestrator:
                 if once or self.policy.stop_when_queue_empty:
                     return
                 self._sleep()
+                continue
+            # Stale-queue race protection: immediately before invoking Claude,
+            # re-fetch the selected issue's exact state. A closed or
+            # de-labelled issue is skipped WITHOUT BLOCKED and the next
+            # eligible issue is selected; a malformed/ambiguous response is
+            # fail-closed (BLOCKED).
+            try:
+                still_queued = self._issue_still_queued(issue.number)
+            except SelectionError as exc:
+                self._block(f"selected issue revalidation failed: {exc}")
+            if not still_queued:
+                self._revalidated_ineligible.add(issue.number)
+                self._log(
+                    f"issue #{issue.number} is no longer OPEN or no longer "
+                    f"carries the {self.policy.queue_label!r} label; skipping "
+                    "without BLOCKED and reselecting the next eligible issue"
+                )
+                self._transition(RunState.IDLE)
                 continue
             self._process_issue(issue)
             if self.stage() == RunState.MERGED:
@@ -1548,7 +1621,9 @@ class Orchestrator:
     def _select_issue(self) -> Tuple[Optional[Issue], str]:
         """Return the lowest-numbered open issue with the queue label.
 
-        ``status`` is one of "selected", "empty", "pause".
+        ``status`` is one of "selected", "empty", "pause". Issues merged (or
+        already revalidated as ineligible) during this run are excluded, so a
+        stale queue-list response can never re-select them.
         """
         if self.fs.exists(self.pause_path):
             self._log("pause requested: PAUSE file present")
@@ -1567,12 +1642,59 @@ class Orchestrator:
             "--json", "number,title,body,labels",
             timeout=self.policy.claude_timeout_seconds,
         )
-        issues = self._parse_issue_list(result)
+        issues = [
+            item
+            for item in self._parse_issue_list(result)
+            if item.number not in self._merged_issue_numbers
+            and item.number not in self._revalidated_ineligible
+        ]
         if not issues:
             return None, "empty"
         issue = min(issues, key=lambda item: item.number)
         self._log(f"selected queued issue #{issue.number}: {issue.title}")
         return issue, "selected"
+
+    def _issue_still_queued(self, number: int) -> bool:
+        """Exact-state revalidation of the selected issue, immediately before
+        the Claude invocation.
+
+        Repo-anchored ``gh issue view <n> --json state,labels`` must return an
+        explicit OPEN issue that still carries the queue label. True only for
+        that exact state; a non-OPEN state or a missing queue label returns
+        False (the caller skips without BLOCKED and reselects). Any failed
+        call or malformed/ambiguous response raises ``SelectionError`` so the
+        caller fails closed (BLOCKED) — never guessed.
+        """
+        result = self.gh.run(
+            "issue", "view", str(number), "--json", "state,labels",
+            timeout=self.policy.claude_timeout_seconds,
+        )
+        if not result.ok():
+            raise SelectionError(
+                f"gh issue view {number} failed (exit {result.returncode}): "
+                f"{(result.stderr or result.stdout).strip()[:200]}"
+            )
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as exc:
+            raise SelectionError(
+                "gh issue view returned non-JSON output"
+            ) from exc
+        if not isinstance(data, dict):
+            raise SelectionError("gh issue view did not return a JSON object")
+        state = data.get("state")
+        labels = data.get("labels")
+        if not isinstance(state, str) or not state:
+            raise SelectionError(
+                "gh issue view response missing a valid string state"
+            )
+        if not isinstance(labels, list):
+            raise SelectionError(
+                "gh issue view response missing a list labels field"
+            )
+        if state != "OPEN" or self.policy.queue_label not in _label_names(labels):
+            return False
+        return True
 
     def _parse_issue_list(self, result: CommandResult) -> List[Issue]:
         if not result.ok():
@@ -1643,6 +1765,10 @@ class Orchestrator:
         Every model-selection variable this setup uses is pinned to the
         policy's primary/auxiliary models; the parent ``os.environ`` is copied,
         never mutated. No fallback model is configured.
+        ``CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`` disables Claude Code print
+        mode's default 600s background-subagent wait ceiling so background
+        agents are bounded only by the orchestrator's own
+        ``claude_timeout_seconds`` hard wall-clock timeout.
         """
         auxiliary = self.policy.auxiliary_model
         return {
@@ -1653,6 +1779,7 @@ class Orchestrator:
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": auxiliary,
             "ANTHROPIC_SMALL_FAST_MODEL": auxiliary,
             "CLAUDE_CODE_SUBAGENT_MODEL": auxiliary,
+            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0",
         }
 
     def _account_cost(self, stream: ClaudeStreamResult) -> None:
@@ -1694,20 +1821,25 @@ class Orchestrator:
                 "them in place:"
                 + "".join(f"\n- {b}" for b in blockers)
             )
-        # Bounded spend: never begin a call with no positive budget remaining;
-        # clamp the per-call cap to the remaining total-run budget.
+        # Optional estimated-USD caps: with no caps the call is not budget
+        # limited by the orchestrator. With a total-run cap, never begin a
+        # call with no positive budget remaining. With both caps, clamp the
+        # per-call cap to the remaining total; with a total-only cap, each
+        # call is clamped to the remaining total.
         remaining = self._remaining_run_budget()
-        if remaining <= 0:
+        if remaining is not None and remaining <= 0:
             raise StopRun(
                 "total-run budget exhausted "
                 f"(spent ${self.state.get('total_cost_usd') or 0.0:.2f} of "
                 f"${self.total_run_budget_usd:.2f}); stopping cleanly"
             )
-        cap = min(self.per_call_budget_usd, remaining)
-        if cap <= 0:
-            raise StopRun(
-                "no positive budget remains for a claude call; stopping cleanly"
-            )
+        cap: Optional[float] = None
+        if self.per_call_budget_usd is not None:
+            cap = self.per_call_budget_usd
+            if remaining is not None:
+                cap = min(cap, remaining)
+        elif remaining is not None:
+            cap = remaining
         args = [
             "claude", "-p", prompt,
             "--permission-mode", self.policy.permission_mode,
@@ -1715,13 +1847,17 @@ class Orchestrator:
             "--verbose",
             "--max-turns", str(self.policy.max_turns),
             "--model", self.policy.primary_model,
-            "--max-budget-usd", _render_budget(cap),
         ]
+        if cap is not None:
+            args += ["--max-budget-usd", _render_budget(cap)]
         env = self._claude_env()
+        budget_note = (
+            f"call budget ${cap:.2f}" if cap is not None else "no estimated-USD cap"
+        )
         self._log(
             f"invoking claude (timeout {self.policy.claude_timeout_seconds}s, "
             f"max_turns {self.policy.max_turns}, model {self.policy.primary_model}, "
-            f"call budget ${cap:.2f}, cumulative spend "
+            f"{budget_note}, cumulative spend "
             f"${self.state.get('total_cost_usd') or 0.0:.2f})"
         )
         started = time.monotonic()
@@ -2108,7 +2244,6 @@ class Orchestrator:
         verdict: Optional[str],
         review_requested: bool,
     ) -> None:
-        del issue  # identifiers are recorded in state; unused here
         self._transition(RunState.MERGE_GATING)
 
         protected = [f for f in v.pr.files if _is_protected(f, self.policy.protected_paths)]
@@ -2260,8 +2395,12 @@ class Orchestrator:
         except AutomationError as exc:
             self._block(f"post-merge sync failed: {exc}")
         self._evidence("merge_completed", True, f"PR #{v.pr.number} merged (normal merge commit)")
+        # Stale-queue race protection: never select this issue again during
+        # the current run, even if a later queue-list response is stale.
+        self._merged_issue_numbers.add(issue.number)
         self._transition(RunState.MERGED)
         self._log(f"merged PR #{v.pr.number}; local main updated via ff-only pull")
+        self._write_report_safely()
 
     def _local_head_sha(self) -> str:
         try:
@@ -2335,26 +2474,66 @@ class Orchestrator:
     def _finish_ready(self, reason: str) -> None:
         self._evidence("merge_gate", False, reason)
         self._transition(RunState.READY_FOR_HUMAN)
-        self._write_report()
+        self._write_report_safely()
         self._log(f"READY_FOR_HUMAN: {reason}")
 
+    def _write_report_safely(self) -> None:
+        """Write the current terminal-outcome report.
+
+        A report-write failure is logged and never hides the original
+        terminal reason: BLOCKED still blocks, READY_FOR_HUMAN/MERGED/no-work
+        completions still reach their terminal state (all evidence remains in
+        ``run_state.json``).
+        """
+        try:
+            self._write_report()
+        except Exception as exc:
+            self._log(f"report write failed: {_reviewer.redact(str(exc))}")
+
     def _write_report(self) -> None:
+        """Write a current redacted human-readable report for this run's
+        terminal outcome.
+
+        Every terminal outcome (MERGED, READY_FOR_HUMAN, BLOCKED) and a clean
+        no-work completion produce a report. Each write gets a unique file
+        name (``report-<run_id>-<n>.md`` with ``n`` = highest existing suffix
+        for this run + 1), so a prior report — from this run or an earlier
+        one — is never overwritten or misidentified.
+        """
         s = self.state
+        stage = s.get("stage")
         lines = [
             "# Automation run report",
             "",
             f"- run_id: {s['run_id']}",
-            f"- stage: {s['stage']}",
-            f"- issue: #{s['issue_number']}",
-            f"- branch: {s['branch']}",
-            f"- head_sha: {s['head_sha']}",
-            f"- pr: #{s['pr_number']}",
+            f"- outcome: {stage}",
             f"- started: {s['started_at']}",
-            f"- cumulative spend: ${s.get('total_cost_usd') or 0.0}",
-            "",
-            "## Validation evidence",
         ]
-        for entry in s["evidence"]:
+        if s.get("issue_number") is not None:
+            lines.append(f"- issue: #{s['issue_number']}")
+        for key, label in (
+            ("branch", "branch"),
+            ("head_sha", "head_sha"),
+            ("pr_number", "pr"),
+        ):
+            value = s.get(key)
+            if value is not None:
+                lines.append(f"- {label}: {value}")
+        lines.append(f"- cumulative spend: ${s.get('total_cost_usd') or 0.0:.2f}")
+        claude = s.get("claude")
+        if claude:
+            lines.append("")
+            lines.append("## Claude invocation")
+            lines.append(f"- exit_code: {claude.get('exit_code')}")
+            lines.append(f"- duration_seconds: {claude.get('duration_seconds')}")
+            lines.append(f"- session_id: {claude.get('session_id')}")
+            lines.append(
+                f"- reported total_cost_usd (telemetry): {claude.get('total_cost_usd')}"
+            )
+            lines.append(f"- num_turns: {claude.get('num_turns')}")
+        lines.append("")
+        lines.append("## Validation evidence")
+        for entry in s.get("evidence", []):
             mark = "PASS" if entry.get("passed") else "FAIL"
             lines.append(f"- [{mark}] {entry.get('check')}: {entry.get('detail')}")
         review = s.get("review")
@@ -2364,18 +2543,67 @@ class Orchestrator:
                 f"## Project-manager review: {review.get('verdict')} "
                 f"(head_sha {review.get('head_sha')})"
             )
-        lines.append("")
-        lines.append("## Next steps (human)")
-        lines.append(
-            "- Review the draft PR locally or on GitHub; run the independent "
-            "trading-reviewer if needed, then merge or close it."
-        )
-        lines.append(
-            "- To restart unattended processing after the PR is merged (or closed), "
-            "clear run_state.json (or let resume detect the merged PR)."
-        )
-        path = self.fs.logs_dir / f"report-{s['run_id']}.md"
+        if stage == RunState.BLOCKED.value:
+            reason = next(
+                (
+                    e.get("detail")
+                    for e in reversed(s.get("evidence", []))
+                    if e.get("check") == "block"
+                ),
+                "unknown",
+            )
+            lines.append("")
+            lines.append("## Block")
+            lines.append(f"- reason: {reason}")
+            lines.append("")
+            lines.append("## Recovery guidance (human)")
+            lines.append(
+                "- Inspect the run log and this report, fix the cause, then "
+                "clear run_state.json (or let resume detect a merged/closed "
+                "PR) to restart unattended processing."
+            )
+            lines.append(
+                "- Merge or close any leftover draft PR manually; never "
+                "stash, reset, clean, overwrite, or force-push."
+            )
+        elif stage == RunState.READY_FOR_HUMAN.value:
+            lines.append("")
+            lines.append("## Next steps (human)")
+            lines.append(
+                "- Review the draft PR locally or on GitHub; run the independent "
+                "trading-reviewer if needed, then merge or close it."
+            )
+            lines.append(
+                "- To restart unattended processing after the PR is merged (or closed), "
+                "clear run_state.json (or let resume detect the merged PR)."
+            )
+        elif stage == RunState.MERGED.value:
+            lines.append("")
+            lines.append("## Outcome")
+            lines.append(
+                "- The PR was merged (normal merge commit); local main was "
+                "updated via ff-only pull. The run continues with the next "
+                "queued issue."
+            )
+        else:
+            lines.append("")
+            lines.append("## Outcome")
+            lines.append(
+                "- The run stopped cleanly without producing a terminal work "
+                "outcome (queue empty, paused, budget-exhausted, or run "
+                "limit reached)."
+            )
+        run_id = str(s["run_id"])
+        seq = 0
+        suffix = re.compile(rf"report-{re.escape(run_id)}-(\d+)\.md")
+        for path in Path(self.fs.logs_dir).glob("report-*.md"):
+            match = suffix.fullmatch(path.name)
+            if match:
+                seq = max(seq, int(match.group(1)))
+        seq += 1
+        path = self.fs.logs_dir / f"report-{run_id}-{seq:02d}.md"
         self.fs.atomic_write_text(path, _reviewer.redact("\n".join(lines) + "\n"))
+        self._reports_written += 1
         self._log(f"report written: {path}")
 
     # -- dry run --------------------------------------------------------------
@@ -2403,18 +2631,35 @@ class Orchestrator:
         self._print(f"queued issue: #{issue.number} - {issue.title}")
         self._print("plan:")
         self._print("  1. switch to main and `git pull --ff-only origin main`")
+        if self.per_call_budget_usd is None:
+            cap_flag = ""
+            cap_note = "no estimated-USD cap"
+        else:
+            cap_flag = (
+                f" --max-budget-usd {_render_budget(self.per_call_budget_usd)}"
+            )
+            cap_note = "estimated-USD cap applied"
         self._print(
             f"  2. invoke `claude -p 'Run the /work-issue skill for issue {issue.number}.' "
             f"--permission-mode {self.policy.permission_mode} --output-format stream-json "
             f"--verbose --max-turns {self.policy.max_turns} "
-            f"--model {self.policy.primary_model} "
-            f"--max-budget-usd {_render_budget(self.per_call_budget_usd)}` "
-            "(Pro-only model pin + clamped per-call budget; never unlimited)"
+            f"--model {self.policy.primary_model}"
+            f"{cap_flag}` (Pro-only model pin; {cap_note})"
+        )
+        per_text = (
+            f"${self.per_call_budget_usd:.2f}"
+            if self.per_call_budget_usd is not None
+            else "unlimited (no cap)"
+        )
+        total_text = (
+            f"${self.total_run_budget_usd:.2f}"
+            if self.total_run_budget_usd is not None
+            else "unlimited (no cap)"
         )
         self._print(
-            f"budgets: per-call ${self.per_call_budget_usd:.2f}, "
-            f"total-run ${self.total_run_budget_usd:.2f} "
-            "(claude-reported total_cost_usd is the enforcement signal)"
+            f"budgets: per-call {per_text}, total-run {total_text} "
+            "(claude-reported total_cost_usd is telemetry/list-price "
+            "estimation, not provider invoice certainty)"
         )
         self._print(
             "  3. validate: branch/clean tree/upstream/draft PR with 'Closes #"
@@ -2468,11 +2713,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument(
         "--per-call-budget-usd", type=float, default=None,
-        help="per-Claude-call budget cap in USD (overrides policy.max_budget_usd)",
+        help="per-Claude-call estimated-USD cap; omitted = policy value "
+        "(null policy value = unlimited by the orchestrator)",
     )
     parser.add_argument(
         "--total-run-budget-usd", type=float, default=None,
-        help="total-run budget in USD (overrides policy.total_run_budget_usd)",
+        help="total-run estimated-USD cap; omitted = policy value "
+        "(null policy value = unlimited by the orchestrator)",
     )
     args = parser.parse_args(argv)
 
