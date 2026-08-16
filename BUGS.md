@@ -5,13 +5,17 @@ inspection. No entry represents an assumption.
 
 ## Verification checkpoint (documentation only)
 
-- **Last verified:** 2026-08-14, `main` at `25feef643df7a3200adcb1ad4e12988cb7c2e3f0`
-  (1165 tests passing).
-- **Mode:** documentation-only re-verification (Issue #20). No bug or behavior was
+- **Last verified:** 2026-08-16, `main` at `54c534a0a847d466c94450e69d78d73299460b37`
+  (1544 tests passing).
+- **Mode:** documentation-only re-verification (Issue #40). No bug or behavior was
   fixed or changed.
 - Every entry below was re-checked against the current code and its referenced test(s);
   all remain valid at this checkpoint. No entry was found fixed or superseded, so none
   was removed and no disposition was recorded.
+- D4 check against the 2A8C slice: the new Multi-market daily analysis section
+  (`trade_tool/streamlit_app.py`, added by PR #37) is separate code that never calls
+  `gather_sentiment`, `evaluate_and_trade_all`, or `TradeExecutor`; the legacy
+  crypto-panel `_scan` caching described in D4 is unchanged at this commit.
 - Locations now use **stable module + class/function references** instead of fragile
   monolith-era line numbers.
 - Deterministic bug fixes listed here remain **Phase 2B** work (ARCHITECTURE.md §17);
@@ -58,7 +62,7 @@ inspection. No entry represents an assumption.
 
 ## Runtime Dependency Note
 
-Verified 2026-08-14: the repository still has no `requirements.txt` or equivalent
+Verified 2026-08-16: the repository still has no `requirements.txt` or equivalent
 (no `pyproject.toml`, `setup.py`, or `Pipfile`); only `requirements-dev.txt`
 (`pytest`, `pytest-cov`) exists. Runtime dependencies are discovered during test
 setup:
