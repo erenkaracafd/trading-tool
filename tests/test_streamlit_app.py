@@ -65,6 +65,34 @@ class _MockSessionState(dict):
             raise AttributeError(key)
 
 
+# Real primitive values for every StrategyConfig field the app reads.  The
+# seven signal-affecting fields (Phase 2B3, issue #44) are validated by
+# ScanConfigKey.from_config, so a bare MagicMock attribute (a MagicMock, not
+# an int/float) would raise ValueError.
+_DEFAULT_CFG_VALUES = {
+    "stop_loss_pct": 2.0,
+    "take_profit_pct": 5.0,
+    "max_concurrent_positions": 4,
+    "allocation_per_trade": 250.0,
+    "enable_sentiment_filter": True,
+    "sentiment_reject_threshold": 0.2,
+    "initial_cash": 1000.0,
+    "rsi_period": 14,
+    "rsi_oversold": 35.0,
+    "rsi_overbought": 70.0,
+    "macd_fast": 12,
+    "macd_slow": 26,
+    "macd_signal": 9,
+    "sma_period": 200,
+}
+
+# The seven signal-affecting fields only (Phase 2B3, issue #44).
+_SIGNAL_FIELDS = {name: _DEFAULT_CFG_VALUES[name] for name in (
+    "rsi_period", "rsi_oversold", "rsi_overbought",
+    "macd_fast", "macd_slow", "macd_signal", "sma_period",
+)}
+
+
 def _make_mock_streamlit_module():
     """Build a mock streamlit module.
 
@@ -197,15 +225,23 @@ def _run_with_mocks(st, go, **overrides):
              patch("trade_tool.streamlit_app.run_instrument_scan",
                    return_value=overrides.get("run_instrument_scan", ({}, {}))) as mock_ris:
 
-            mock_cfg = MagicMock()
-            mock_cfg.stop_loss_pct = 2.0
-            mock_cfg.take_profit_pct = 5.0
-            mock_cfg.max_concurrent_positions = 4
-            mock_cfg.allocation_per_trade = 250.0
-            mock_cfg.enable_sentiment_filter = True
-            mock_cfg.sentiment_reject_threshold = 0.2
-            mock_cfg.initial_cash = 1000.0
-            mock_sc.return_value = mock_cfg
+            # Each StrategyConfig() call yields a fresh instance with real
+            # primitive values.  The session cfg (first instance) is
+            # ``mocks["cfg"]``; ScanConfigKey.to_config() inside the cached
+            # scan constructs its own instance, mirroring production where
+            # the scan config is derived from the immutable cache key.
+            cfg_values = dict(_DEFAULT_CFG_VALUES)
+            cfg_values.update(overrides.get("cfg_overrides", {}))
+            cfg_instances = []
+
+            def _new_cfg():
+                fresh = MagicMock()
+                for name, value in cfg_values.items():
+                    setattr(fresh, name, value)
+                cfg_instances.append(fresh)
+                return fresh
+
+            mock_sc.side_effect = _new_cfg
 
             main_executor = MagicMock()
             main_executor.portfolio.active_positions = {}
@@ -228,7 +264,7 @@ def _run_with_mocks(st, go, **overrides):
             mocks["eod_report_to_markdown"] = mock_md
             mocks["eod_report_to_csv"] = mock_csv
             mocks["sleep"] = mock_sleep
-            mocks["cfg"] = mock_cfg
+            mocks["cfg"] = cfg_instances[0]
             mocks["main_executor"] = main_executor
             mocks["build_application_market_data_service"] = mock_builder
             mocks["run_instrument_scan"] = mock_ris
@@ -444,7 +480,20 @@ class TestPipelineCalls:
         assert args[1] == "1h"
         from trade_tool.config import DEFAULT_LIMIT
         assert args[2] == DEFAULT_LIMIT
-        assert args[3] is mocks["cfg"]
+        # The config passed to run_scan is derived from the hashed immutable
+        # key (Phase 2B3, issue #44): a fresh instance carrying exactly the
+        # seven signal-affecting fields of the sidebar cfg — never the live
+        # mutable cfg itself.
+        scan_cfg = args[3]
+        assert scan_cfg is not mocks["cfg"]
+        cfg = mocks["cfg"]
+        assert scan_cfg.rsi_period == cfg.rsi_period
+        assert scan_cfg.rsi_oversold == cfg.rsi_oversold
+        assert scan_cfg.rsi_overbought == cfg.rsi_overbought
+        assert scan_cfg.macd_fast == cfg.macd_fast
+        assert scan_cfg.macd_slow == cfg.macd_slow
+        assert scan_cfg.macd_signal == cfg.macd_signal
+        assert scan_cfg.sma_period == cfg.sma_period
 
     def test_gather_sentiment_receives_data_keys_and_analyzer(self):
         st = _make_mock_streamlit_module()
@@ -753,6 +802,259 @@ class TestStreamlitServiceWiring:
         )
 
         assert mocks["run_scan"].call_args[1]["service"] is sentinel
+
+
+# ---------------------------------------------------------------------------
+# Phase 2B3 — signal-aware scan cache key (issue #44)
+# ---------------------------------------------------------------------------
+
+class _RecordingCacheData:
+    """Minimal st.cache_data stand-in for scan-cache keying tests.
+
+    Mirrors Streamlit's underscore-exclusion rule: only the non-underscore
+    parameters of the wrapped function enter the cache key, and an exact key
+    match returns the cached value without re-running the function body.
+    Records every invocation (full args plus the hashed name/value pairs).
+    """
+
+    def __init__(self):
+        self._results = {}
+        self.calls = []
+
+    def __call__(self, *dargs, **dkw):
+        def decorator(fn):
+            param_names = fn.__code__.co_varnames[:fn.__code__.co_argcount]
+
+            def wrapper(*args, **kwargs):
+                hashed = [
+                    (name, value) for name, value in zip(param_names, args)
+                    if not name.startswith("_")
+                ]
+                hashed += [
+                    (name, kwargs[name]) for name in sorted(kwargs)
+                    if not name.startswith("_")
+                ]
+                key = repr(hashed)
+                entry = {"args": args, "kwargs": kwargs,
+                         "hashed": hashed, "cache_hit": key in self._results}
+                if not entry["cache_hit"]:
+                    self._results[key] = fn(*args, **kwargs)
+                self.calls.append(entry)
+                return self._results[key]
+
+            return wrapper
+        return decorator
+
+
+class TestScanConfigKey:
+    """ScanConfigKey determinism, hashability, and validation."""
+
+    @staticmethod
+    def _cfg(**overrides):
+        from trade_tool.config import StrategyConfig
+        cfg = StrategyConfig()
+        for name, value in overrides.items():
+            setattr(cfg, name, value)
+        return cfg
+
+    def test_equal_values_produce_equal_hashable_keys(self):
+        from trade_tool.config import StrategyConfig
+        from trade_tool.streamlit_app import ScanConfigKey
+
+        k1 = ScanConfigKey.from_config(StrategyConfig())
+        k2 = ScanConfigKey.from_config(StrategyConfig())
+        assert k1 == k2
+        assert hash(k1) == hash(k2)
+        assert {k1: "hit"}[k2] == "hit"
+        # Direct construction matches the config-derived default key.
+        assert k1 == ScanConfigKey(**_SIGNAL_FIELDS)
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [("rsi_period", 15), ("rsi_oversold", 36.0),
+         ("rsi_overbought", 71.0), ("macd_fast", 13), ("macd_slow", 27),
+         ("macd_signal", 10), ("sma_period", 199)],
+    )
+    def test_each_signal_field_changes_key(self, field, value):
+        from trade_tool.streamlit_app import ScanConfigKey
+        base = ScanConfigKey.from_config(self._cfg())
+        changed = ScanConfigKey.from_config(self._cfg(**{field: value}))
+        assert changed != base
+        assert hash(changed) != hash(base)
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [("stop_loss_pct", 3.0), ("take_profit_pct", 6.0),
+         ("initial_cash", 5000.0), ("max_concurrent_positions", 2),
+         ("allocation_per_trade", 100.0), ("enable_sentiment_filter", False),
+         ("sentiment_reject_threshold", 0.9), ("sentiment_fng_weight", 0.9),
+         ("sentiment_news_weight", 0.9)],
+    )
+    def test_risk_and_sentiment_fields_do_not_change_key(self, field, value):
+        from trade_tool.streamlit_app import ScanConfigKey
+        base = ScanConfigKey.from_config(self._cfg())
+        changed = ScanConfigKey.from_config(self._cfg(**{field: value}))
+        assert changed == base
+        assert hash(changed) == hash(base)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [{"rsi_period": 14.5}, {"rsi_period": "14"}, {"rsi_period": True},
+         {"rsi_period": None}, {"macd_fast": 12.0}, {"macd_signal": 9.5},
+         {"sma_period": "200"}, {"macd_slow": False},
+         {"rsi_oversold": 35}, {"rsi_oversold": "35"},
+         {"rsi_oversold": True}, {"rsi_oversold": float("nan")},
+         {"rsi_oversold": float("inf")}, {"rsi_overbought": float("nan")},
+         {"rsi_overbought": float("-inf")}],
+    )
+    def test_malformed_values_raise_value_error(self, overrides):
+        from trade_tool.streamlit_app import ScanConfigKey
+        with pytest.raises(ValueError):
+            ScanConfigKey.from_config(self._cfg(**overrides))
+
+    def test_to_config_carries_exactly_the_signal_fields(self):
+        from trade_tool.config import StrategyConfig
+        from trade_tool.streamlit_app import ScanConfigKey
+
+        key = ScanConfigKey(rsi_period=17, rsi_oversold=32.5,
+                            rsi_overbought=74.0, macd_fast=11,
+                            macd_slow=24, macd_signal=8, sma_period=150)
+        cfg = key.to_config()
+        assert isinstance(cfg, StrategyConfig)
+        for name, value in vars(key).items():
+            assert getattr(cfg, name) == value
+        # Non-signal fields stay at defaults: the key carries no risk,
+        # execution, or sentiment values into the cached scan.
+        defaults = StrategyConfig()
+        for name in ("stop_loss_pct", "take_profit_pct", "initial_cash",
+                     "max_concurrent_positions", "allocation_per_trade",
+                     "enable_sentiment_filter", "sentiment_reject_threshold",
+                     "sentiment_fng_weight", "sentiment_news_weight"):
+            assert getattr(cfg, name) == getattr(defaults, name)
+        # A fresh config on every call.
+        assert key.to_config() is not cfg
+
+    def test_from_config_to_config_round_trip(self):
+        from trade_tool.streamlit_app import ScanConfigKey
+        cfg = self._cfg(rsi_period=16, rsi_oversold=30.0,
+                        rsi_overbought=65.0, macd_fast=10, macd_slow=22,
+                        macd_signal=7, sma_period=100)
+        key = ScanConfigKey.from_config(cfg)
+        assert ScanConfigKey.from_config(key.to_config()) == key
+
+
+class TestScanCacheKeying:
+    """The cached _scan is keyed by the immutable signal-config key."""
+
+    def _run(self, fake, **overrides):
+        overrides.setdefault("run_scan", ({"BTC/USDT": _mock_df()}, {}))
+        st = _make_mock_streamlit_module()
+        st.cache_data = fake
+        go = _make_mock_plotly_module()
+        return _run_with_mocks(st, go, **overrides)
+
+    def test_hashed_key_in_cache_args_and_no_underscore_cfg(self):
+        from trade_tool.config import DEFAULT_LIMIT, WATCHLIST
+        from trade_tool.streamlit_app import ScanConfigKey
+
+        fake = _RecordingCacheData()
+        st, go, mocks = self._run(fake)
+        assert len(fake.calls) == 1
+        hashed = fake.calls[0]["hashed"]
+        # Exactly the non-underscore parameters are hashed: the immutable
+        # scan key is included, the underscore-excluded _service is not,
+        # and the old underscore _cfg parameter no longer exists.
+        assert [name for name, _ in hashed] == [
+            "symbols", "timeframe", "limit", "scan_key"]
+        by_name = dict(hashed)
+        assert by_name["symbols"] == tuple(WATCHLIST)
+        assert by_name["timeframe"] == "1h"
+        assert by_name["limit"] == DEFAULT_LIMIT
+        assert by_name["scan_key"] == ScanConfigKey.from_config(mocks["cfg"])
+
+    def test_run_scan_receives_config_matching_the_hashed_key(self):
+        fake = _RecordingCacheData()
+        st, go, mocks = self._run(fake)
+        key = dict(fake.calls[0]["hashed"])["scan_key"]
+        scan_cfg = mocks["run_scan"].call_args[0][3]
+        assert scan_cfg is not mocks["cfg"]
+        for name, value in vars(key).items():
+            assert getattr(scan_cfg, name) == value
+
+    def test_identical_inputs_reuse_cached_result(self):
+        fake = _RecordingCacheData()
+        _, _, mocks1 = self._run(fake)
+        st2, go2, mocks2 = self._run(fake)
+        assert mocks1["run_scan"].call_count == 1
+        assert mocks2["run_scan"].call_count == 0
+        assert fake.calls[0]["cache_hit"] is False
+        assert fake.calls[1]["cache_hit"] is True
+        # The cached DataFrames still drive the downstream pipeline.
+        mocks2["gather_sentiment"].assert_called_once()
+
+    def test_signal_config_change_recomputes(self):
+        fake = _RecordingCacheData()
+        _, _, mocks1 = self._run(fake)
+        _, _, mocks2 = self._run(fake, cfg_overrides={"rsi_period": 15})
+        assert mocks1["run_scan"].call_count == 1
+        assert mocks2["run_scan"].call_count == 1
+        assert fake.calls[0]["cache_hit"] is False
+        assert fake.calls[1]["cache_hit"] is False
+        assert dict(fake.calls[1]["hashed"])["scan_key"].rsi_period == 15
+
+    def test_risk_and_sentiment_only_changes_do_not_recompute(self):
+        fake = _RecordingCacheData()
+        _, _, mocks1 = self._run(fake)
+        st2, _, mocks2 = self._run(fake, cfg_overrides={
+            "stop_loss_pct": 3.0,
+            "take_profit_pct": 6.0,
+            "max_concurrent_positions": 2,
+            "allocation_per_trade": 100.0,
+            "enable_sentiment_filter": False,
+            "sentiment_reject_threshold": 0.9,
+        })
+        assert mocks1["run_scan"].call_count == 1
+        assert mocks2["run_scan"].call_count == 0
+        assert fake.calls[1]["cache_hit"] is True
+        # Risk/sentiment-only changes still synchronize the live executor
+        # and analyzer exactly as before the keying change.
+        assert mocks2["main_executor"].cfg.stop_loss_pct == 3.0
+        assert st2.session_state["sentiment_analyzer"].cfg is mocks2["cfg"]
+
+    def test_timeframe_watchlist_and_limit_remain_hashed(self):
+        from trade_tool.config import DEFAULT_LIMIT, WATCHLIST
+
+        fake = _RecordingCacheData()
+        self._run(fake)
+        st2 = _make_mock_streamlit_module()
+        st2.sidebar.selectbox.side_effect = ["4h", "BTC/USDT"]
+        st2.cache_data = fake
+        go2 = _make_mock_plotly_module()
+        _, _, mocks2 = _run_with_mocks(
+            st2, go2, run_scan=({"BTC/USDT": _mock_df()}, {}))
+        assert mocks2["run_scan"].call_count == 1
+        assert fake.calls[1]["cache_hit"] is False
+        assert dict(fake.calls[1]["hashed"])["timeframe"] == "4h"
+        for call in fake.calls:
+            by_name = dict(call["hashed"])
+            assert by_name["symbols"] == tuple(WATCHLIST)
+            assert by_name["limit"] == DEFAULT_LIMIT
+
+    def test_api_key_never_enters_the_scan_cache_key(self):
+        fake = _RecordingCacheData()
+        secret = "sekrit-xyz-999"
+        st = _make_mock_streamlit_module()
+        st.cache_data = fake
+        go = _make_mock_plotly_module()
+        _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": secret},
+            run_scan=({"BTC/USDT": _mock_df()}, {}),
+        )
+        assert fake.calls
+        for call in fake.calls:
+            for name, value in call["hashed"]:
+                assert secret not in repr(value)
 
 
 # ---------------------------------------------------------------------------

@@ -85,6 +85,39 @@ disposition and the new evidence tests.
   `test_next_open_close_uses_collision_free_ids_after_load` in
   `tests/test_persistence.py`.
 
+### Disposition (2026-08-16) — issue #44, Phase 2B3 (Streamlit scan-cache config keying)
+
+**D4 is FIXED** by the `issue-44-streamlit-scan-cache-config-key` branch
+(issue #44). The original row text below is kept intact and marked FIXED;
+the "Expected Future Decision" cell of the row now carries the disposition
+and the new evidence tests.
+
+- **D4 (Streamlit scan cache ignores config):** `run_streamlit_app` in
+  `trade_tool/streamlit_app.py` now builds an immutable `ScanConfigKey`
+  (module-level frozen dataclass) containing exactly the seven
+  signal-affecting `StrategyConfig` fields (`rsi_period`, `rsi_oversold`,
+  `rsi_overbought`, `macd_fast`, `macd_slow`, `macd_signal`, `sma_period`)
+  and passes it to the cached `_scan` as a normally hashed argument,
+  replacing the underscore-excluded `_cfg`. The config actually evaluated by
+  `run_scan` is derived from that key inside the cached call
+  (`ScanConfigKey.to_config()`), so the computed signals can never diverge
+  from what the cache key promises. Risk/execution-only and sentiment-only
+  sidebar changes no longer invalidate the scan cache (nor do they need to),
+  and the 55s TTL is unchanged. Malformed signal fields (wrong types, bools,
+  non-finite floats) raise `ValueError` instead of being hashed; the key
+  contains primitive values only — no API keys, services, or secrets.
+  Evidence: `TestScanConfigKey` and `TestScanCacheKeying` in
+  `tests/test_streamlit_app.py` — e.g.
+  `test_each_signal_field_changes_key`,
+  `test_risk_and_sentiment_fields_do_not_change_key`,
+  `test_malformed_values_raise_value_error`,
+  `test_hashed_key_in_cache_args_and_no_underscore_cfg`,
+  `test_run_scan_receives_config_matching_the_hashed_key`,
+  `test_identical_inputs_reuse_cached_result`,
+  `test_signal_config_change_recomputes`,
+  `test_risk_and_sentiment_only_changes_do_not_recompute`, and
+  `test_api_key_never_enters_the_scan_cache_key`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
@@ -98,7 +131,7 @@ disposition and the new evidence tests.
 | D1 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.rsi()` | RSI uses `avg_loss.replace(0, np.nan)` before division. A pure-trending market with ZERO losses or ZERO gains produces NaN RS → fillna(50). Monotonically rising prices always show RSI=50 after warmup, making extreme trends invisible to the indicator. | `test_rsi_zero_loss_always_produces_50` in `test_indicators.py` | Consider an alternative RS computation that handles zero-loss/zero-gain without collapsing to NaN (e.g., cap the ratio or use a small epsilon). **FIXED by issue #42 (Phase 2B1)** — see the dated disposition under the verification checkpoint; the old characterization test was replaced by `test_rsi_rising_prices_exactly_100_after_warmup`. |
 | D2 | `DESIGN_LIMITATION` | `trade_tool/indicators.py` → `TechnicalIndicators.sma()` | `min_periods=1` means SMA200 returns values from the first candle onward. A symbol with 50 candles gets a 50-period average labeled "SMA200." Comparisons like `close > sma200` are valid only after SMA has converged (~200 candles). | `test_sma200_partial_window_is_average_of_available`, `test_sma200_never_returns_nan` in `test_indicators.py` | Warn or gate signals when the SMA window is not yet full, or require a minimum number of candles for signal evaluation. **FIXED by issue #42 (Phase 2B1)** — new entries are gated on `sma_ready` (see the dated disposition under the verification checkpoint); partial numeric SMA values remain for display. |
 | D3 | `DESIGN_LIMITATION` | `trade_tool/pipeline.py` → `evaluate_and_trade_symbol()` | `last_processed_ts` is set unconditionally after every evaluation. A candle where entry failed due to insufficient cash, position cap, or sentiment block is never retried — the signal opportunity is lost for that candle. | `test_last_processed_ts_after_insufficient_cash`, `test_last_processed_ts_after_position_limit`, `test_last_processed_ts_after_sentiment_block` in `test_pipeline.py` | Consider distinguishing "candle processed with action" from "candle evaluated but no action possible" for metrics, or allow retry when the blocking condition clears. |
-| D4 | `DESIGN_LIMITATION` | `trade_tool/streamlit_app.py` → `_scan()` (`st.cache_data(ttl=55, ...)`) | The `_cfg` parameter (leading underscore) is excluded from `st.cache_data` hashing, so changes to the mutable `StrategyConfig` object (e.g. stop-loss %, allocation, sentiment threshold in the sidebar) do not invalidate the scan cache until the 55s TTL expires. | Inspected code: `_scan` definition in `trade_tool/streamlit_app.py` | Reconsider the caching key design — either include the config hash or shorten the TTL when config changes are detected. |
+| D4 | `DESIGN_LIMITATION` | `trade_tool/streamlit_app.py` → `_scan()` (`st.cache_data(ttl=55, ...)`) | The `_cfg` parameter (leading underscore) is excluded from `st.cache_data` hashing, so changes to the mutable `StrategyConfig` object (e.g. stop-loss %, allocation, sentiment threshold in the sidebar) do not invalidate the scan cache until the 55s TTL expires. | Inspected code: `_scan` definition in `trade_tool/streamlit_app.py` | Reconsider the caching key design — either include the config hash or shorten the TTL when config changes are detected. **FIXED by issue #44 (Phase 2B3, Streamlit scan-cache config keying)** — see the dated disposition under the verification checkpoint; the cached `_scan` now receives an immutable `ScanConfigKey` (the seven signal-affecting config fields only) as a normally hashed argument and derives the scan config from it inside the cached call, so signal-affecting changes invalidate the cache immediately while risk/sentiment-only changes never refetch. Evidence: `TestScanConfigKey` and `TestScanCacheKeying` in `tests/test_streamlit_app.py`. |
 | D5 | `DESIGN_LIMITATION` | `trade_tool/sentiment.py` → `SentimentAnalyzer._score_headline()` | Keyword-based sentiment has no negation handling. "Not bullish" scores as bullish because "bullish" keyword matches. The docstring explicitly documents this as a cheap heuristic, not NLP. | `test_negation_not_handled` in `test_sentiment.py` | Replace with AI-based news analysis (Phase 4). |
 | D6 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `_postmortem_for_position()` | The offsets `±5` RSI points for "fairly close to threshold" narrative are hardcoded. Affects only EOD report text, never trading decisions. | `test_stop_loss_report` in `test_eod_report.py` | Make the offset configurable or derive it from RSI period/volatility. |
 | D7 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `generate_eod_report()` and `_pair_trades_by_position()` | The "End-of-Day" report includes ALL persisted trade history with no date filter. Trades from any date appear. This is a session-summary, not a true daily report. | `test_eod_includes_all_history`, `test_multi_day_trades_all_included` in `test_eod_report.py` | Add a date-range filter parameter to `generate_eod_report()`. |
