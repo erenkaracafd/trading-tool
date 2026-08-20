@@ -6,7 +6,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time as dt_time, timedelta, timezone
 
 import pandas as pd
 
@@ -27,9 +27,11 @@ from trade_tool.market_data.providers.ccxt_crypto import CcxtCryptoProvider
 from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY, MarketDataService
 from trade_tool.pipeline import evaluate_and_trade_all, run_instrument_scan, run_scan
 from trade_tool.reporting import (
+    ReportScope,
     eod_report_to_csv,
     eod_report_to_markdown,
-    generate_eod_report,
+    generate_report,
+    utc_day_window,
 )
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
@@ -131,6 +133,13 @@ class ScanConfigKey:
         return cfg
 
 
+# Report-scope selector options (Phase 2B4, issue #49). "Today (UTC)" is the
+# default: the truthful single-UTC-day report. "This session" reports from
+# the per-session start (``report_session_started_at``) to the current
+# instant; "Date range" and "Full history" are self-explanatory.
+_REPORT_SCOPE_LABELS = ("This session", "Today (UTC)", "Date range", "Full history")
+
+
 def run_streamlit_app() -> None:
     import streamlit as st
     import plotly.graph_objects as go
@@ -138,6 +147,11 @@ def run_streamlit_app() -> None:
     st.set_page_config(page_title="Trade Tool — Long/Short Radar", layout="wide", page_icon="📡")
 
     cfg = StrategyConfig()
+
+    # Capture the session boundary before any scan or trading work on the
+    # first run. Normal reruns reuse the exact same aware-UTC instant.
+    if "report_session_started_at" not in st.session_state:
+        st.session_state.report_session_started_at = datetime.now(timezone.utc)
 
     # --- Sidebar -----------------------------------------------------------
     st.sidebar.title("⚙️ Settings")
@@ -455,16 +469,76 @@ def run_streamlit_app() -> None:
         else:
             st.caption("No simulated trades yet.")
 
-    # --- End-of-Day Analyst Report ------------------------------------------
+    # --- Analyst Report (scope-aware; Phase 2B4, issue #49) ------------------
     st.markdown("---")
-    st.header("📊 End-of-Day Analyst Report")
-    st.caption("A rule-based, direction-aware post-mortem for every closed position this session, across every "
-               "symbol — what worked, what didn't, and why.")
+    st.header("📊 Analyst Report")
+    st.caption("A rule-based, direction-aware post-mortem for every position in the selected scope — what worked, "
+               "what didn't, and why. Bounded windows are half-open [start, end) in UTC; a position closing at or "
+               "after the window end is shown OPEN at the boundary, never with future results.")
 
-    report = generate_eod_report(executor.trade_log, data, cfg)
+    report_session_started_at = st.session_state.report_session_started_at
 
-    if not report:
-        st.info("No trades have been executed yet. The report will populate once a position is opened and closed.")
+    report_scope_label = st.selectbox(
+        "Report scope",
+        options=list(_REPORT_SCOPE_LABELS),
+        index=_REPORT_SCOPE_LABELS.index("Today (UTC)"),
+        key="report_scope",
+    )
+    report_as_of = datetime.now(timezone.utc)
+
+    report_error = None
+    report = None
+    window_start = window_end = None
+
+    if report_scope_label == "This session":
+        report_scope = ReportScope.SESSION
+        window_start, window_end = report_session_started_at, report_as_of
+        if window_end <= window_start:
+            report_error = "Session report window is empty: the as-of instant must be after the session start."
+    elif report_scope_label == "Date range":
+        report_scope = ReportScope.DATE_RANGE
+        range_start = st.date_input("From date (inclusive, UTC)", value=report_as_of.date(),
+                                    key="report_range_start")
+        range_end = st.date_input("To date (inclusive, UTC)", value=report_as_of.date(),
+                                  key="report_range_end")
+        if range_start is None or range_end is None:
+            report_error = "Select both a start and an end date for the range."
+        elif range_end < range_start:
+            report_error = f"Invalid date range: start date {range_start} is after end date {range_end}."
+        else:
+            window_start = datetime.combine(range_start, dt_time.min, tzinfo=timezone.utc)
+            window_end = datetime.combine(range_end, dt_time.min, tzinfo=timezone.utc) + timedelta(days=1)
+    elif report_scope_label == "Full history":
+        report_scope = ReportScope.FULL_HISTORY
+    else:  # "Today (UTC)" — the default
+        report_scope = ReportScope.UTC_DAY
+        window_start, window_end = utc_day_window(report_as_of.date())
+
+    if report_error is not None:
+        st.error(report_error)
+    else:
+        if report_scope is ReportScope.SESSION:
+            report = generate_report(executor.trade_log, data, cfg, scope=report_scope,
+                                     start=window_start, end=window_end)
+        elif report_scope is ReportScope.UTC_DAY:
+            report = generate_report(executor.trade_log, data, cfg, scope=report_scope,
+                                     day=window_start.date())
+        elif report_scope is ReportScope.DATE_RANGE:
+            report = generate_report(executor.trade_log, data, cfg, scope=report_scope,
+                                     start=window_start, end=window_end)
+        else:
+            report = generate_report(executor.trade_log, data, cfg, scope=report_scope)
+
+        if window_start is not None:
+            st.caption(f"Scope: {report_scope_label} — window "
+                       f"[{window_start.isoformat()}, {window_end.isoformat()}) UTC (half-open)")
+        else:
+            st.caption("Scope: Full history — all persisted trades (no window)")
+
+    if report is None:
+        pass  # a user-facing scope error was already shown above
+    elif not report:
+        st.info("No trades in the selected scope. The report will populate once a position is opened and closed.")
     else:
         for r in report:
             is_open = r["reason"] == "OPEN"
@@ -479,21 +553,24 @@ def run_streamlit_app() -> None:
                 st.write(r["analysis"])
 
         st.subheader("Export")
-        md_report = eod_report_to_markdown(report, executor.portfolio, live_prices, cfg)
-        csv_report = eod_report_to_csv(report)
+        md_report = eod_report_to_markdown(report, executor.portfolio, live_prices, cfg,
+                                           scope=report_scope, start=window_start, end=window_end)
+        csv_report = eod_report_to_csv(report, scope=report_scope,
+                                       start=window_start, end=window_end)
 
+        file_stamp = datetime.now().strftime("%Y%m%d_%H%M")
         ecol1, ecol2 = st.columns(2)
         ecol1.download_button(
             "⬇️ Export Report (Markdown)",
             data=md_report,
-            file_name=f"eod_report_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+            file_name=f"report_{report_scope.value}_{file_stamp}.md",
             mime="text/markdown",
             width="stretch",
         )
         ecol2.download_button(
             "⬇️ Export Report (CSV)",
             data=csv_report,
-            file_name=f"eod_report_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            file_name=f"report_{report_scope.value}_{file_stamp}.csv",
             mime="text/csv",
             width="stretch",
         )

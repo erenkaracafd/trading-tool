@@ -10,10 +10,13 @@ from __future__ import annotations
 import os
 import re
 import sys
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+
+from trade_tool.reporting import ReportScope, utc_day_window
 
 
 # ---------------------------------------------------------------------------
@@ -213,8 +216,8 @@ def _run_with_mocks(st, go, **overrides):
                    )) as mock_gs, \
              patch("trade_tool.streamlit_app.evaluate_and_trade_all") as mock_eta, \
              patch("trade_tool.streamlit_app.print_radar_summary") as mock_prs, \
-             patch("trade_tool.streamlit_app.generate_eod_report",
-                   return_value=overrides.get("report", [])) as mock_ger, \
+             patch("trade_tool.streamlit_app.generate_report",
+                   return_value=overrides.get("report", [])) as mock_gr, \
              patch("trade_tool.streamlit_app.eod_report_to_markdown",
                    return_value="# report") as mock_md, \
              patch("trade_tool.streamlit_app.eod_report_to_csv",
@@ -260,7 +263,7 @@ def _run_with_mocks(st, go, **overrides):
             mocks["gather_sentiment"] = mock_gs
             mocks["evaluate_and_trade_all"] = mock_eta
             mocks["print_radar_summary"] = mock_prs
-            mocks["generate_eod_report"] = mock_ger
+            mocks["generate_report"] = mock_gr
             mocks["eod_report_to_markdown"] = mock_md
             mocks["eod_report_to_csv"] = mock_csv
             mocks["sleep"] = mock_sleep
@@ -423,7 +426,7 @@ class TestSessionStateAndConfigSync:
                        return_value=({}, {"value": 50, "classification": "Neutral"})), \
                  patch("trade_tool.streamlit_app.evaluate_and_trade_all"), \
                  patch("trade_tool.streamlit_app.print_radar_summary"), \
-                 patch("trade_tool.streamlit_app.generate_eod_report", return_value=[]), \
+                 patch("trade_tool.streamlit_app.generate_report", return_value=[]), \
                  patch("trade_tool.streamlit_app.eod_report_to_markdown", return_value="# r"), \
                  patch("trade_tool.streamlit_app.eod_report_to_csv", return_value="csv"), \
                  patch("trade_tool.streamlit_app.time.sleep"):
@@ -668,55 +671,67 @@ class TestPlotlyRendering:
 # ---------------------------------------------------------------------------
 
 class TestReportRendering:
-    """Characterize EOD report rendering in Streamlit."""
+    """Characterize the scope-aware report rendering in Streamlit (Phase 2B4,
+    issue #49)."""
+
+    REPORT_ENTRY = {
+        "position_id": 1, "symbol": "BTC/USDT", "side": "LONG",
+        "entry_time": "2024-01-01T00:00:00+00:00",
+        "exit_time": "2024-01-02T00:00:00+00:00",
+        "entry_price": 50000.0, "exit_price": 55000.0,
+        "pnl_pct": 10.0, "reason": "TAKE_PROFIT",
+        "analysis": "Take profit hit.",
+    }
+
+    def _run(self, st, go, **overrides):
+        df = _mock_df()
+        kwargs = {
+            "run_scan": ({"BTC/USDT": df}, {}),
+            "gather_sentiment": ({"BTC/USDT": {}},
+                                 {"value": 50, "classification": "Neutral"}),
+        }
+        kwargs.update(overrides)
+        return _run_with_mocks(st, go, **kwargs)
 
     def test_empty_report_shows_info(self):
         st = _make_mock_streamlit_module()
         go = _make_mock_plotly_module()
-        df = _mock_df()
 
-        _run_with_mocks(
-            st, go,
-            run_scan=({"BTC/USDT": df}, {}),
-            gather_sentiment=({"BTC/USDT": {}},
-                              {"value": 50, "classification": "Neutral"}),
-            report=[],
-        )
+        st, go, mocks = self._run(st, go, report=[])
         st.info.assert_called()
 
     def test_export_buttons_exact_args(self):
+        """Default scope (Today (UTC)) drives markdown/CSV and file names."""
         st = _make_mock_streamlit_module()
         go = _make_mock_plotly_module()
-        df = _mock_df()
 
-        report_entry = {
-            "position_id": 1, "symbol": "BTC/USDT", "side": "LONG",
-            "entry_time": "2024-01-01T00:00:00+00:00",
-            "exit_time": "2024-01-02T00:00:00+00:00",
-            "entry_price": 50000.0, "exit_price": 55000.0,
-            "pnl_pct": 10.0, "reason": "TAKE_PROFIT",
-            "analysis": "Take profit hit.",
-        }
-
-        st, go, mocks = _run_with_mocks(
-            st, go,
-            run_scan=({"BTC/USDT": df}, {}),
-            gather_sentiment=({"BTC/USDT": {}},
-                              {"value": 50, "classification": "Neutral"}),
-            report=[report_entry],
-        )
+        st, go, mocks = self._run(st, go, report=[self.REPORT_ENTRY])
 
         # Export section reached
         st.subheader.assert_any_call("Export")
 
-        # Underlying report functions called with correct args
+        # The default scope drives generate_report with UTC_DAY semantics.
+        mocks["generate_report"].assert_called_once()
+        gr_args = mocks["generate_report"].call_args[0]
+        assert gr_args[0] is st.session_state["executor"].trade_log
+        assert "BTC/USDT" in gr_args[1]
+        assert gr_args[2] is not None
+        gr_kw = mocks["generate_report"].call_args[1]
+        assert gr_kw["scope"] is ReportScope.UTC_DAY
+
+        # Underlying formatters called with the same scoped rows.
         mocks["eod_report_to_markdown"].assert_called_once()
         md_args = mocks["eod_report_to_markdown"].call_args[0]
-        assert md_args[0] == [report_entry]
+        assert md_args[0] == [self.REPORT_ENTRY]
         assert md_args[1] is st.session_state["executor"].portfolio
         assert isinstance(md_args[2], dict)
 
-        mocks["eod_report_to_csv"].assert_called_once_with([report_entry])
+        mocks["eod_report_to_csv"].assert_called_once()
+        csv_args, csv_scope_kw = mocks["eod_report_to_csv"].call_args
+        assert csv_args == ([self.REPORT_ENTRY],)
+        assert csv_scope_kw["scope"] is ReportScope.UTC_DAY
+        md_scope_kw = mocks["eod_report_to_markdown"].call_args[1]
+        assert csv_scope_kw == md_scope_kw
 
         # Export is the LAST st.columns(2) call
         two_col_results = [cols for n, cols in st._columns_results if n == 2]
@@ -728,7 +743,7 @@ class TestReportRendering:
         assert md_kw["data"] == "# report"
         assert md_kw["mime"] == "text/markdown"
         assert md_kw["width"] == "stretch"
-        assert re.match(r"^eod_report_\d{8}_\d{4}\.md$", md_kw["file_name"])
+        assert re.match(r"^report_utc_day_\d{8}_\d{4}\.md$", md_kw["file_name"])
 
         csv_col.download_button.assert_called_once()
         csv_args, csv_kw = csv_col.download_button.call_args
@@ -736,26 +751,207 @@ class TestReportRendering:
         assert csv_kw["data"] == "csv"
         assert csv_kw["mime"] == "text/csv"
         assert csv_kw["width"] == "stretch"
-        assert re.match(r"^eod_report_\d{8}_\d{4}\.csv$", csv_kw["file_name"])
+        assert re.match(r"^report_utc_day_\d{8}_\d{4}\.csv$", csv_kw["file_name"])
 
-    def test_report_delegates_to_eod_generation(self):
+
+# ---------------------------------------------------------------------------
+# Report-scope selector, session start, and date-range controls (Phase 2B4)
+# ---------------------------------------------------------------------------
+
+_FIXED_NOW = datetime(2024, 6, 15, 12, 30, tzinfo=timezone.utc)
+
+
+class _FrozenClock:
+    """Deterministic ``datetime.now`` for the report window/as-of math."""
+
+    combine = staticmethod(datetime.combine)
+
+    def __init__(self):
+        self._n = 0
+
+    def now(self, tz=None):
+        self._n += 1
+        return _FIXED_NOW + timedelta(seconds=self._n)
+
+
+def _set_report_scope(st, label):
+    """Make only the report-scope selectbox return *label*; equity
+    selectboxes keep returning None."""
+    st.selectbox.side_effect = lambda *a, **kw: (
+        label if kw.get("key") == "report_scope" else None
+    )
+
+
+class TestReportScopeSelector:
+    """Scope selector default, options, and per-scope generate_report calls."""
+
+    def _run(self, st, go, **overrides):
+        df = _mock_df()
+        kwargs = {
+            "run_scan": ({"BTC/USDT": df}, {}),
+            "gather_sentiment": ({"BTC/USDT": {}},
+                                 {"value": 50, "classification": "Neutral"}),
+        }
+        kwargs.update(overrides)
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            return _run_with_mocks(st, go, **kwargs)
+
+    def test_selector_options_and_default(self):
+        """Options in issue order, 'Today (UTC)' default (index 1)."""
         st = _make_mock_streamlit_module()
         go = _make_mock_plotly_module()
-        df = _mock_df()
 
-        st, go, mocks = _run_with_mocks(
-            st, go,
-            run_scan=({"BTC/USDT": df}, {}),
-            gather_sentiment=({"BTC/USDT": {}},
-                              {"value": 50, "classification": "Neutral"}),
-            report=[],
-        )
+        st, go, mocks = self._run(st, go)
 
-        mocks["generate_eod_report"].assert_called_once()
-        args = mocks["generate_eod_report"].call_args[0]
-        assert args[0] is st.session_state["executor"].trade_log
-        assert "BTC/USDT" in args[1]
-        assert args[2] is not None
+        calls = [c for c in st.selectbox.call_args_list
+                 if c[1].get("key") == "report_scope"]
+        assert len(calls) == 1
+        assert calls[0][1]["options"] == [
+            "This session", "Today (UTC)", "Date range", "Full history"]
+        assert calls[0][1]["index"] == 1
+
+        # No user selection (mock returns None) → default "Today (UTC)".
+        gr_kw = mocks["generate_report"].call_args[1]
+        assert gr_kw["scope"] is ReportScope.UTC_DAY
+        assert gr_kw["day"] == _FIXED_NOW.date()
+
+    def test_today_utc_maps_to_utc_day_scope_with_window(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "Today (UTC)")
+
+        st, go, mocks = self._run(st, go, report=[TestReportRendering.REPORT_ENTRY])
+
+        gr_kw = mocks["generate_report"].call_args[1]
+        assert gr_kw["scope"] is ReportScope.UTC_DAY
+        assert gr_kw["day"] == _FIXED_NOW.date()
+
+        md_kw = mocks["eod_report_to_markdown"].call_args[1]
+        assert md_kw["scope"] is ReportScope.UTC_DAY
+        exp_start, exp_end = utc_day_window(_FIXED_NOW.date())
+        assert md_kw["start"] == exp_start
+        assert md_kw["end"] == exp_end
+
+        # On-screen caption states the scope and UTC window.
+        captions = [c[0][0] for c in st.caption.call_args_list]
+        assert any(
+            f"[{exp_start.isoformat()}, {exp_end.isoformat()}) UTC (half-open)"
+            in c for c in captions)
+
+    def test_this_session_maps_to_session_scope(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "This session")
+
+        st, go, mocks = self._run(st, go)
+
+        gr_kw = mocks["generate_report"].call_args[1]
+        assert gr_kw["scope"] is ReportScope.SESSION
+        session_start = st.session_state["report_session_started_at"]
+        assert gr_kw["start"] == session_start
+        assert gr_kw["start"] > _FIXED_NOW
+        assert gr_kw["end"] > gr_kw["start"]
+
+    def test_full_history_maps_to_full_history_scope(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "Full history")
+
+        st, go, mocks = self._run(st, go)
+
+        gr_kw = mocks["generate_report"].call_args[1]
+        assert gr_kw["scope"] is ReportScope.FULL_HISTORY
+        assert "start" not in gr_kw and "end" not in gr_kw and "day" not in gr_kw
+
+    def test_date_range_maps_to_date_range_scope(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "Date range")
+        st.date_input.side_effect = lambda *a, **kw: {
+            "report_range_start": date(2024, 6, 14),
+            "report_range_end": date(2024, 6, 15),
+        }[kw.get("key")]
+
+        st, go, mocks = self._run(st, go)
+
+        gr_kw = mocks["generate_report"].call_args[1]
+        assert gr_kw["scope"] is ReportScope.DATE_RANGE
+        assert gr_kw["start"] == datetime(2024, 6, 14, 0, 0, tzinfo=timezone.utc)
+        assert gr_kw["end"] == datetime(2024, 6, 16, 0, 0, tzinfo=timezone.utc)
+
+    def test_date_controls_render_only_for_range_scope(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "Today (UTC)")
+
+        st, go, mocks = self._run(st, go)
+        assert not st.date_input.called
+
+    def test_inverted_range_shows_user_error_without_crashing(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "Date range")
+        st.date_input.side_effect = lambda *a, **kw: {
+            "report_range_start": date(2024, 6, 16),
+            "report_range_end": date(2024, 6, 15),
+        }[kw.get("key")]
+
+        st, go, mocks = self._run(st, go)
+
+        error_texts = [c[0][0] for c in st.error.call_args_list]
+        assert any("Invalid date range" in t for t in error_texts)
+        mocks["generate_report"].assert_not_called()
+
+    def test_report_session_started_at_stable_across_reruns(self):
+        """report_session_started_at is timezone-aware UTC and set exactly
+        once per Streamlit session; normal reruns never reset it."""
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            _run_with_mocks(st, go,
+                            run_scan=({"BTC/USDT": _mock_df()}, {}),
+                            gather_sentiment=({"BTC/USDT": {}},
+                                              {"value": 50, "classification": "Neutral"}))
+            first = st.session_state["report_session_started_at"]
+            assert first.tzinfo is not None and first.utcoffset() is not None
+
+            # Fresh widget side effects for the rerun (the first run
+            # consumed the sidebar selectbox list).
+            st.sidebar.selectbox.side_effect = ["1h", "BTC/USDT"]
+            _run_with_mocks(st, go,
+                            run_scan=({"BTC/USDT": _mock_df()}, {}),
+                            gather_sentiment=({"BTC/USDT": {}},
+                                              {"value": 50, "classification": "Neutral"}))
+            second = st.session_state["report_session_started_at"]
+            assert second is first
+
+    def test_on_screen_markdown_and_csv_share_the_same_scope(self):
+        """The on-screen rows, Markdown, and CSV all come from the same
+        scoped report list."""
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _set_report_scope(st, "Today (UTC)")
+
+        st, go, mocks = self._run(st, go, report=[TestReportRendering.REPORT_ENTRY])
+
+        # On-screen rendering shows the same position row.
+        body_marks = [c[0][0] for c in st.markdown.call_args_list
+                      if isinstance(c[0][0], str)]
+        assert any("Position #1" in t and "BTC/USDT" in t for t in body_marks)
+
+        # Markdown and CSV receive the identical scoped rows.
+        md_mock = mocks["eod_report_to_markdown"]
+        md_mock.assert_called_once()
+        md_args = md_mock.call_args[0]
+        assert md_args[0] == [TestReportRendering.REPORT_ENTRY]
+        assert md_args[1] is st.session_state["executor"].portfolio
+        assert md_args[3] is mocks["cfg"]
+        assert md_mock.call_args[1]["scope"] is ReportScope.UTC_DAY
+        csv_mock = mocks["eod_report_to_csv"]
+        csv_mock.assert_called_once()
+        assert csv_mock.call_args[0] == ([TestReportRendering.REPORT_ENTRY],)
+        assert csv_mock.call_args[1] == md_mock.call_args[1]
 
 
 # ---------------------------------------------------------------------------
