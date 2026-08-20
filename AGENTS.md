@@ -32,6 +32,10 @@ Stop and report any conflict between the requested work and `ARCHITECTURE.md`; d
 
 For `/work-issue`, follow `.agents/skills/work-issue/SKILL.md` exactly. Its default is a verified local diff; publication requires an explicit `--publish-draft` invocation.
 
+## Project planning
+
+For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag. Plan first, publish only reviewed bounded issue contracts, implement one approved issue at a time through `/work-issue`, and leave every merge decision to the human maintainer.
+
 ## Code Review Rules
 
 Review the requested contract against the actual diff and verify:
