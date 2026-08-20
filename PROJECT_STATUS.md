@@ -1,17 +1,18 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-16
-**Base commit:** `main` at `5d895c3`; Phase 2B1 (issue #42) is delivered by the
+**Dated:** 2026-08-20
+**Base commit:** `main` at `4da1454`; Phase 2B1 (issue #42) is delivered by the
 `issue-42-phase-2b1-signal-correctness` branch, Phase 2B2 (issue #43) is
 delivered by the `issue-43-phase-2b2-persistence-correctness` branch, and
 Phase 2B3 pipeline retry semantics (issue #48) is delivered by the
-`issue-48-retry-safe-candles` branch (see the Phase 2B1, Phase 2B2, and
-Phase 2B3 sections below).
+`issue-48-retry-safe-candles` branch. Phase 2B4 reporting semantics (issue
+#49) is implemented by the current `issue-49-report-scopes` branch (see the
+Phase 2B sections below).
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1651 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1697 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -48,6 +49,13 @@ Phase 2B3 sections below).
 - The equity section is analysis-only by construction: it never calls
   `gather_sentiment`, `evaluate_and_trade_all`, or `TradeExecutor`, and never
   writes `trades.json`.
+- The Streamlit analyst report now offers exactly four truthful scopes:
+  **This session**, **Today (UTC)** (default), **Date range**, and **Full
+  history**. Bounded reports use aware-UTC half-open windows and historical
+  snapshots hide closes at/after the report boundary. On-screen rows and
+  downloaded Markdown/CSV share one scoped report result; their headings or
+  metadata identify the selected scope and UTC window. The CLI's legacy
+  `--report` compatibility path intentionally retains its all-history output.
 - Not available anywhere at this checkpoint: equity execution, equity
   sentiment, intraday equities, ETF/INDEX selection, IPO-calendar coverage,
   and real-money trading (execution remains paper trading only).
@@ -286,10 +294,11 @@ correctness):
   `tests/test_streamlit_app.py`).
 
 Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
-outstanding: §17 2B4 (reporting semantics), §17 2B5's other Streamlit items
-(session-state semantics, rerun behavior, data freshness indicators), and
-§17 2B6 (concurrent state safety). §17 2B3 pipeline retry semantics is
-delivered by issue #48 (see the Phase 2B3 section below).
+outstanding: §17 2B5's other Streamlit items (session-state semantics beyond
+the report-session boundary, rerun behavior, and data freshness indicators)
+and §17 2B6 (concurrent state safety). §17 2B3 pipeline retry semantics is
+delivered by issue #48, and §17 2B4 reporting semantics by issue #49 (see the
+Phase 2B sections below).
 
 ## Phase 2B3 — Pipeline retry semantics (issue #48)
 
@@ -332,9 +341,43 @@ Implemented on the `issue-48-retry-safe-candles` branch (issue #48). Scope is
   `tests/test_pipeline.py`).
 
 Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
-outstanding: 2B4 (reporting semantics), the 2B5 Streamlit remainder
-(session-state semantics, rerun behavior, data freshness indicators), and
+outstanding: the 2B5 Streamlit remainder (session-state semantics beyond the
+report-session boundary, rerun behavior, and data freshness indicators) and
 2B6 (concurrent state safety). Phase 2B is not claimed complete.
+
+## Phase 2B4 — Reporting semantics (issue #49)
+
+Implemented on the `issue-49-report-scopes` branch (issue #49). Scope is
+**reporting semantics only** (ARCHITECTURE.md §17 2B4):
+
+- `trade_tool.reporting.ReportScope` defines exactly `SESSION`, `UTC_DAY`,
+  `DATE_RANGE`, and `FULL_HISTORY`; the pure `generate_report` entry point
+  owns their shared position-pairing and filtering behavior. Every reportable
+  persisted timestamp is validated and normalized to aware UTC; bounded
+  scopes apply half-open `[start, end)` overlap semantics. Invalid
+  scope/boundary combinations, naive boundaries, naive or malformed trade
+  timestamps, and `start >= end` raise clear `ValueError` exceptions.
+- Historical snapshots retain the actual entry instant, include positions
+  overlapping the window, and render a close at/after the exclusive end as
+  OPEN without future exit price, reason, P/L, or post-mortem leakage.
+  LONG/SHORT pairing remains deterministic by unique `position_id`.
+  `generate_eod_report` is a narrow `FULL_HISTORY` compatibility wrapper, so
+  valid legacy all-history rows and CLI behavior remain unchanged.
+- Streamlit stores an aware-UTC `report_session_started_at` before first-run
+  scan/trading work and reuses it across reruns. Its selector defaults to
+  Today (UTC); inclusive date controls are shown only for Date range and map
+  to an exclusive next-midnight UTC end. Invalid inverted ranges are visible
+  without crashing. The screen, Markdown, and metadata-aware CSV use the
+  identical scoped rows and scope/window.
+- Measured post-change baseline: focused reporting/Streamlit suite **156
+  tests passing**; full offline suite **1697 tests passing**. Protected
+  `trades.json` remains at the SHA-256 recorded above.
+- `BUGS.md` D7 is marked FIXED with evidence from the scope/window,
+  historical-snapshot, validation, export-parity, and Streamlit selector
+  tests in `tests/test_eod_report.py` and `tests/test_streamlit_app.py`.
+
+Phase 2B is **not complete**: the remaining 2B5 Streamlit work and 2B6
+concurrent state safety remain outstanding.
 
 ## Known outstanding Phase 2A work
 
@@ -361,10 +404,10 @@ documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
 Phase 2B2 (persistence correctness, issue #43), Phase 2B3 Streamlit scan
 cache correctness (issue #44), and Phase 2B3 pipeline retry semantics
-(issue #48) are approved and implemented at this checkpoint (see the
-Phase 2B1, Phase 2B2, and Phase 2B3 sections above); the rest of Phase 2B
-(2B4 reporting semantics, the 2B5 Streamlit remainder, and 2B6 concurrent
-state safety) remains outstanding and is not claimed here. Any
+(issue #48), plus Phase 2B4 reporting semantics (issue #49), are approved
+and implemented at this checkpoint (see the Phase 2B sections above); the
+rest of Phase 2B (the 2B5 Streamlit remainder and 2B6 concurrent state
+safety) remains outstanding and is not claimed here. Any
 further Phase 2A sub-phase requires an explicit planning decision
 (issue or ADR) before implementation may begin.
 

@@ -1,19 +1,120 @@
-"""End-of-Day Analyst Report — position pairing, post-mortem analysis, and
-export formatting.
+"""Trade reports — scoped position pairing, post-mortem analysis, and export
+formatting.
 
 All functions are pure: they accept data and return reports. No side effects
 on portfolio state, persistence, or network.
+
+Report scopes (Phase 2B4, issue #49): ``ReportScope.SESSION``, ``UTC_DAY``,
+``DATE_RANGE``, and ``FULL_HISTORY``. Bounded windows are half-open
+``[start, end)`` in timezone-aware UTC; every persisted trade timestamp is
+normalized to aware UTC before comparison, and naive or malformed timestamps
+fail closed with ``ValueError`` — a timezone is never guessed.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import enum
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 import pandas as pd
 
 from trade_tool.config import StrategyConfig, sentiment_label
 from trade_tool.models import Portfolio, TradeRecord
+
+
+class ReportScope(enum.Enum):
+    """Explicit, immutable report scopes (Phase 2B4, issue #49).
+
+    * ``SESSION`` — window ``[session_start, as_of)``; both boundaries are
+      required and timezone-aware. The session start is never inferred from
+      the oldest persisted trade.
+    * ``UTC_DAY`` — one UTC calendar day, 00:00 inclusive to the next 00:00
+      exclusive.
+    * ``DATE_RANGE`` — explicit aware ``[start, end)`` instants.
+    * ``FULL_HISTORY`` — no window; all persisted trades.
+    """
+
+    SESSION = "session"
+    UTC_DAY = "utc_day"
+    DATE_RANGE = "date_range"
+    FULL_HISTORY = "full_history"
+
+
+# ---------------------------------------------------------------------------
+# Time normalization and window helpers
+# ---------------------------------------------------------------------------
+
+def _require_aware_utc(value, name: str) -> datetime:
+    """Validate a boundary instant: aware datetime only, normalized to UTC."""
+    if not isinstance(value, datetime):
+        raise ValueError(
+            f"{name} must be a timezone-aware datetime, got {type(value).__name__}"
+        )
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(
+            f"{name} must be timezone-aware (naive datetimes are ambiguous): {value!r}"
+        )
+    return value.astimezone(timezone.utc)
+
+
+def _require_window(start, end) -> tuple[datetime, datetime]:
+    """Validate a half-open ``[start, end)`` window; both boundaries aware."""
+    start_utc = _require_aware_utc(start, "start")
+    end_utc = _require_aware_utc(end, "end")
+    if start_utc >= end_utc:
+        raise ValueError(
+            "report window must be half-open with start < end; "
+            f"got start={start_utc.isoformat()}, end={end_utc.isoformat()}"
+        )
+    return start_utc, end_utc
+
+
+def utc_day_window(day) -> tuple[datetime, datetime]:
+    """Resolve one UTC calendar day to its half-open window.
+
+    Accepts a ``datetime.date`` or a timezone-aware ``datetime`` (its UTC
+    calendar date is used). A naive datetime raises ``ValueError`` — a UTC
+    day is never guessed from a naive local datetime.
+    """
+    if isinstance(day, datetime):
+        day_date = _require_aware_utc(day, "day").date()
+    elif isinstance(day, date):
+        day_date = day
+    else:
+        raise ValueError(
+            f"day must be a date or timezone-aware datetime, got {type(day).__name__}"
+        )
+    start = datetime.combine(day_date, time.min, tzinfo=timezone.utc)
+    return start, start + timedelta(days=1)
+
+
+def _normalize_trade_timestamp(value) -> datetime:
+    """Normalize a persisted trade timestamp to timezone-aware UTC.
+
+    Persisted timestamps are ISO-8601 instants. Naive datetimes, malformed
+    strings, and non-timestamp values fail closed with ``ValueError`` — no
+    timezone is ever guessed.
+    """
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(
+                f"trade timestamp must be timezone-aware, got naive {value!r}"
+            )
+        return value.astimezone(timezone.utc)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"malformed trade timestamp {value!r}") from exc
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError(
+                f"trade timestamp must be timezone-aware, got naive {value!r}"
+            )
+        return parsed.astimezone(timezone.utc)
+    raise ValueError(
+        f"trade timestamp must be an ISO-8601 string or datetime, got {type(value).__name__}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -169,13 +270,40 @@ def _postmortem_for_position(pos: dict, symbol_df: Optional[pd.DataFrame], cfg: 
 # Report generation
 # ---------------------------------------------------------------------------
 
-def generate_eod_report(trade_log: list[TradeRecord], data: dict[str, pd.DataFrame], cfg: StrategyConfig) -> list[dict]:
-    """Build the full End-of-Day Analyst Report: one row per position (open or
-    closed, LONG or SHORT), across every symbol traded this session."""
+def _build_report(trade_log: list[TradeRecord], data: dict[str, pd.DataFrame], cfg: StrategyConfig,
+                  window: Optional[tuple[datetime, datetime]]) -> list[dict]:
+    """Pair, filter (bounded windows only), and post-mortem — the single
+    filtering implementation shared by every scope.
+
+    For a bounded window ``[start, end)`` a position is included when it
+    opened before ``end`` and has no close or its close is at/after ``start``.
+    A persisted close at/after ``end`` is treated as OPEN at the report
+    boundary: the future close, exit price, reason, PnL, and future-aware
+    post-mortem are never leaked into the historical report. The actual entry
+    timestamp is retained even when it precedes the window. Malformed
+    close-only pairs are skipped exactly as before.
+    """
     positions = _pair_trades_by_position(trade_log)
     report = []
     for p in positions:
         open_t = p.get("open")
+        if open_t is None:
+            continue  # malformed pair: never reportable (as before)
+        # Every reportable pair must contain valid persisted ISO-8601
+        # instants, including FULL_HISTORY. Compatibility promises identical
+        # rows for valid logs, not acceptance of ambiguous or malformed time.
+        open_ts = _normalize_trade_timestamp(open_t.timestamp)
+        close_t = p.get("close")
+        close_ts = _normalize_trade_timestamp(close_t.timestamp) if close_t is not None else None
+        if window is not None:
+            start, end = window
+            if open_ts >= end:
+                continue  # opened at/after the window end
+            if close_ts is not None:
+                if close_ts < start:
+                    continue  # closed before the window
+                if close_ts >= end:
+                    p = {"open": open_t, "close": None}  # OPEN at the boundary
         symbol_df = data.get(open_t.symbol) if open_t else None
         r = _postmortem_for_position(p, symbol_df, cfg)
         if r:
@@ -183,18 +311,155 @@ def generate_eod_report(trade_log: list[TradeRecord], data: dict[str, pd.DataFra
     return report
 
 
+def generate_report(trade_log: list[TradeRecord], data: dict[str, pd.DataFrame], cfg: StrategyConfig,
+                    *, scope: ReportScope, start: Optional[datetime] = None,
+                    end: Optional[datetime] = None, day=None) -> list[dict]:
+    """Pure scoped report entry point (Phase 2B4, issue #49).
+
+    One row per paired position. ``scope`` selects the window semantics:
+
+    * ``ReportScope.SESSION`` — requires a timezone-aware ``start`` (session
+      start; never inferred from the oldest trade) and ``end`` (as-of
+      instant); window ``[start, end)``.
+    * ``ReportScope.UTC_DAY`` — requires ``day`` (a ``date`` or aware
+      datetime); the window is that UTC calendar day, 00:00 inclusive to the
+      next 00:00 exclusive.
+    * ``ReportScope.DATE_RANGE`` — requires aware ``start``/``end`` instants;
+      window ``[start, end)``.
+    * ``ReportScope.FULL_HISTORY`` — no window; all valid persisted trades,
+      exactly the pre-change all-history rows.
+
+    Invalid scope combinations, missing required boundaries, naive
+    datetimes, ``start >= end``, and naive/malformed trade timestamps raise
+    ``ValueError``.
+    """
+    if scope is ReportScope.FULL_HISTORY:
+        if start is not None or end is not None or day is not None:
+            raise ValueError(
+                "FULL_HISTORY scope does not accept window boundaries (start/end/day)"
+            )
+        return _build_report(trade_log, data, cfg, None)
+
+    if scope is ReportScope.UTC_DAY:
+        if start is not None or end is not None:
+            raise ValueError("UTC_DAY scope takes `day`, not start/end")
+        if day is None:
+            raise ValueError("UTC_DAY scope requires `day` (a date or timezone-aware datetime)")
+        return _build_report(trade_log, data, cfg, utc_day_window(day))
+
+    if scope in (ReportScope.SESSION, ReportScope.DATE_RANGE):
+        if day is not None:
+            raise ValueError(f"{scope.name} scope takes start/end, not `day`")
+        if start is None or end is None:
+            raise ValueError(f"{scope.name} scope requires timezone-aware `start` and `end`")
+        return _build_report(trade_log, data, cfg, _require_window(start, end))
+
+    raise ValueError(f"unsupported report scope: {scope!r}")
+
+
+def generate_eod_report(trade_log: list[TradeRecord], data: dict[str, pd.DataFrame], cfg: StrategyConfig) -> list[dict]:
+    """Legacy compatibility path: the full-history report.
+
+    Kept for the CLI ``--report`` flow (``print_eod_report_to_console``) and
+    other pre-change callers. Delegates to the scoped entry point with
+    ``FULL_HISTORY`` so there is exactly one filtering implementation.
+    """
+    return generate_report(trade_log, data, cfg, scope=ReportScope.FULL_HISTORY)
+
+
 # ---------------------------------------------------------------------------
 # Export formatters
 # ---------------------------------------------------------------------------
 
-def eod_report_to_markdown(report: list[dict], portfolio: Portfolio, live_prices: dict[str, float], cfg: StrategyConfig) -> str:
+def _scope_title(scope: ReportScope) -> str:
+    """Truthful heading for a scoped report — never labels it 'EOD'."""
+    titles = {
+        ReportScope.SESSION: "# Session Report",
+        ReportScope.UTC_DAY: "# Daily Report (UTC)",
+        ReportScope.DATE_RANGE: "# Date-Range Report",
+        ReportScope.FULL_HISTORY: "# Full-History Report",
+    }
+    if scope not in titles:
+        raise ValueError(f"unsupported report scope: {scope!r}")
+    return titles[scope]
+
+
+def _scope_metadata_lines(scope: ReportScope, start, end) -> list[str]:
+    """Metadata lines stating the chosen scope and its UTC window."""
+    if scope is ReportScope.FULL_HISTORY:
+        return ["- Scope: Full history — all persisted trades (no window)"]
+    if scope is ReportScope.SESSION:
+        return [
+            "- Scope: Session report",
+            f"- Session started: {start.isoformat()} UTC",
+            f"- As of (exclusive): {end.isoformat()} UTC",
+        ]
+    if scope is ReportScope.UTC_DAY:
+        return [
+            "- Scope: Daily report (UTC)",
+            f"- UTC day: {start.date().isoformat()} — window [{start.isoformat()}, {end.isoformat()}) UTC (half-open)",
+        ]
+    if scope is ReportScope.DATE_RANGE:
+        return [
+            "- Scope: Date-range report",
+            f"- Window: [{start.isoformat()}, {end.isoformat()}) UTC (half-open)",
+        ]
+    raise ValueError(f"unsupported report scope: {scope!r}")
+
+
+def _validated_scope_window(scope, start, end) -> tuple[Optional[ReportScope],
+                                                        Optional[datetime],
+                                                        Optional[datetime]]:
+    """Validate optional export scope/window metadata without guessing."""
+    if scope is None:
+        if start is not None or end is not None:
+            raise ValueError("start/end require an explicit report scope")
+        return None, None, None
+    if not isinstance(scope, ReportScope):
+        raise ValueError(f"unsupported report scope: {scope!r}")
+    if scope is ReportScope.FULL_HISTORY:
+        if start is not None or end is not None:
+            raise ValueError("FULL_HISTORY scope does not accept a window")
+        return scope, None, None
+    if start is None or end is None:
+        raise ValueError(f"{scope.name} scope requires a UTC window (start/end)")
+    start_utc, end_utc = _require_window(start, end)
+    return scope, start_utc, end_utc
+
+
+def eod_report_to_markdown(report: list[dict], portfolio: Portfolio, live_prices: dict[str, float],
+                           cfg: StrategyConfig, *, scope: Optional[ReportScope] = None,
+                           start: Optional[datetime] = None, end: Optional[datetime] = None,
+                           generated_at: Optional[datetime] = None) -> str:
+    """Render the report as Markdown.
+
+    Legacy callers (the CLI path) call without the keyword-only scope
+    parameters and receive the pre-change "# End-of-Day Analyst Report"
+    output unchanged. Scoped callers (Streamlit) pass ``scope`` plus the
+    resolved UTC window and receive headings/metadata that state the chosen
+    scope and UTC window; full history is never labeled as EOD.
+    """
     total_value = portfolio.total_value(live_prices)
     net_pnl_pct = ((total_value - cfg.initial_cash) / cfg.initial_cash) * 100.0
+    generated = generated_at or datetime.now(timezone.utc)
+
+    scope, start, end = _validated_scope_window(scope, start, end)
+    if scope is None:
+        title = "# End-of-Day Analyst Report"
+        meta: list[str] = []
+    else:
+        title = _scope_title(scope)
+        meta = _scope_metadata_lines(scope, start, end)
 
     lines = [
-        "# End-of-Day Analyst Report",
-        f"_Generated: {datetime.now(timezone.utc).isoformat()}_",
+        title,
+        f"_Generated: {generated.isoformat()}_",
         "",
+    ]
+    lines += meta
+    if meta:
+        lines.append("")
+    lines += [
         f"- Starting balance: ${cfg.initial_cash:,.2f}",
         f"- Current portfolio value: ${total_value:,.2f}",
         f"- Net P/L: {net_pnl_pct:+.2f}%",
@@ -216,8 +481,25 @@ def eod_report_to_markdown(report: list[dict], portfolio: Portfolio, live_prices
     return "\n".join(lines)
 
 
-def eod_report_to_csv(report: list[dict]) -> str:
-    if not report:
-        return "position_id,symbol,side,entry_time,exit_time,entry_price,exit_price,pnl_pct,reason,analysis\n"
-    df = pd.DataFrame(report)
+def eod_report_to_csv(report: list[dict], *, scope: Optional[ReportScope] = None,
+                      start: Optional[datetime] = None,
+                      end: Optional[datetime] = None) -> str:
+    """Render report rows as CSV, with optional truthful scope metadata.
+
+    Legacy callers that omit ``scope`` retain the original columns exactly.
+    Scoped exports append the chosen scope and normalized UTC window to every
+    row, preserving a one-to-one correspondence with the on-screen and
+    Markdown report rows. An empty scoped report still returns the complete
+    metadata-aware header.
+    """
+    scope, start, end = _validated_scope_window(scope, start, end)
+    columns = [
+        "position_id", "symbol", "side", "entry_time", "exit_time",
+        "entry_price", "exit_price", "pnl_pct", "reason", "analysis",
+    ]
+    df = pd.DataFrame(report, columns=columns)
+    if scope is not None:
+        df["report_scope"] = scope.value
+        df["window_start_utc"] = start.isoformat() if start is not None else ""
+        df["window_end_utc_exclusive"] = end.isoformat() if end is not None else ""
     return df.to_csv(index=False)

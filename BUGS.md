@@ -160,6 +160,52 @@ and the new evidence tests.
   `test_short_sentiment_block_retries_same_candle`, and
   `test_short_cash_block_retries_same_candle`) in `tests/test_pipeline.py`.
 
+### Disposition (2026-08-20) — issue #49, Phase 2B4
+
+**D7 is FIXED** by the `issue-49-report-scopes` branch (issue #49). The
+original row text below is kept intact and marked FIXED; the "Expected
+Future Decision" cell of the row now carries the disposition and the new
+evidence tests.
+
+- **D7 (all-history "End-of-Day" report):** `trade_tool/reporting.py` now
+  exposes an immutable `ReportScope` enum with exactly `SESSION`, `UTC_DAY`,
+  `DATE_RANGE`, and `FULL_HISTORY`, plus one pure entry point
+  `generate_report(trade_log, data, cfg, *, scope, start=None, end=None,
+  day=None)` that produces one row per paired position through an explicit
+  half-open `[start, end)` timezone-aware UTC window. `UTC_DAY` is one UTC
+  calendar day (00:00 inclusive → next 00:00 exclusive); `DATE_RANGE` takes
+  explicit aware start/end instants; `SESSION` requires a timezone-aware
+  session start and an as-of instant and never infers the start from the
+  oldest persisted trade; `FULL_HISTORY` reproduces the pre-change
+  all-history rows. Persisted ISO-8601 timestamps are normalized to aware
+  UTC, and naive datetimes, malformed timestamps, invalid scope combinations,
+  missing required boundaries, and `start >= end` fail closed with
+  `ValueError` — a timezone is never guessed. A persisted close at/after the
+  window end renders the position OPEN at the report boundary (no leaked
+  future close, exit price, reason, PnL, or future-aware post-mortem);
+  closes inside the window render normally and the actual entry timestamp is
+  retained even when it precedes the window. The legacy `generate_eod_report`
+  remains only as a narrow compatibility path delegating to `FULL_HISTORY`
+  (the CLI `--report` output is unchanged), and
+  `eod_report_to_markdown`/`eod_report_to_csv` keep their pre-change default
+  output unless the new keyword-only `scope`/`start`/`end` parameters are
+  passed. The Streamlit app stores a timezone-aware UTC
+  `report_session_started_at` exactly once per session (reruns never reset
+  it), exposes a report-scope selector (default "Today (UTC)"), renders
+  date-range inputs only for that scope with a visible inverted-range error
+  instead of a crash, and drives the on-screen report and the downloaded
+  Markdown/CSV from the identical scoped rows with truthful
+  scope/window headings. Evidence: `TestReportScopeEnum`, `TestUtcDayWindow`,
+  `TestUtcDayScope`, `TestDateRangeScope`, `TestSessionScope`,
+  `TestBoundaryOpenSnapshot`, `TestBoundedWindowPairing`,
+  `TestFailClosedValidation`, and `TestScopedMarkdown` in
+  `tests/test_eod_report.py`, and `TestReportRendering` /
+  `TestReportScopeSelector` in `tests/test_streamlit_app.py`. The old
+  all-history characterization tests `test_eod_includes_all_history` and
+  `test_multi_day_trades_all_included` were replaced by
+  `test_full_history_matches_legacy_eod_rows` and
+  `test_multi_day_trades_all_included_via_full_history`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
@@ -176,7 +222,7 @@ and the new evidence tests.
 | D4 | `DESIGN_LIMITATION` | `trade_tool/streamlit_app.py` → `_scan()` (`st.cache_data(ttl=55, ...)`) | The `_cfg` parameter (leading underscore) is excluded from `st.cache_data` hashing, so changes to the mutable `StrategyConfig` object (e.g. stop-loss %, allocation, sentiment threshold in the sidebar) do not invalidate the scan cache until the 55s TTL expires. | Inspected code: `_scan` definition in `trade_tool/streamlit_app.py` | Reconsider the caching key design — either include the config hash or shorten the TTL when config changes are detected. **FIXED by issue #44 (Phase 2B3, Streamlit scan-cache config keying)** — see the dated disposition under the verification checkpoint; the cached `_scan` now receives an immutable `ScanConfigKey` (the seven signal-affecting config fields only) as a normally hashed argument and derives the scan config from it inside the cached call, so signal-affecting changes invalidate the cache immediately while risk/sentiment-only changes never refetch. Evidence: `TestScanConfigKey` and `TestScanCacheKeying` in `tests/test_streamlit_app.py`. |
 | D5 | `DESIGN_LIMITATION` | `trade_tool/sentiment.py` → `SentimentAnalyzer._score_headline()` | Keyword-based sentiment has no negation handling. "Not bullish" scores as bullish because "bullish" keyword matches. The docstring explicitly documents this as a cheap heuristic, not NLP. | `test_negation_not_handled` in `test_sentiment.py` | Replace with AI-based news analysis (Phase 4). |
 | D6 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `_postmortem_for_position()` | The offsets `±5` RSI points for "fairly close to threshold" narrative are hardcoded. Affects only EOD report text, never trading decisions. | `test_stop_loss_report` in `test_eod_report.py` | Make the offset configurable or derive it from RSI period/volatility. |
-| D7 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `generate_eod_report()` and `_pair_trades_by_position()` | The "End-of-Day" report includes ALL persisted trade history with no date filter. Trades from any date appear. This is a session-summary, not a true daily report. | `test_eod_includes_all_history`, `test_multi_day_trades_all_included` in `test_eod_report.py` | Add a date-range filter parameter to `generate_eod_report()`. |
+| D7 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `generate_eod_report()` and `_pair_trades_by_position()` | The "End-of-Day" report includes ALL persisted trade history with no date filter. Trades from any date appear. This is a session-summary, not a true daily report. | `test_eod_includes_all_history`, `test_multi_day_trades_all_included` in `test_eod_report.py` | Add a date-range filter parameter to `generate_eod_report()`. **FIXED by issue #49 (Phase 2B4)** — see the dated disposition under the verification checkpoint; explicit report scopes (`ReportScope.SESSION/UTC_DAY/DATE_RANGE/FULL_HISTORY`) with half-open aware-UTC windows are implemented in the pure `generate_report` entry point, `generate_eod_report` is now only a narrow FULL_HISTORY compatibility path for the CLI, the Streamlit app gains a scope selector (default "Today (UTC)"), and the old characterization tests were replaced by the FULL_HISTORY-scope tests `test_full_history_matches_legacy_eod_rows` and `test_multi_day_trades_all_included_via_full_history` in `tests/test_eod_report.py`. |
 | D8 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._save()`, concurrent access | Two processes sharing `trades.json` have a last-writer-wins race — no file locking, no merge strategy. One process's changes are silently overwritten. | `test_concurrent_writers_last_wins` in `test_persistence.py` | Add file locking (fcntl/msvcrt) or use SQLite with WAL mode for concurrent access. |
 | D9 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._load()` | `last_processed_ts = state.get("last_processed_ts", {}) or {}` — the `or {}` handles both missing key (None) and empty dict (falsy). Functional but obscured. | Inspected code: `_load()` in `trade_tool/execution.py` | Simplify to `state.get("last_processed_ts") or {}` with a comment. |
 | D10 | `DESIGN_LIMITATION` | `trade_tool/models.py` → `TradeRecord.from_dict()` / `PositionRecord.from_dict()`; default `next_position_id = 1` in `trade_tool/execution.py` → `TradeExecutor._load()` | `position_id` collision is possible when legacy state reuses IDs: `next_position_id` defaults to 1, but existing positions may already use ID 1. New positions share IDs with old ones. | `test_legacy_position_id_reuse_detection` in `test_persistence.py` | Compute `next_position_id` as `max(existing_ids) + 1` rather than defaulting to 1. **FIXED by issue #43 (Phase 2B2)** — see the dated disposition under the verification checkpoint; both `next_position_id` and `next_trade_id` are now restored collision-free from active positions plus the trade log, and invalid counters fail closed; the old characterization test was replaced by `test_legacy_position_id_restored_collision_free` and the `TestCounterRestoration` suite. |
