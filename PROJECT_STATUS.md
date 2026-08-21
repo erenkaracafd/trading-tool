@@ -1,18 +1,18 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-20
-**Base commit:** `main` at `4da1454`; Phase 2B1 (issue #42) is delivered by the
+**Dated:** 2026-08-21
+**Base commit:** `main` at `8365ac2`; Phase 2B1 (issue #42) is delivered by the
 `issue-42-phase-2b1-signal-correctness` branch, Phase 2B2 (issue #43) is
 delivered by the `issue-43-phase-2b2-persistence-correctness` branch, and
 Phase 2B3 pipeline retry semantics (issue #48) is delivered by the
 `issue-48-retry-safe-candles` branch. Phase 2B4 reporting semantics (issue
-#49) is implemented by the current `issue-49-report-scopes` branch (see the
-Phase 2B sections below).
+#49) is merged. Phase 2B5B market-data freshness (issue #50) is implemented
+by the current `issue-50-market-data-freshness` branch (see below).
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1697 tests passing** (project-local venv, offline/deterministic suite).
+- Full test suite: **1711 tests passing** (project-local venv, offline/deterministic suite).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -376,8 +376,35 @@ Implemented on the `issue-49-report-scopes` branch (issue #49). Scope is
   historical-snapshot, validation, export-parity, and Streamlit selector
   tests in `tests/test_eod_report.py` and `tests/test_streamlit_app.py`.
 
-Phase 2B is **not complete**: the remaining 2B5 Streamlit work and 2B6
-concurrent state safety remain outstanding.
+## Phase 2B5B — Streamlit crypto market-data freshness (issue #50)
+
+Implemented on the `issue-50-market-data-freshness` branch. Scope is the
+legacy Streamlit crypto radar's display-only freshness observability:
+
+- The 55-second cached scan payload now carries an aware-UTC `fetched_at`
+  created inside the cache-miss execution. Identical cache hits, including
+  risk/allocation/sentiment-only reruns, preserve that exact timestamp and do
+  not refetch. Existing signal-config, timeframe, watchlist, and limit keying
+  still invalidates the cache; `ScanConfigKey`, spinner behavior, service
+  hashing exclusion, provider construction, and secret handling are unchanged.
+- The radar shows the scan fetch instant and cache age, plus each successful
+  symbol's 24/7 crypto timeframe freshness state, normalized live/confirmed
+  UTC candle timestamps, and live age. `15m`, `1h`, `4h`, and `1d` use a
+  deterministic two-timeframe freshness boundary; stale, future, malformed,
+  naive, empty, unsupported, or otherwise unsafe timing never silently
+  becomes fresh. A mixed warning names only affected successful symbols;
+  provider failures remain errors. The text explicitly describes observed
+  candle timing rather than exchange/API health.
+- Freshness is computed solely from the cached result and DataFrame indexes:
+  no provider/service call was added. It never gates or alters signals,
+  sentiment, paper trades, SL/TP, reports, exports, or auto-refresh.
+- Measured post-change baseline: focused Streamlit suite **115 tests passing**;
+  full offline suite **1711 tests passing**. Protected `trades.json` retains
+  the SHA-256 recorded above.
+
+Phase 2B is **not complete**: remaining Streamlit session-state/rerun semantics
+beyond the already delivered report-session boundary and freshness display,
+plus Phase 2B6 concurrent state safety, remain outstanding.
 
 ## Known outstanding Phase 2A work
 
@@ -404,10 +431,11 @@ documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
 Phase 2B2 (persistence correctness, issue #43), Phase 2B3 Streamlit scan
 cache correctness (issue #44), and Phase 2B3 pipeline retry semantics
-(issue #48), plus Phase 2B4 reporting semantics (issue #49), are approved
-and implemented at this checkpoint (see the Phase 2B sections above); the
-rest of Phase 2B (the 2B5 Streamlit remainder and 2B6 concurrent state
-safety) remains outstanding and is not claimed here. Any
+(issue #48), Phase 2B4 reporting semantics (issue #49), and Phase 2B5B
+market-data freshness (issue #50) are approved and implemented at this
+checkpoint (see the Phase 2B sections above); remaining Streamlit
+session-state/rerun semantics and Phase 2B6 concurrent state safety remain
+outstanding and are not claimed here. Any
 further Phase 2A sub-phase requires an explicit planning decision
 (issue or ADR) before implementation may begin.
 
