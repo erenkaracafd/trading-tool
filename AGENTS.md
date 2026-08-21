@@ -28,13 +28,16 @@ Stop and report any conflict between the requested work and `ARCHITECTURE.md`; d
 - Use one focused branch and pull request per GitHub issue unless the issue explicitly defines inseparable work.
 - Preserve unrelated tracked and untracked changes; never stash, reset, overwrite, absorb, or publish them.
 - Stage only explicitly verified issue-owned paths. Never use `git add .`, `git add -A`, or `git add --all`.
-- Codex must never merge, enable auto-merge, delete the branch, or otherwise finalize a pull request. Acceptance and merge belong to the user/project maintainer.
+- Codex may mark ready and merge only when the user explicitly invokes `/work-issue <N> --publish-draft --merge-if-clean` or `/run-project`, and only after the exact work-issue remote merge gate and merge-guardian approval succeed for the reviewed head SHA. In every other context, Codex must never merge or otherwise finalize a pull request.
+- Codex must never enable auto-merge, force push, rewrite history, or delete a branch. A mandatory human-stop condition always leaves the draft pull request for the user/project maintainer.
 
-For `/work-issue`, follow `.agents/skills/work-issue/SKILL.md` exactly. Its default is a verified local diff; publication requires an explicit `--publish-draft` invocation.
+For `/work-issue`, follow `.agents/skills/work-issue/SKILL.md` exactly. Its default is a verified local diff; publication requires an explicit `--publish-draft` invocation, and merge requires the additional explicit `--merge-if-clean` flag.
 
 ## Project planning
 
-For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag. Plan first, publish only reviewed bounded issue contracts, implement one approved issue at a time through `/work-issue`, and leave every merge decision to the human maintainer.
+For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag. Plan first, publish only reviewed bounded issue contracts, and implement one approved issue at a time through `/work-issue`. Routine merge decisions require the explicit gated authorization above; mandatory-stop work remains with the human maintainer.
+
+For `/run-project`, follow `.agents/skills/run-project/SKILL.md` exactly. It authorizes only a bounded, sequential run of routine issues and must stop fail-closed whenever its work-issue merge gate requires human action.
 
 ## Code Review Rules
 
