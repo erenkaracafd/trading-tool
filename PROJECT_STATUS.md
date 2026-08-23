@@ -1,18 +1,23 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-21
-**Base commit:** `main` at `8365ac2`; Phase 2B1 (issue #42) is delivered by the
-`issue-42-phase-2b1-signal-correctness` branch, Phase 2B2 (issue #43) is
-delivered by the `issue-43-phase-2b2-persistence-correctness` branch, and
-Phase 2B3 pipeline retry semantics (issue #48) is delivered by the
-`issue-48-retry-safe-candles` branch. Phase 2B4 reporting semantics (issue
-#49) is merged. Phase 2B5B market-data freshness (issue #50) is implemented
-by the current `issue-50-market-data-freshness` branch (see below).
+**Dated:** 2026-08-23
+**Base commit:** `main` at `394ced6` after PR #59 merged issue #50 (Phase 2B5B
+market-data freshness). Phase 2B1 (issue #42), Phase 2B2 (issue #43), Phase
+2B3 pipeline retry semantics (issue #48), Phase 2B4 reporting semantics
+(issue #49), and Phase 2B5B market-data freshness (issue #50) are merged.
+Issue #60 repository-native continuous-planning hardening is implemented by
+the current `issue-60-continuous-planning-loop` branch and remains
+`READY_FOR_HUMAN` until its protected workflow changes are validated and
+human-merged.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full test suite: **1711 tests passing** (project-local venv, offline/deterministic suite).
+- Last verified full test suite on merged `main`: **1711 tests passing**
+  (project-local venv, offline/deterministic suite), recorded by issue #50 / PR
+  #59. Issue #60 changes workflow/status instructions only; its final full
+  suite and compile validation must be re-measured before merge and recorded
+  in its draft PR.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -295,10 +300,10 @@ correctness):
 
 Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
 outstanding: §17 2B5's other Streamlit items (session-state semantics beyond
-the report-session boundary, rerun behavior, and data freshness indicators)
-and §17 2B6 (concurrent state safety). §17 2B3 pipeline retry semantics is
-delivered by issue #48, and §17 2B4 reporting semantics by issue #49 (see the
-Phase 2B sections below).
+the report-session boundary and rerun behavior) and §17 2B6 (concurrent state
+safety). §17 2B5B data freshness is delivered by issue #50 / PR #59, §17
+2B3 pipeline retry semantics is delivered by issue #48, and §17 2B4
+reporting semantics by issue #49.
 
 ## Phase 2B3 — Pipeline retry semantics (issue #48)
 
@@ -341,8 +346,7 @@ Implemented on the `issue-48-retry-safe-candles` branch (issue #48). Scope is
   `tests/test_pipeline.py`).
 
 Phase 2C (ranking) is **NOT done**. The rest of Phase 2B remains
-outstanding: the 2B5 Streamlit remainder (session-state semantics beyond the
-report-session boundary, rerun behavior, and data freshness indicators) and
+outstanding: the 2B5 Streamlit remainder (session-state/rerun semantics) and
 2B6 (concurrent state safety). Phase 2B is not claimed complete.
 
 ## Phase 2B4 — Reporting semantics (issue #49)
@@ -378,8 +382,8 @@ Implemented on the `issue-49-report-scopes` branch (issue #49). Scope is
 
 ## Phase 2B5B — Streamlit crypto market-data freshness (issue #50)
 
-Implemented on the `issue-50-market-data-freshness` branch. Scope is the
-legacy Streamlit crypto radar's display-only freshness observability:
+Merged through PR #59 at `main@394ced6`. Scope is the legacy Streamlit crypto
+radar's display-only freshness observability:
 
 - The 55-second cached scan payload now carries an aware-UTC `fetched_at`
   created inside the cache-miss execution. Identical cache hits, including
@@ -430,14 +434,58 @@ issue #34), Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
 Phase 2B2 (persistence correctness, issue #43), Phase 2B3 Streamlit scan
-cache correctness (issue #44), and Phase 2B3 pipeline retry semantics
-(issue #48), Phase 2B4 reporting semantics (issue #49), and Phase 2B5B
-market-data freshness (issue #50) are approved and implemented at this
-checkpoint (see the Phase 2B sections above); remaining Streamlit
-session-state/rerun semantics and Phase 2B6 concurrent state safety remain
-outstanding and are not claimed here. Any
-further Phase 2A sub-phase requires an explicit planning decision
-(issue or ADR) before implementation may begin.
+cache correctness (issue #44), Phase 2B3 pipeline retry semantics (issue
+#48), Phase 2B4 reporting semantics (issue #49), and Phase 2B5B market-data
+freshness (issue #50 / PR #59) are implemented at this checkpoint; remaining
+Streamlit session-state/rerun semantics and Phase 2B6 concurrent state safety
+remain outstanding and are not claimed here. Any further implementation
+slice must be derived from the current phase/dependency state by the reviewed
+planning workflow rather than from a hard-coded completed issue.
+
+## Codex repository-native planning and execution
+
+Repository-native Codex operation is separate from the legacy
+`tools/automation/**` runner:
+
+- Issue #53 / PR #54 added `/work-issue` plus read-only implementation review.
+- Issue #55 / PR #56 added `/plan-project` with independent
+  `trading-plan-reviewer` review and optional bounded issue publication.
+- Issue #57 / PR #58 added exact-SHA gated routine merge authority and
+  `/run-project [--max-issues 1|2|3]` with the read-only
+  `trading-merge-guardian`.
+- Issue #50 / PR #59 provided the first real routine proof: the runner
+  implemented, validated, reviewed, remotely gated, and merged a product
+  issue while preserving the protected `trades.json` hash.
+- Issue #60 removes the stale completed-#50 special cases and makes project
+  advancement state-driven. After every verified merge `/run-project` must
+  perform a mandatory progress checkpoint: re-read current `main`, reconcile
+  `PROJECT_STATUS.md`, determine current-phase completion and the next
+  dependency, then either select an eligible issue or invoke the reviewed
+  planner to publish a bounded replacement queue when capacity remains.
+- Phase transitions are evidence-gated: planning stays inside the current
+  phase until merged evidence proves it complete. The planner may choose
+  reversible implementation details inside an approved contract, but must
+  stop for architecture/product decisions, real-money scope, secrets/auth,
+  dependencies, protected data, irreversible migration/deletion, provider
+  commercial assumptions, or other mandatory-human boundaries.
+- Every newly planned implementation issue must include `PROJECT_STATUS.md`
+  in its allowed files and update it with delivered behavior, the measured
+  post-change test baseline, remaining current-phase scope, and the next
+  dependency or verified phase-completion state.
+- Execution remains strictly sequential: one issue, branch, PR, reviewer
+  cycle, exact-SHA merge-guardian decision, merge, and progress checkpoint at
+  a time. The runner must stop instead of repeating a no-progress state,
+  creating duplicate issues, or manufacturing work.
+- Routine work can merge only through `/work-issue <N> --publish-draft
+  --merge-if-clean` or bounded `/run-project` authorization with every
+  deterministic and independent-review gate satisfied. Auto-merge remains
+  forbidden. Mandatory-human work stays as a draft `READY_FOR_HUMAN` PR.
+
+Issue #60 changes protected workflow instructions/agent behavior, so this
+bootstrap hardening itself must remain draft `READY_FOR_HUMAN`; it cannot be
+merged by the Codex routine merge path. Its inherited baseline is 1711 tests
+passing from `main@394ced6`; final issue-branch pytest/compile/diff/TOML/hash
+validation remains required before human merge.
 
 ## Automation V2 operating summary
 
@@ -491,19 +539,25 @@ Standing automation properties (unchanged):
 
 ## Protected-path PRs require human review
 
-Any PR touching a protected path (including `ARCHITECTURE.md`) stops at
-`READY_FOR_HUMAN`: the unattended orchestrator leaves it as a draft PR and human
-review/merge is required.
+Any PR touching a protected path (including `ARCHITECTURE.md`, repository
+workflow instructions, or agent behavior covered by an issue's mandatory
+human-stop contract) stops at `READY_FOR_HUMAN`: the automation/Codex runner
+leaves it as a draft PR and human review/merge is required.
 
 ## Update protocol for future phase/architecture PRs
 
-When a phase or architecture PR is merged, update this file in the same PR:
+When an implementation, phase, or architecture PR is merged, update this file in the same PR:
 
-1. Bump the checkpoint date and base commit to the new `main` HEAD.
-2. Update the test baseline and re-verify the protected `trades.json` hash.
-3. Move completed slices from "outstanding" to the foundation/behavior sections, or to
-   "current user-visible application behavior" if the slice actually changes the app.
-4. Update provider capability boundaries and truthful limitations.
-5. Record any roadmap/design deviation in `PHASE_2A0_DESIGN.md` and this file.
-6. Re-run the full suite and confirm only intended files changed.
-7. If the PR touches a protected path, it requires human review per the rule above.
+1. Bump the checkpoint date and base commit to the new `main` HEAD or record the
+   merge-candidate base truthfully while the PR is still open.
+2. Update the measured test baseline and re-verify the protected `trades.json` hash.
+3. Record the behavior actually delivered by the issue and move completed slices
+   from "outstanding" only when merged evidence supports it.
+4. State the remaining current-phase scope and the next dependency, or record the
+   evidence that the current phase is complete and the next phase is permitted.
+5. Update provider capability boundaries and truthful limitations when applicable.
+6. Record any roadmap/design deviation in `PHASE_2A0_DESIGN.md` when its contract
+   requires an amendment; do not silently invent an architecture decision.
+7. Re-run the full suite and confirm only intended files changed.
+8. If the PR is classified mandatory-human by its issue/architecture rules, keep it
+   `READY_FOR_HUMAN` and do not merge it through Codex.
