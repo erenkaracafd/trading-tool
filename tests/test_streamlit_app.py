@@ -1035,6 +1035,7 @@ class _RecordingCacheData:
                          "hashed": hashed, "cache_hit": key in self._results}
                 if not entry["cache_hit"]:
                     self._results[key] = fn(*args, **kwargs)
+                entry["result"] = self._results[key]
                 self.calls.append(entry)
                 return self._results[key]
 
@@ -1179,39 +1180,50 @@ class TestScanCacheKeying:
 
     def test_identical_inputs_reuse_cached_result(self):
         fake = _RecordingCacheData()
-        _, _, mocks1 = self._run(fake)
-        st2, go2, mocks2 = self._run(fake)
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            _, _, mocks1 = self._run(fake)
+            st2, go2, mocks2 = self._run(fake)
         assert mocks1["run_scan"].call_count == 1
         assert mocks2["run_scan"].call_count == 0
         assert fake.calls[0]["cache_hit"] is False
         assert fake.calls[1]["cache_hit"] is True
+        assert fake.calls[1]["result"].fetched_at == fake.calls[0]["result"].fetched_at
+        cached = next(iter(fake._results.values()))
+        assert cached.fetched_at.tzinfo is timezone.utc
         # The cached DataFrames still drive the downstream pipeline.
         mocks2["gather_sentiment"].assert_called_once()
 
     def test_signal_config_change_recomputes(self):
         fake = _RecordingCacheData()
-        _, _, mocks1 = self._run(fake)
-        _, _, mocks2 = self._run(fake, cfg_overrides={"rsi_period": 15})
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            _, _, mocks1 = self._run(fake)
+            _, _, mocks2 = self._run(fake, cfg_overrides={"rsi_period": 15})
         assert mocks1["run_scan"].call_count == 1
         assert mocks2["run_scan"].call_count == 1
         assert fake.calls[0]["cache_hit"] is False
         assert fake.calls[1]["cache_hit"] is False
         assert dict(fake.calls[1]["hashed"])["scan_key"].rsi_period == 15
+        assert len(fake._results) == 2
+        timestamps = [result.fetched_at for result in fake._results.values()]
+        assert timestamps[1] > timestamps[0]
 
     def test_risk_and_sentiment_only_changes_do_not_recompute(self):
         fake = _RecordingCacheData()
-        _, _, mocks1 = self._run(fake)
-        st2, _, mocks2 = self._run(fake, cfg_overrides={
-            "stop_loss_pct": 3.0,
-            "take_profit_pct": 6.0,
-            "max_concurrent_positions": 2,
-            "allocation_per_trade": 100.0,
-            "enable_sentiment_filter": False,
-            "sentiment_reject_threshold": 0.9,
-        })
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            _, _, mocks1 = self._run(fake)
+            st2, _, mocks2 = self._run(fake, cfg_overrides={
+                "stop_loss_pct": 3.0,
+                "take_profit_pct": 6.0,
+                "max_concurrent_positions": 2,
+                "allocation_per_trade": 100.0,
+                "enable_sentiment_filter": False,
+                "sentiment_reject_threshold": 0.9,
+            })
         assert mocks1["run_scan"].call_count == 1
         assert mocks2["run_scan"].call_count == 0
         assert fake.calls[1]["cache_hit"] is True
+        assert fake.calls[1]["result"].fetched_at == fake.calls[0]["result"].fetched_at
+        assert len(fake._results) == 1
         # Risk/sentiment-only changes still synchronize the live executor
         # and analyzer exactly as before the keying change.
         assert mocks2["main_executor"].cfg.stop_loss_pct == 3.0
@@ -1221,16 +1233,19 @@ class TestScanCacheKeying:
         from trade_tool.config import DEFAULT_LIMIT, WATCHLIST
 
         fake = _RecordingCacheData()
-        self._run(fake)
-        st2 = _make_mock_streamlit_module()
-        st2.sidebar.selectbox.side_effect = ["4h", "BTC/USDT"]
-        st2.cache_data = fake
-        go2 = _make_mock_plotly_module()
-        _, _, mocks2 = _run_with_mocks(
-            st2, go2, run_scan=({"BTC/USDT": _mock_df()}, {}))
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            self._run(fake)
+            st2 = _make_mock_streamlit_module()
+            st2.sidebar.selectbox.side_effect = ["4h", "BTC/USDT"]
+            st2.cache_data = fake
+            go2 = _make_mock_plotly_module()
+            _, _, mocks2 = _run_with_mocks(
+                st2, go2, run_scan=({"BTC/USDT": _mock_df()}, {}))
         assert mocks2["run_scan"].call_count == 1
         assert fake.calls[1]["cache_hit"] is False
         assert dict(fake.calls[1]["hashed"])["timeframe"] == "4h"
+        timestamps = [result.fetched_at for result in fake._results.values()]
+        assert timestamps[1] > timestamps[0]
         for call in fake.calls:
             by_name = dict(call["hashed"])
             assert by_name["symbols"] == tuple(WATCHLIST)
@@ -1251,6 +1266,131 @@ class TestScanCacheKeying:
         for call in fake.calls:
             for name, value in call["hashed"]:
                 assert secret not in repr(value)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2B5B — cache provenance and 24/7 crypto freshness (issue #50)
+# ---------------------------------------------------------------------------
+
+def _df_ending_at(end: datetime, *, periods=3, freq="1h"):
+    df = _mock_df(periods)
+    df.index = pd.date_range(end=end, periods=periods, freq=freq)
+    return df
+
+
+class TestCryptoFreshnessClassification:
+    @pytest.mark.parametrize(
+        "timeframe,duration",
+        [("15m", timedelta(minutes=15)), ("1h", timedelta(hours=1)),
+         ("4h", timedelta(hours=4)), ("1d", timedelta(days=1))],
+    )
+    def test_all_supported_durations_and_exact_boundary_are_fresh(
+        self, timeframe, duration
+    ):
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+
+        now = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+        result = classify_crypto_freshness(
+            _df_ending_at(now - 2 * duration), timeframe, now=lambda: now
+        )
+        assert result.state is FreshnessState.FRESH
+        assert result.age == 2 * duration
+
+    def test_just_over_boundary_is_stale(self):
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+
+        now = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+        result = classify_crypto_freshness(
+            _df_ending_at(now - timedelta(hours=2, microseconds=1)),
+            "1h", now=lambda: now,
+        )
+        assert result.state is FreshnessState.STALE
+
+    def test_more_than_sixty_seconds_ahead_is_future(self):
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+
+        now = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+        result = classify_crypto_freshness(
+            _df_ending_at(now + timedelta(seconds=61)), "1h", now=lambda: now
+        )
+        assert result.state is FreshnessState.FUTURE
+
+    @pytest.mark.parametrize("case", ["empty", "malformed", "naive", "unsupported"])
+    def test_unsafe_inputs_are_unknown(self, case):
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+
+        now = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+        if case == "empty":
+            df, timeframe = pd.DataFrame(), "1h"
+        elif case == "malformed":
+            df, timeframe = _mock_df(3), "1h"
+            df.index = ["bad", "worse", "invalid"]
+        elif case == "naive":
+            df, timeframe = _df_ending_at(now.replace(tzinfo=None)), "1h"
+        else:
+            df, timeframe = _df_ending_at(now), "5m"
+        result = classify_crypto_freshness(df, timeframe, now=lambda: now)
+        assert result.state is FreshnessState.UNKNOWN
+
+    def test_live_and_confirmed_timestamps_are_normalized_to_utc(self):
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+
+        eastern = timezone(timedelta(hours=-4))
+        now = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+        df = _df_ending_at(datetime(2026, 8, 21, 7, 30, tzinfo=eastern))
+        result = classify_crypto_freshness(df, "1h", now=lambda: now)
+        assert result.state is FreshnessState.FRESH
+        assert result.live_at == datetime(2026, 8, 21, 11, 30, tzinfo=timezone.utc)
+        assert result.confirmed_at == datetime(2026, 8, 21, 10, 30, tzinfo=timezone.utc)
+
+    def test_cache_age_future_and_malformed_are_explicit_anomalies(self):
+        from trade_tool.streamlit_app import _cache_age, _format_age
+
+        now = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+        assert _format_age(_cache_age("bad", now=now)) == "Unknown/anomaly"
+        assert _format_age(_cache_age(now + timedelta(seconds=1), now=now)) == "Unknown/anomaly"
+
+
+class TestCryptoFreshnessRendering:
+    def _run(self, data, errors=None):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
+            return _run_with_mocks(
+                st, go,
+                run_scan=(data, errors or {}),
+                gather_sentiment=({symbol: {} for symbol in data},
+                                  {"value": 50, "classification": "Neutral"}),
+            )
+
+    def test_mixed_warning_names_only_affected_successful_symbols(self):
+        fresh = _df_ending_at(_FIXED_NOW)
+        stale = _df_ending_at(_FIXED_NOW - timedelta(hours=3))
+        st, _, mocks = self._run(
+            {"BTC/USDT": fresh, "ETH/USDT": stale}, {"SOL/USDT": "provider failed"}
+        )
+        warnings = [call.args[0] for call in st.warning.call_args_list]
+        freshness_warning = next(text for text in warnings if "freshness warning" in text)
+        assert "ETH/USDT" in freshness_warning
+        assert "BTC/USDT" not in freshness_warning
+        assert "SOL/USDT" not in freshness_warning
+        mocks["run_scan"].assert_called_once()
+        mocks["evaluate_and_trade_all"].assert_called_once()
+
+        radar = st.dataframe.call_args_list[0].args[0]
+        by_symbol = radar.set_index("Symbol")
+        assert by_symbol.loc["BTC/USDT", "Freshness"] == "FRESH"
+        assert by_symbol.loc["ETH/USDT", "Freshness"] == "STALE"
+        assert by_symbol.loc["SOL/USDT", "Freshness"] == "ERROR"
+
+    def test_all_fresh_shows_healthy_status_and_fetch_provenance(self):
+        st, _, mocks = self._run({"BTC/USDT": _df_ending_at(_FIXED_NOW)})
+        successes = [call.args[0] for call in st.success.call_args_list]
+        assert any("all successfully fetched symbols are fresh" in text for text in successes)
+        captions = [call.args[0] for call in st.caption.call_args_list]
+        assert any("Scan fetched (UTC):" in text and "cache age:" in text for text in captions)
+        mocks["run_scan"].assert_called_once()
+        mocks["evaluate_and_trade_all"].assert_called_once()
 
 
 # ---------------------------------------------------------------------------

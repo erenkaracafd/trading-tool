@@ -7,6 +7,8 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
+from enum import Enum
+from typing import Callable
 
 import pandas as pd
 
@@ -133,6 +135,122 @@ class ScanConfigKey:
         return cfg
 
 
+@dataclass(frozen=True)
+class ScanResult:
+    """Cached legacy scan payload and its cache-production timestamp."""
+
+    data: dict
+    errors: dict
+    fetched_at: datetime
+
+
+class FreshnessState(str, Enum):
+    """Display-only 24/7 crypto candle freshness classification."""
+
+    FRESH = "FRESH"
+    STALE = "STALE"
+    FUTURE = "FUTURE"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class CandleFreshness:
+    """Normalized timestamps and age used by the legacy crypto radar."""
+
+    state: FreshnessState
+    live_at: datetime | None = None
+    confirmed_at: datetime | None = None
+    age: timedelta | None = None
+
+
+_CRYPTO_TIMEFRAME_DURATIONS = {
+    "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1),
+    "4h": timedelta(hours=4),
+    "1d": timedelta(days=1),
+}
+_DATETIME_TYPE = datetime
+
+
+def _aware_utc(value) -> datetime | None:
+    """Return an aware UTC datetime, rejecting malformed and naive values."""
+    if not isinstance(value, _DATETIME_TYPE) or value.tzinfo is None:
+        return None
+    try:
+        if value.utcoffset() is None:
+            return None
+        return value.astimezone(timezone.utc)
+    except (OverflowError, TypeError, ValueError):
+        return None
+
+
+def classify_crypto_freshness(
+    df: pd.DataFrame,
+    timeframe: str,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+) -> CandleFreshness:
+    """Classify observed 24/7 crypto candle timing without changing behavior."""
+    duration = _CRYPTO_TIMEFRAME_DURATIONS.get(timeframe)
+    if duration is None or not isinstance(df, pd.DataFrame) or df.empty:
+        return CandleFreshness(FreshnessState.UNKNOWN)
+
+    try:
+        observed_now = _aware_utc(now())
+        live_at = _aware_utc(df.index[-1])
+        confirmed_at = _aware_utc(get_confirmed_row(df).name)
+    except (IndexError, KeyError, TypeError, ValueError):
+        return CandleFreshness(FreshnessState.UNKNOWN)
+    if observed_now is None or live_at is None or confirmed_at is None:
+        return CandleFreshness(FreshnessState.UNKNOWN)
+
+    try:
+        age = observed_now - live_at
+    except (OverflowError, TypeError):
+        return CandleFreshness(FreshnessState.UNKNOWN)
+    if age < -timedelta(seconds=60):
+        state = FreshnessState.FUTURE
+    elif age < timedelta(0):
+        state = FreshnessState.UNKNOWN
+    elif age <= 2 * duration:
+        state = FreshnessState.FRESH
+    else:
+        state = FreshnessState.STALE
+    return CandleFreshness(state, live_at, confirmed_at, age)
+
+
+def _format_utc(value: datetime | None) -> str:
+    return value.isoformat().replace("+00:00", "Z") if value is not None else "Unknown"
+
+
+def _format_age(age: timedelta | None) -> str:
+    if age is None or age < timedelta(0):
+        return "Unknown/anomaly"
+    total_seconds = int(age.total_seconds())
+    days, remainder = divmod(total_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
+
+
+def _cache_age(fetched_at, *, now: datetime) -> timedelta | None:
+    fetched_utc = _aware_utc(fetched_at)
+    now_utc = _aware_utc(now)
+    if fetched_utc is None or now_utc is None:
+        return None
+    try:
+        age = now_utc - fetched_utc
+    except (OverflowError, TypeError):
+        return None
+    return age if age >= timedelta(0) else None
+
+
 # Report-scope selector options (Phase 2B4, issue #49). "Today (UTC)" is the
 # default: the truthful single-UTC-day report. "This session" reports from
 # the per-session start (``report_session_started_at``) to the current
@@ -234,14 +352,16 @@ def run_streamlit_app() -> None:
               scan_key: ScanConfigKey, _service=None):
         # Derive the scan config from the hashed key so the computed signals
         # can never diverge from what the cache key promises.
-        return run_scan(list(symbols), timeframe, limit, scan_key.to_config(),
-                        service=_service)
+        data, errors = run_scan(list(symbols), timeframe, limit, scan_key.to_config(),
+                                service=_service)
+        return ScanResult(data, errors, datetime.now(timezone.utc))
 
-    data, errors = _scan(
+    scan_result = _scan(
         tuple(WATCHLIST), timeframe, DEFAULT_LIMIT,
         ScanConfigKey.from_config(cfg),
         _get_market_data_service(),
     )
+    data, errors = scan_result.data, scan_result.errors
 
     if not data:
         st.error("Could not load market data for any symbol. Check your network connection and try again.")
@@ -285,12 +405,39 @@ def run_streamlit_app() -> None:
 
     # --- Live Radar Scanner Table --------------------------------------------
     st.subheader("📡 Live Radar Scanner")
+    freshness_now = datetime.now(timezone.utc)
+    fetched_at_utc = _aware_utc(scan_result.fetched_at)
+    cache_age = _cache_age(scan_result.fetched_at, now=freshness_now)
+    st.caption(
+        f"Scan fetched (UTC): {_format_utc(fetched_at_utc)} | "
+        f"cache age: {_format_age(cache_age)}"
+    )
+    freshness_by_symbol = {
+        symbol: classify_crypto_freshness(
+            df, timeframe, now=lambda observed=freshness_now: observed
+        )
+        for symbol, df in data.items()
+    }
+    affected_symbols = [
+        symbol for symbol, result in freshness_by_symbol.items()
+        if result.state is not FreshnessState.FRESH
+    ]
+    if affected_symbols:
+        st.warning(
+            "24/7 crypto timeframe freshness warning: "
+            + ", ".join(affected_symbols)
+            + ". This reflects observed candle timestamps, not exchange/API health."
+        )
+    elif data:
+        st.success("24/7 crypto timeframe freshness: all successfully fetched symbols are fresh.")
     radar_rows = []
     for symbol in WATCHLIST:
         if symbol not in data:
             radar_rows.append({
                 "Symbol": symbol, "Price": None, "RSI(14)": None, "MACD": "Error",
                 "Position": "—", "Sentiment": "—", "Signal": "FETCH ERROR",
+                "Freshness": "ERROR", "Live UTC": "—", "Confirmed UTC": "—",
+                "Live Age": "—",
             })
             continue
         df = data[symbol]
@@ -308,6 +455,7 @@ def run_streamlit_app() -> None:
         macd_state = "Bullish" if live_row["macd"] > live_row["macd_signal"] else "Bearish"
         sent_display = (f"{sent_score:+.2f} ({sentiment_label(sent_score, cfg.sentiment_reject_threshold)})"
                          if sent_score is not None else "n/a")
+        freshness = freshness_by_symbol[symbol]
         radar_rows.append({
             "Symbol": symbol,
             "Price": round(float(live_row["close"]), 2),
@@ -316,6 +464,10 @@ def run_streamlit_app() -> None:
             "Position": current_side if current_side else "Flat",
             "Sentiment": sent_display,
             "Signal": status["label"],
+            "Freshness": freshness.state.value,
+            "Live UTC": _format_utc(freshness.live_at),
+            "Confirmed UTC": _format_utc(freshness.confirmed_at),
+            "Live Age": _format_age(freshness.age),
         })
     radar_df = pd.DataFrame(radar_rows)
     st.dataframe(radar_df, width="stretch", hide_index=True)
