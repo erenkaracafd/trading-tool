@@ -58,7 +58,7 @@ Immediately before publishing:
 
 1. Re-fetch current `main`, open pull requests, and open issues. Stop if any active implementation pull request exists or any in-progress issue overlaps the batch.
 2. Reconcile the current phase and dependencies again against any repository or GitHub change since review. If the phase, dependency order, or candidate contract changed, send the revised batch back through `trading-plan-reviewer` before publication.
-3. Search open and closed issues for equivalent contracts. Reuse or update an equivalent open planning issue instead of creating a duplicate; treat completed work as ineligible and never recreate or silently rewrite it.
+3. Search open and closed issues for equivalent contracts. Reuse or update an equivalent open issue instead of creating a duplicate; treat completed work as ineligible and never recreate or silently rewrite it.
 4. Confirm that the final publishable batch still contains no more than `COUNT` issues and still has a `trading-plan-reviewer` verdict of exactly `APPROVE`.
 
 Create only missing reviewed issues and update only equivalent reviewed planning issues when necessary. Do not modify unrelated issues. Each published body must contain every contract field listed above. Explicit publication counts as approval of those bounded issue contracts, but implementation remains a separate `/work-issue <N> --publish-draft --merge-if-clean` invocation performed one issue at a time for routine work. Human-stop issues must instead say that the draft PR remains `READY_FOR_HUMAN` and must not be merged by Codex.
