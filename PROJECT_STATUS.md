@@ -1,13 +1,13 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-21
-**Base commit:** `main` at `8365ac2`; Phase 2B1 (issue #42) is delivered by the
+**Dated:** 2026-08-23
+**Base commit:** `main` at `394ced6`; Phase 2B1 (issue #42) is delivered by the
 `issue-42-phase-2b1-signal-correctness` branch, Phase 2B2 (issue #43) is
 delivered by the `issue-43-phase-2b2-persistence-correctness` branch, and
 Phase 2B3 pipeline retry semantics (issue #48) is delivered by the
 `issue-48-retry-safe-candles` branch. Phase 2B4 reporting semantics (issue
-#49) is merged. Phase 2B5B market-data freshness (issue #50) is implemented
-by the current `issue-50-market-data-freshness` branch (see below).
+#49) is merged. Phase 2B5B market-data freshness (issue #50) is merged by
+PR #59 (see below).
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
@@ -17,6 +17,29 @@ by the current `issue-50-market-data-freshness` branch (see below).
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
 - Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
+
+## Repository-native Codex development loop
+
+Issue #60 defines the continuous project-development workflow. After this workflow
+change is merged, a bounded `/run-project` invocation must not stop merely because
+the open-issue queue is empty while verified roadmap work remains. It must:
+
+- plan and independently review a rolling queue of at most three issue contracts;
+- implement, validate, review, and exact-SHA merge one routine issue at a time;
+- require every product issue to update this checkpoint with measured results,
+  remaining phase scope, and the next dependency;
+- reconcile the new `main` after every merge and prove whether the current phase is
+  still in progress, complete, or blocked;
+- start a fresh reviewed planning pass before crossing a verified phase boundary;
+- replenish the queue and continue within the run's explicit merge limit;
+- stop fail-closed for protected, irreversible, commercial-provider, security,
+  real-money, material product/architecture, or ambiguous decisions.
+
+The quality floor is unchanged: focused and full tests, `compileall`, diff/scope and
+protected-data checks, independent `trading-reviewer`, exact-SHA
+`trading-merge-guardian`, and truthful documentation remain mandatory for every
+issue. `/run-project --until-blocked` is still bounded to ten successful merges per
+invocation; it is not unlimited authority.
 
 ## Application behavior vs foundation
 

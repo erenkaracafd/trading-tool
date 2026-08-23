@@ -1,54 +1,86 @@
 ---
 name: run-project
-description: Run a bounded sequential queue of approved routine Trading Tool issues through gated implementation, publication, and merge.
-disable-model-invocation: true
+description: Continuously advance Trading Tool through reviewed planning, one-issue implementation, exact-SHA validation, routine merge, phase reconciliation, and queue replenishment. Use when the user invokes /run-project or asks Codex to keep developing the project with minimal intervention.
 ---
 
-# Run a bounded project queue
+# Advance the project autonomously
 
-Invocation: `/run-project [--max-issues 1|2|3]`
+Invocation: `/run-project [--max-issues 1|2|3|5|10 | --until-blocked]`
 
-Parse `$ARGUMENTS` as either empty or exactly the literal flag `--max-issues` followed by one value from `1`, `2`, or `3`. Reject unknown, positional, duplicate, missing, or extra arguments. Set `MAX_ISSUES` to 3 when the flag is absent. Three is the hard maximum.
+Parse `$ARGUMENTS` as empty, exactly `--max-issues` followed by one of `1`, `2`, `3`, `5`, or `10`, or exactly `--until-blocked`. Reject all other arguments. Default to `MAX_ISSUES=3`. Set `MAX_ISSUES=10` for `--until-blocked`; this is a long-horizon bounded run, not unlimited authorization.
 
-This invocation explicitly authorizes at most `MAX_ISSUES` successfully merged routine issues in this run. It authorizes the planning issue publication needed for the bounded queue and, for each selected issue, the exact behavior of `/work-issue <N> --publish-draft --merge-if-clean`. It grants no authority outside those contracts: never deploy, release, enable real-money behavior, enable auto-merge, delete branches, force push, rebase, rewrite history, perform destructive cleanup, or modify unrelated repository or GitHub state.
+This invocation authorizes at most `MAX_ISSUES` successfully merged routine issues. It also authorizes the planning issue publication needed to replenish the queue and, for every selected issue, the exact `/work-issue <N> --publish-draft --merge-if-clean` contract. Never deploy, release, enable real-money behavior or auto-merge, delete branches, force push, rebase, rewrite history, perform destructive cleanup, or mutate unrelated repository or GitHub state.
 
 ## Start from verified state
 
-1. Read `AGENTS.md`, this skill, `.agents/skills/plan-project/SKILL.md`, and `.agents/skills/work-issue/SKILL.md` completely. Follow every nested contract rather than abbreviating its gates.
-2. Verify the repository, GitHub authentication, branch, worktree, untracked files, remotes, open issues, and open pull requests. Stop without stashing, resetting, cleaning, or absorbing anything if unrelated work exists or any state is ambiguous.
-3. Require clean local `main`; fetch `origin`, switch to `main`, and fast-forward to `origin/main` using fast-forward-only. Never overwrite local commits or changes.
-4. Reconcile the actual repository, tests, architecture, status, git history, merged work, backlog, dependencies, and active GitHub state. Existing approved issue #50 is the current first dependency-ready product task and must be preserved, selected first, and never recreated or silently rewritten unless it is already completed or a verified blocker makes it ineligible.
+1. Read `AGENTS.md`, this skill, `.agents/skills/plan-project/SKILL.md`, and `.agents/skills/work-issue/SKILL.md` completely.
+2. Verify repository identity, GitHub authentication, branch, worktree, untracked files, remotes, open and closed issues, and open pull requests. Stop without stashing, resetting, cleaning, or absorbing unrelated work when any state is ambiguous.
+3. Require clean local `main`; fetch `origin`, switch to `main`, and fast-forward to `origin/main` using fast-forward-only.
+4. Reconcile actual code, tests, architecture, `PROJECT_STATUS.md`, `BUGS.md`, relevant designs/ADRs, git history, merged work, backlog, dependencies, and GitHub state. Derive the current phase dynamically; never hard-code an issue number or assume prose is current.
+5. Record the starting main SHA, measured test baseline when needed, current phase, completed phase evidence, unresolved decisions, eligible open work, and remaining merge capacity.
 
-## Build the bounded queue
+## Maintain a rolling reviewed queue
 
-Use the approved `/plan-project` contract to inspect or form an ordered queue of no more than the run's remaining merge capacity. Reuse existing approved, dependency-ready, non-overlapping issues. When additional issues are needed, the `/run-project` invocation authorizes `/plan-project --publish-issues --count <remaining-capacity>` only after its independent `trading-plan-reviewer` returns exactly `APPROVE` and all planning publication gates pass.
+Keep at most three reviewed dependency-ordered issue contracts queued at once. Reuse existing approved, non-overlapping, dependency-ready issues before publishing new ones.
 
-Do not publish duplicates, modify unrelated issues, exceed `MAX_ISSUES`, or plan later phases. An issue is eligible for automatic progression only when its reviewed contract classifies it as routine and outside every mandatory human-stop category. Planning remains separate from implementation even within this run.
+An empty queue is not a completion condition while verified architecture or status work remains. When no eligible issue exists and merge capacity remains:
 
-## Execute strictly sequentially
+1. Invoke the complete `/plan-project --publish-issues --count <min(3, remaining-capacity)>` contract.
+2. Require an exact `trading-plan-reviewer: APPROVE` for the final batch.
+3. Re-fetch the created or reused issues and confirm their bodies exactly preserve the reviewed contracts.
+4. Select only the first dependency-ready routine issue. Never implement two planned issues in parallel.
 
-Process exactly one issue at a time in dependency order:
+Do not publish duplicates or later-phase work. A candidate is automatically executable only when its reviewed contract is routine and outside every mandatory human-stop category.
 
-1. Confirm no other implementation branch, active implementation pull request, unresolved review, merge ambiguity, conflicting worktree change, or product/architecture decision blocks the next issue.
-2. Execute the complete `/work-issue <N> --publish-draft --merge-if-clean` contract. Use one dedicated branch, one issue-owned commit set, one pull request, one `trading-reviewer` cycle, one `trading-merge-guardian` decision, and one merge decision for that issue.
-3. Count the issue only after the work-issue contract verifies the PR merged, the issue closed, `origin/main` contains the merge commit, and clean local `main` was fast-forwarded to `origin/main`.
-4. Re-fetch repository and GitHub state. Only then select the next dependency-ready issue, and only if the number of successful merges remains below `MAX_ISSUES`.
+## Execute one issue and verify the merge
 
-A bounded planning batch may describe an ordered queue, but never implement, issue-review, publish pull requests for, or merge two issues in parallel. Never start the next issue while the current issue has an open PR, pending or blocking review, failed or missing evidence, uncertain merge result, conflict, external change, or unresolved decision. Failed or stopped issues do not consume the successful-merge count, but the run stops rather than skipping them or selecting another issue.
+For the selected issue:
 
-## Fail-closed stops
+1. Confirm no other implementation branch, active implementation pull request, unresolved review, merge ambiguity, conflicting worktree change, or unresolved decision blocks it.
+2. Execute the complete `/work-issue <N> --publish-draft --merge-if-clean` contract with one branch, one issue-owned commit set, one draft PR, one `trading-reviewer` cycle, one `trading-merge-guardian` decision, and one merge decision.
+3. Require the issue to update `PROJECT_STATUS.md` with delivered behavior, exact measured test baseline, remaining phase scope, and next dependency. Reject vague completion claims or a status update copied from the issue body without code/test evidence.
+4. Count the issue only after GitHub reports the exact reviewed PR merged, the issue closed, `origin/main` contains the merge commit, and clean local `main` is fast-forwarded to `origin/main`.
 
-Stop immediately on any work-issue mandatory human-stop condition, failed test or validation, `CHANGES_REQUESTED`, `MERGE_BLOCKED`, malformed reviewer verdict, authentication or network failure, rate limit, merge conflict, unexpected external change, active overlap, unclean worktree, missing evidence, stale or contradictory gate, or unresolved architecture/product decision. Never weaken, retry blindly, reinterpret, or bypass a gate to keep the queue moving.
+## Mandatory post-merge progress checkpoint
 
-Preserve all local and remote work. Return one concise blocker handoff containing the exact issue, branch, draft PR, reviewed head SHA, failing evidence, current state, and required human action. Do not start another issue.
+After every verified merge, do not immediately trust the previous queue or plan. Re-fetch and reconcile the new main and GitHub state before selecting more work:
 
-## Completion report
+1. Verify the merged behavior in code and tests and confirm `PROJECT_STATUS.md` truthfully records it.
+2. Determine whether the current phase is still incomplete, complete, or blocked. Phase completion requires merged implementation evidence, required tests, truthful status, and no unresolved in-phase contract; an issue title or closed milestone is not proof.
+3. If the phase remains incomplete, plan only its smallest next coherent value.
+4. If the phase is complete, identify the next phase permitted by `ARCHITECTURE.md` dependency order and start a fresh reviewed planning pass. Never carry speculative next-phase issues across an unverified phase boundary.
+5. Revalidate every previously queued issue against the new main. Update through `/plan-project` and re-review when its assumptions changed; skip already completed work without opening a duplicate.
+6. Write a concise durable checkpoint in the run report: old/new main SHA, merged issue/PR, current phase, completion evidence, remaining capacity, queue state, and next action.
 
-Stop when `MAX_ISSUES` issues have merged successfully or no further reviewed dependency-ready routine issue remains. Report, in order:
+Then replenish the queue if needed and repeat the one-issue execution loop. A successful merge is the only progress event. If an iteration creates no merge and no mandatory human handoff, stop `BLOCKED` instead of looping.
 
-- each issue and pull request;
-- its reviewed commit SHA and verified merge SHA;
-- exact focused, full-suite, compile, diff, scope, and protected-data results;
-- `trading-reviewer` and `trading-merge-guardian` verdicts;
-- local-main fast-forward verification;
-- remaining ordered backlog, risks, and architecture or documentation mismatches.
+## Decision and safety policy
+
+Codex may make evidence-backed, reversible implementation choices already permitted by the architecture when the issue records the rationale and tests the contract. Stop for human direction when safe scoping depends on:
+
+- changing the architecture or an ADR;
+- real-money trading or relaxing the paper-only boundary;
+- credentials, secrets, authentication, authorization, or security policy;
+- dependencies, lockfiles, GitHub workflows, or protected data;
+- destructive or irreversible migration, deletion, or cleanup;
+- provider pricing, commercial terms, or unverified capabilities;
+- a material product choice with multiple incompatible outcomes;
+- any missing, stale, contradictory, or ambiguous gate evidence.
+
+Mandatory-stop work remains a draft PR in `READY_FOR_HUMAN`. Preserve it and do not start another issue.
+
+## Fail closed
+
+Stop immediately on failed validation, `CHANGES_REQUESTED`, `MERGE_BLOCKED`, malformed reviewer output, authentication/network/rate-limit failure, merge conflict, unexpected external change, active overlap, dirty worktree, missing evidence, no-progress iteration, or unresolved decision. Never weaken, reinterpret, or bypass a gate to continue.
+
+Return a blocker handoff containing the exact phase, issue, branch, draft PR, reviewed SHA, failing evidence, preserved state, and required human action.
+
+## Completion
+
+Stop only when one of these is true:
+
+- `MAX_ISSUES` routine issues have merged successfully;
+- the architecture roadmap's current approved objective is verified complete and the planner finds no legitimate next phase or issue;
+- a mandatory human-stop or fail-closed blocker occurs.
+
+Do not stop merely because the open-issue queue is empty. Report each issue/PR/SHA, exact validation and reviewer verdicts, every phase transition, current main, remaining ordered backlog, risks, documentation mismatches, and the exact resume command when merge capacity was exhausted.

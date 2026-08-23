@@ -35,9 +35,11 @@ For `/work-issue`, follow `.agents/skills/work-issue/SKILL.md` exactly. Its defa
 
 ## Project planning
 
-For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag. Plan first, publish only reviewed bounded issue contracts, and implement one approved issue at a time through `/work-issue`. Routine merge decisions require the explicit gated authorization above; mandatory-stop work remains with the human maintainer.
+For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag or the bounded authority inherited from `/run-project`. Derive the current phase and next work from verified repository evidence; never hard-code a completed issue as the next task. Plan first, independently review every bounded issue contract, and implement one approved issue at a time through `/work-issue`.
 
-For `/run-project`, follow `.agents/skills/run-project/SKILL.md` exactly. It authorizes only a bounded, sequential run of routine issues and must stop fail-closed whenever its work-issue merge gate requires human action.
+For `/run-project`, follow `.agents/skills/run-project/SKILL.md` exactly. It authorizes a bounded, sequential project-development loop: plan or replenish the queue, implement one routine issue, validate and merge it through the exact-SHA gates, reconcile phase progress on the new `main`, and repeat. An empty issue queue is not completion while verified roadmap work remains. After every merge, require a fresh phase/status checkpoint before trusting or selecting the next issue. Stop fail-closed whenever the work-issue merge gate or a material product/architecture decision requires human action.
+
+Every product issue planned for autonomous progression must update `PROJECT_STATUS.md` with actual delivered behavior, measured validation, remaining phase scope, and the next dependency. Cross a phase boundary only after the preceding phase is verified complete on merged `main`; then start a fresh independently reviewed planning pass.
 
 ## Code Review Rules
 
@@ -52,4 +54,4 @@ Review the requested contract against the actual diff and verify:
 
 ## Completion contract
 
-Work is complete only when the requested behavior is implemented, required tests pass, scope and protected data are verified, architectural constraints remain satisfied, and an independent reviewer approves the actual diff. Report changed files, exact validation results, reviewer verdict, remaining risks, and architecture/documentation mismatches.
+Issue work is complete only when the requested behavior is implemented, required tests pass, scope and protected data are verified, architectural constraints remain satisfied, `PROJECT_STATUS.md` is truthful, and an independent reviewer approves the actual diff. Project-run work additionally requires verified post-merge phase reconciliation and either a replenished reviewed queue, exhausted run capacity, verified roadmap completion, or a precise fail-closed human handoff. Report changed files, exact validation results, reviewer verdict, phase progress, remaining risks, and architecture/documentation mismatches.

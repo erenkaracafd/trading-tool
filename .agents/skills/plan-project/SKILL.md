@@ -1,60 +1,58 @@
 ---
 name: plan-project
-description: Inspect Trading Tool's actual repository and backlog, independently review the next bounded work, and optionally publish reviewed GitHub issues when explicitly authorized.
-disable-model-invocation: true
+description: Derive and independently review Trading Tool's next bounded issue contracts from current code, tests, roadmap, phase status, and GitHub history. Use for /plan-project, queue replenishment inside /run-project, or planning the next issue or phase without losing engineering quality.
 ---
 
 # Plan the next project work
 
 Invocation: `/plan-project [--publish-issues] [--count 1|2|3]`
 
-Parse `$ARGUMENTS` as zero or one literal `--publish-issues` flag and zero or one `--count` flag followed by exactly one of `1`, `2`, or `3`, in either order. Reject unknown, positional, duplicate, or missing arguments and extra values. Set `COUNT` to 3 when `--count` is absent. Publication is disabled unless `--publish-issues` is present.
+Parse `$ARGUMENTS` as zero or one literal `--publish-issues` flag and zero or one `--count` followed by exactly `1`, `2`, or `3`, in either order. Reject unknown, positional, duplicate, missing, or extra arguments. Default to `COUNT=3`. Publication is disabled unless `--publish-issues` is present.
 
-This workflow plans only. In every mode, do not edit repository files, create or switch branches, stage, commit, push, create pull requests, implement code, mark ready, merge, enable auto-merge, close issues, or perform destructive cleanup. Preserve the one-issue-at-a-time `/work-issue` implementation workflow and its fail-closed merge authority.
+This workflow plans only. Never edit repository files, create or switch branches, stage, commit, push, create pull requests, implement code, mark ready, merge, enable auto-merge, close issues, or perform destructive cleanup. The publication flag authorizes only the reviewed GitHub issue writes defined below.
 
 ## Establish verified current state
 
-1. Read `AGENTS.md`, `ARCHITECTURE.md`, `BUGS.md`, `PROJECT_STATUS.md`, and only the design or ADR files relevant to the candidate work.
-2. Inspect actual code and tests as needed, git history, merged pull requests, open issues, and open pull requests. Measure relevant tests when their current result is needed for an honest contract.
-3. Reconcile stale prose with merged commits, current code, and measured tests. Treat GitHub issues and pull requests as the canonical cross-session workflow record, but never mistake an open or merged claim for implemented behavior without evidence.
-4. Identify the actual phase, incomplete dependencies, safety risks, and the smallest coherent next product value. Do not invent provider capabilities, financial controls, decisions, or completion.
-5. Stop without proposing implementation when an architecture or product decision required for safe scoping remains unresolved. Distinguish a required planning/ADR decision from an implementation issue.
+1. Read `AGENTS.md`, `ARCHITECTURE.md`, `BUGS.md`, `PROJECT_STATUS.md`, and only relevant designs/ADRs.
+2. Inspect actual code and tests, git history, merged PRs, all relevant open and closed issues, and active PRs. Measure tests when a current result is required for an honest contract.
+3. Reconcile stale prose against merged commits, code, and measured tests. Treat issues/PRs as the cross-session workflow record, never as proof of implementation by themselves.
+4. Identify the current phase, its completion contract, incomplete dependencies, safety risks, and smallest coherent next product value. Never hard-code a past issue as the next task.
+5. Classify the current phase as `IN_PROGRESS`, `COMPLETE`, or `BLOCKED`, citing evidence. Cross into the next architecture phase only when `COMPLETE` is proved by merged behavior, tests, and truthful status.
 
-## Build and review the plan
+## Resolve decisions without hiding them
 
-Propose no more than `COUNT` ordered implementation issues. Each candidate must be bounded, dependency-ordered, non-overlapping, and small enough for one focused branch and draft pull request. Preserve paper-only execution, provider independence, compatibility, and deterministic risk, accounting, persistence, and execution controls. Do not include later-phase work.
+Use evidence-backed, reversible implementation choices already allowed by the architecture; record the choice and rationale in the issue contract. Stop without proposing implementation when safe scope requires an architecture/ADR change, material product choice, provider commercial assumption, dependency change, irreversible action, security decision, or another mandatory human-stop category. Never disguise an unresolved decision as coding work.
 
-For every candidate, define:
+## Build and independently review the plan
 
-- objective and why it is the next coherent work;
-- phase or sub-phase and dependencies;
-- verified current behavior or problem;
-- explicit allowed files and excluded files;
-- domain, API, and UI contracts where applicable;
-- deterministic safety and paper-trading boundaries;
-- required tests and exact validation commands;
-- protected-data and hash checks when applicable;
-- required documentation updates;
-- delivery of routine, merge-eligible work through `/work-issue <N> --publish-draft --merge-if-clean`;
-- a mandatory-human-stop classification when the issue involves real money or paper-boundary relaxation; credentials, secrets, authentication, authorization, or security policy; dependencies or lockfiles; GitHub workflows or architecture-protected legacy workflow paths; protected data; destructive migration, deletion, or irreversible cleanup; architecture or ADR changes; unresolved product decisions; or explicit human review;
-- an explicit ban on auto-merge and later-phase scope.
+Propose at most `COUNT` ordered implementation issues. Keep all candidates inside the verified current phase. If the first candidate completes that phase, do not pre-plan the next phase in the same batch; `/run-project` must verify the merge and start a fresh planning pass across the boundary.
 
-Delegate an independent review of the complete proposed batch to `trading-plan-reviewer`. The reviewer must compare it with the repository, architecture, backlog, and active work. Revise and review again until it returns exactly `APPROVE`, or stop and report its unresolved blockers. Do not publish a plan that lacks `APPROVE`.
+Each candidate must be bounded to one focused branch and draft PR, dependency-ordered, non-overlapping, and explicit about:
+
+- objective, user/product value, phase/sub-phase, and dependencies;
+- verified current behavior and evidence;
+- allowed and excluded paths;
+- domain, API, persistence, execution, and UI contracts where applicable;
+- paper-only, provider-independence, deterministic risk/accounting/execution, and compatibility boundaries;
+- required focused tests, full suite, compile, diff/scope checks, and protected-data hash;
+- a required `PROJECT_STATUS.md` update with delivered behavior, measured baseline, remaining phase scope, and next dependency;
+- routine delivery through `/work-issue <N> --publish-draft --merge-if-clean`, or an explicit mandatory-human-stop classification;
+- explicit exclusion of later-phase scope, auto-merge, release, and deployment.
+
+Delegate the complete batch to `trading-plan-reviewer`. Revise and re-review until it returns exactly `APPROVE`, or stop with its unresolved blockers. Never publish an unapproved or partially reviewed batch.
 
 ## Default: analysis only
 
-Without `--publish-issues`, return the reviewed ordered plan, supporting evidence, reviewer verdict, unresolved risks, and documentation mismatches. Make no repository or GitHub writes.
+Without `--publish-issues`, return the ordered plan, phase classification and evidence, reviewer verdict, unresolved risks, and documentation mismatches. Make no writes.
 
-## Optional issue publication
+## Publish reviewed issues
 
-The literal `--publish-issues` flag authorizes only creating or updating the reviewed planning output as at most `COUNT` GitHub issues. It grants no other repository or GitHub mutation authority.
+With `--publish-issues`, immediately before writing:
 
-Immediately before publishing:
+1. Re-fetch main, open PRs, and open/closed issues. Stop on active implementation work or overlap.
+2. Search for equivalent contracts. Reuse or update an equivalent open planning issue; treat completed work as ineligible. Never recreate, silently rewrite, or special-case a completed issue.
+3. Reconfirm phase classification, dependencies, candidate count, and exact `trading-plan-reviewer: APPROVE`. Re-review any changed contract.
 
-1. Re-fetch open pull requests and issues. Stop if any active implementation pull request exists or any in-progress issue overlaps the batch.
-2. Search open and closed issues for equivalent contracts. Reuse or update an equivalent open issue instead of creating a duplicate; treat already completed work as ineligible. Existing approved issue #50 is protected: preserve it, never recreate it, and never silently rewrite it.
-3. Confirm that the final publishable batch still contains no more than `COUNT` issues and still has a `trading-plan-reviewer` verdict of exactly `APPROVE`. Any change to a candidate contract requires another review before publication.
+Create only missing reviewed issues and update only equivalent reviewed planning issues. Include the complete contract fields above. Publication approves the bounded contracts, not their implementation. `/run-project` or a separate `/work-issue` invocation must implement exactly one issue at a time.
 
-Create only missing reviewed issues and update only equivalent reviewed planning issues when necessary. Do not modify unrelated issues. Each published body must contain every contract field listed above. Explicit publication counts as approval of those bounded issue contracts, but implementation remains a separate `/work-issue <N> --publish-draft --merge-if-clean` invocation performed one issue at a time for routine work. Human-stop issues must instead say that the draft PR remains `READY_FOR_HUMAN` and must not be merged by Codex.
-
-After publication, report the ordered issue numbers and links, whether each was created or reused/updated, the reviewer verdict, and any remaining risks. Never begin implementation.
+Return ordered issue numbers/links, created or reused status, phase classification, reviewer verdict, dependencies, remaining phase work, and whether a fresh planning pass is required after the batch's final merge.
