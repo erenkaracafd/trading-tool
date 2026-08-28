@@ -1,23 +1,21 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-23
-**Base commit:** `main` at `394ced6` after PR #59 merged issue #50 (Phase 2B5B
-market-data freshness). Phase 2B1 (issue #42), Phase 2B2 (issue #43), Phase
-2B3 pipeline retry semantics (issue #48), Phase 2B4 reporting semantics
-(issue #49), and Phase 2B5B market-data freshness (issue #50) are merged.
-Issue #60 repository-native continuous-planning hardening is implemented by
-the current `issue-60-continuous-planning-loop` branch and remains
-`READY_FOR_HUMAN` until its protected workflow changes are validated and
-human-merged.
+**Dated:** 2026-08-28
+**Base commit:** `main` at `8e401cb` after PR #61 merged issue #60
+(repository-native continuous-planning hardening). Phase 2B1 (issue #42),
+Phase 2B2 (issue #43), Phase 2B3 pipeline retry semantics (issue #48), Phase
+2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue
+#50), and the issue #60 workflow checkpoint are merged. Phase 2A9A direct
+searched-equity analysis (issue #62) is implemented by the current
+`issue-62-searched-equity-analysis` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Last verified full test suite on merged `main`: **1711 tests passing**
-  (project-local venv, offline/deterministic suite), recorded by issue #50 / PR
-  #59. Issue #60 changes workflow/status instructions only; its final full
-  suite and compile validation must be re-measured before merge and recorded
-  in its draft PR.
+- Measured post-change issue #62 baseline: focused Streamlit suite **124 tests
+  passing** and full offline/deterministic suite **1720 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1711 tests
+  passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -39,6 +37,14 @@ human-merged.
   **Multi-market daily analysis (no execution)** section (Phase 2A8C):
   * explicit **EQUITY search** for supported XIST/XNAS/XNYS results
     (`MarketDataService.search_instruments`, EQUITY only, limit 25);
+  * explicit **Analyze selected result (daily)** for exactly one current
+    search result (Phase 2A9A): selection and labels use the exact returned
+    venue-qualified canonical ID, and `run_instrument_scan` receives the
+    returned `Instrument`, `Timeframe("1d")`, default history limit, current
+    `StrategyConfig`, and composed service. The result/error is cached in
+    Streamlit session state for reruns and invalidated by a new explicit
+    search; this path never adds to or mutates `watchlist.json` and remains
+    available when that watchlist is empty or corrupt;
   * a **canonical-ID watchlist** persisted through `WatchlistStore`
     (`watchlist.json`, never `trades.json`, bounded at 100 entries, stored
     order preserved, corrupt files fail closed without rewrite);
@@ -146,6 +152,15 @@ human-merged.
   symbols across venues stay unambiguous. Analysis-only: no sentiment, no
   execution, no `trades.json` writes; the legacy Binance crypto radar,
   sentiment, paper-trading behavior, and hard-coded symbols are unchanged.
+- Direct searched-equity daily analysis (Phase 2A9A, issue #62): the Streamlit
+  search results expose a separate canonical-ID-keyed selector and explicit
+  action for one result without watchlist persistence. The exact returned
+  `Instrument` is scanned once through the existing analysis-only pipeline;
+  a venue-qualified one-row summary and daily-close chart or visible
+  per-instrument error are cached in session state. New searches invalidate
+  that cache and stale selector state; unrelated reruns do not refetch.
+  Empty/corrupt watchlists do not block this path and are never repaired or
+  rewritten by it. Same-symbol XNAS/XNYS results remain unambiguous.
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -177,12 +192,14 @@ remains crypto-only and has no equity selection or scanning.
 - No authoritative equity holiday calendar, session-aware freshness, or gap derivation
   exists: `sessions.py` provides conservative weekday templates only, and
   `MarketDataService` enriches timing metadata for known 24/7 venues only.
-- The Streamlit equity section (2A8C) is analysis-only and daily-only: EQUITY
+- The Streamlit equity section (2A8C plus direct lookup 2A9A) is analysis-only
+  and daily-only: EQUITY
   asset class only; venues XIST/XNAS/XNYS only (as returned/supported by
   Twelve Data); `1d` end-of-day candles only; explicit `TWELVE_DATA_API_KEY`
   environment variable required. No order execution, trade creation,
   sentiment fetch, intraday bars, ETF/INDEX selection, or IPO-calendar
-  coverage. Watchlist state lives in `watchlist.json` (bounded at 100
+  coverage. A searched result may be analyzed without persistence; watchlist
+  state lives in `watchlist.json` (bounded at 100
   entries, stored order preserved; corrupt data fails closed without
   rewrite; individually unresolvable IDs are reported and skipped).
 - The CLI and the legacy crypto Streamlit panel still use the hard-coded
@@ -190,10 +207,11 @@ remains crypto-only and has no equity selection or scanning.
   search/watchlist/analysis are Streamlit-only at this checkpoint.
 - `run_instrument_scan` performs analysis only: it never executes trades,
   gathers sentiment, or writes any persistence.
-- No data-result caching, rate-budget, or scanner orchestration exists
-  (the Streamlit equity section caches only the most recent search/analysis
-  in session state to prevent accidental rerun calls, invalidated on
-  watchlist mutation; nothing persisted).
+- No persistent data-result cache, rate-budget, or scanner orchestration
+  exists (the Streamlit equity section caches only the most recent search,
+  direct-result analysis, and watchlist analysis in session state to prevent
+  accidental rerun calls; direct results are invalidated on a new explicit
+  search and watchlist analysis on watchlist mutation; nothing is persisted).
 - Live-provider behavior is not covered by the offline CI suite; all provider tests
   use injected fakes.
 - No secrets belong in repository files, logs, or reports; API keys travel only via
@@ -425,12 +443,17 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
-  beyond the Streamlit equity slice (2A8C), e.g. scan-universe selection
-  and chart-only instrument lookup.
+  beyond the Streamlit equity slice (2A8C/2A9A), especially bounded
+  scan-universe selection.
 
 Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
-issue #34), Automation V2.2 hardening (issue #38, PR #39), and the
+issue #34), and Phase 2A9A (direct searched-equity daily analysis without
+watchlist persistence, issue #62) are implemented at this checkpoint.
+Bounded scan-universe selection is the next dependency-ready Phase 2A product
+slice; authoritative non-24/7 freshness and intraday equity data remain
+blocked on separately approved calendar/provider capability decisions.
+Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
 Phase 2B2 (persistence correctness, issue #43), Phase 2B3 Streamlit scan

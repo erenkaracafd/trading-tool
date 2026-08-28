@@ -746,6 +746,7 @@ def run_streamlit_app() -> None:
 # change (Streamlit selectboxes raise when the held value leaves the options).
 _EQUITY_SELECT_WIDGET_KEYS = (
     "equity_add_select",
+    "equity_direct_select",
     "equity_remove_select",
     "equity_chart_select",
 )
@@ -762,6 +763,11 @@ def _equity_instrument_label(canonical_id: str, instrument) -> str:
     if instrument is None:
         return f"{canonical_id} (unresolvable)"
     return f"{instrument.symbol} ({instrument.venue}) — {canonical_id}"
+
+
+def _sanitize_equity_message(message: object, api_key: str) -> str:
+    """Keep the environment-only API key out of provider-facing UI text."""
+    return str(message).replace(api_key, "[redacted]")
 
 
 def _render_multi_market_section(st, go, cfg) -> None:
@@ -831,6 +837,11 @@ def _render_multi_market_section(st, go, cfg) -> None:
         )
 
     if search_submitted:
+        # Direct analysis belongs to the exact current search result set.
+        # Every explicit search invalidates the prior result, including a
+        # blank or failed search, without touching persisted watchlist state.
+        st.session_state.pop("equity_direct_analysis", None)
+        _reset_equity_select_widgets(st)
         if not query.strip():
             st.session_state.pop("equity_search_results", None)
             st.session_state["equity_search_error"] = (
@@ -843,12 +854,12 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 )
                 st.session_state["equity_search_results"] = results
                 st.session_state.pop("equity_search_error", None)
-                # Result options changed — drop any held selectbox value.
-                _reset_equity_select_widgets(st)
             except (MarketDataError, ValueError, TypeError) as exc:
                 # Sanitized: provider error messages never include the key.
                 st.session_state.pop("equity_search_results", None)
-                st.session_state["equity_search_error"] = str(exc)
+                st.session_state["equity_search_error"] = _sanitize_equity_message(
+                    exc, twelve_data_api_key
+                )
 
     search_error = st.session_state.get("equity_search_error")
     if search_error:
@@ -880,6 +891,34 @@ def _render_multi_market_section(st, go, cfg) -> None:
         search_instruments_by_id = {
             r.instrument.canonical_id: r.instrument for r in search_results
         }
+        with st.form("equity_direct_analysis_form"):
+            direct_selection = st.selectbox(
+                "Search result to analyze",
+                options=add_options,
+                format_func=lambda cid: _equity_instrument_label(
+                    cid, search_instruments_by_id.get(cid)
+                ),
+                key="equity_direct_select",
+            )
+            direct_submitted = st.form_submit_button(
+                "Analyze selected result (daily)",
+                key="equity_direct_analyze",
+            )
+
+        if direct_submitted and direct_selection:
+            # Preserve the exact Instrument returned by search.  Identity is
+            # never reconstructed from its ticker or display label, and this
+            # analysis-only action performs no watchlist persistence.
+            direct_instrument = search_instruments_by_id[direct_selection]
+            direct_data, direct_errors = run_instrument_scan(
+                [direct_instrument], Timeframe("1d"), DEFAULT_LIMIT, cfg, service
+            )
+            st.session_state["equity_direct_analysis"] = {
+                "instrument": direct_instrument,
+                "data": direct_data,
+                "errors": direct_errors,
+            }
+
         with st.form("equity_add_form"):
             add_selection = st.selectbox(
                 "Search result to add",
@@ -903,6 +942,61 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 st.error(
                     f"Could not add {add_selection} to the watchlist: {exc}"
                 )
+
+    # --- direct result (session-cached; independent of watchlist state) -------
+    direct_analysis = st.session_state.get("equity_direct_analysis")
+    if direct_analysis is not None:
+        direct_instrument = direct_analysis["instrument"]
+        direct_canonical_id = direct_instrument.canonical_id
+        direct_data = direct_analysis["data"]
+        direct_errors = direct_analysis["errors"]
+
+        direct_df = direct_data.get(direct_canonical_id)
+        if direct_df is not None:
+            live_row = get_live_row(direct_df)
+            confirmed_row = get_confirmed_row(direct_df)
+            status = SignalGenerator.evaluate(confirmed_row, None)
+            st.subheader("Selected search result · daily analysis")
+            st.dataframe(
+                pd.DataFrame([{
+                    "Canonical ID": direct_canonical_id,
+                    "Symbol": direct_instrument.symbol,
+                    "Venue": direct_instrument.venue,
+                    "Latest Close": round(float(live_row["close"]), 2),
+                    "RSI (14)": round(float(live_row["rsi"]), 1),
+                    "MACD": ("Bullish" if live_row["macd"] > live_row["macd_signal"]
+                             else "Bearish"),
+                    "Signal": status["label"],
+                }]),
+                width="stretch",
+                hide_index=True,
+            )
+            direct_fig = go.Figure()
+            direct_fig.add_trace(go.Scatter(
+                x=direct_df.index,
+                y=direct_df["close"],
+                mode="lines",
+                name="close",
+                line=dict(color="#00bfff", width=2),
+            ))
+            direct_fig.update_layout(
+                height=400,
+                template="plotly_dark",
+                title=(f"{direct_instrument.symbol} ({direct_instrument.venue}) — "
+                       f"{direct_canonical_id} · daily close"),
+                margin=dict(l=10, r=10, t=40, b=10),
+            )
+            st.plotly_chart(
+                direct_fig,
+                width="stretch",
+                key=f"equity_direct_chart:{direct_canonical_id}",
+            )
+
+        for canonical_id, msg in direct_errors.items():
+            sanitized_msg = _sanitize_equity_message(msg, twelve_data_api_key)
+            st.error(
+                f"Direct daily analysis failed for {canonical_id}: {sanitized_msg}"
+            )
 
     # --- watchlist display (resolved through the #32 domain resolver) ---------
     st.subheader("📋 Equity watchlist")

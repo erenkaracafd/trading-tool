@@ -1626,6 +1626,226 @@ class TestEquitySearchBehavior:
         mocks["run_scan"].assert_called_once()
 
 
+class TestDirectEquityAnalysisBehavior:
+    """One searched equity can be analyzed without watchlist persistence."""
+
+    def _direct_st(self, results, selected_id=None):
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.session_state["equity_search_results"] = results
+        st.selectbox.side_effect = lambda *a, **kw: (
+            selected_id if kw.get("key") == "equity_direct_select" else None
+        )
+        return st
+
+    def test_no_direct_scan_without_explicit_action_or_on_ordinary_rerun(self):
+        result = _equity_search_result("AAPL", "XNAS")
+        st = self._direct_st([result], result.instrument.canonical_id)
+        go = _make_mock_plotly_module()
+
+        _, _, first = _run_with_mocks(st, go, env=_EQUITY_ENV)
+        first["run_instrument_scan"].assert_not_called()
+
+        st.sidebar.selectbox.side_effect = ["1h", "BTC/USDT"]
+        _, _, second = _run_with_mocks(st, go, env=_EQUITY_ENV)
+        second["run_instrument_scan"].assert_not_called()
+
+    def test_explicit_action_uses_exact_selected_instrument_and_call_arguments(self):
+        xnas = _equity_search_result("AAPL", "XNAS")
+        xnys = _equity_search_result("AAPL", "XNYS")
+        service = _make_fake_equity_service()
+        st = self._direct_st([xnas, xnys], xnys.instrument.canonical_id)
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_direct_analyze"
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go, env=_EQUITY_ENV, equity_service=service
+        )
+
+        from trade_tool.config import DEFAULT_LIMIT
+        from trade_tool.instruments import Timeframe
+        mocks["run_instrument_scan"].assert_called_once()
+        args = mocks["run_instrument_scan"].call_args.args
+        assert args[0] == [xnys.instrument]
+        assert args[0][0] is xnys.instrument
+        assert args[1] == Timeframe("1d")
+        assert args[2] == DEFAULT_LIMIT
+        assert args[3] is mocks["cfg"]
+        assert args[4] is service
+
+    def test_duplicate_symbol_venues_are_unambiguous(self):
+        results = [
+            _equity_search_result("AAPL", "XNAS"),
+            _equity_search_result("AAPL", "XNYS"),
+        ]
+        st = self._direct_st(results, "EQUITY:XNYS:AAPL")
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_direct_analyze"
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        direct_select = next(
+            c for c in st.selectbox.call_args_list
+            if c.kwargs.get("key") == "equity_direct_select"
+        )
+        assert direct_select.kwargs["options"] == [
+            "EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL",
+        ]
+        label = direct_select.kwargs["format_func"]("EQUITY:XNYS:AAPL")
+        assert "AAPL" in label and "XNYS" in label and "EQUITY:XNYS:AAPL" in label
+        instrument = mocks["run_instrument_scan"].call_args.args[0][0]
+        assert instrument is results[1].instrument
+
+    @pytest.mark.parametrize("watchlist_state", ["empty", "corrupt"])
+    def test_direct_analysis_is_watchlist_independent_and_never_mutates_bytes(
+            self, tmp_path, monkeypatch, watchlist_state):
+        monkeypatch.chdir(tmp_path)
+        watchlist_path = tmp_path / "watchlist.json"
+        if watchlist_state == "corrupt":
+            before = b"{not valid json\xff"
+            watchlist_path.write_bytes(before)
+        else:
+            before = None
+
+        result = _equity_search_result("THYAO", "XIST")
+        st = self._direct_st([result], result.instrument.canonical_id)
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_direct_analyze"
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go, env=_EQUITY_ENV,
+            run_instrument_scan=({result.instrument.canonical_id: _mock_df()}, {}),
+        )
+
+        mocks["run_instrument_scan"].assert_called_once()
+        if before is None:
+            assert not watchlist_path.exists()
+        else:
+            assert watchlist_path.read_bytes() == before
+        assert not (tmp_path / "trades.json").exists()
+
+    def test_new_explicit_search_invalidates_direct_result_and_stale_selection(self):
+        old = _equity_search_result("AAPL", "XNAS")
+        new = _equity_search_result("MSFT", "XNAS")
+        service = _make_fake_equity_service([new])
+        st = self._direct_st([old], old.instrument.canonical_id)
+        st.session_state["equity_direct_analysis"] = {
+            "instrument": old.instrument,
+            "data": {old.instrument.canonical_id: _mock_df()},
+            "errors": {},
+        }
+        st.session_state["equity_direct_select"] = old.instrument.canonical_id
+        st.text_input.return_value = "MSFT"
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_search_submit"
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go, env=_EQUITY_ENV, equity_service=service
+        )
+
+        assert "equity_direct_analysis" not in st.session_state
+        assert "equity_direct_select" not in st.session_state
+        mocks["run_instrument_scan"].assert_not_called()
+
+    def test_unrelated_rerun_reuses_cached_success_without_refetch(self):
+        result = _equity_search_result("AAPL", "XNAS")
+        df = _mock_df()
+        st = self._direct_st([result], result.instrument.canonical_id)
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_direct_analyze"
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, first = _run_with_mocks(
+            st, go, env=_EQUITY_ENV,
+            run_instrument_scan=({result.instrument.canonical_id: df}, {}),
+        )
+        first["run_instrument_scan"].assert_called_once()
+
+        st.sidebar.selectbox.side_effect = ["1h", "BTC/USDT"]
+        st.form_submit_button.side_effect = None
+        st.form_submit_button.return_value = False
+        st.dataframe.reset_mock()
+        st.plotly_chart.reset_mock()
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        mocks["run_instrument_scan"].assert_not_called()
+        summary = next(
+            c.args[0] for c in st.dataframe.call_args_list
+            if isinstance(c.args[0], pd.DataFrame)
+            and "Latest Close" in c.args[0].columns
+        )
+        assert summary.loc[0, ["Canonical ID", "Symbol", "Venue"]].tolist() == [
+            "EQUITY:XNAS:AAPL", "AAPL", "XNAS",
+        ]
+        st.plotly_chart.assert_called()
+        layout = go._figures[-1].update_layout.call_args.kwargs
+        assert "AAPL" in layout["title"]
+        assert "XNAS" in layout["title"]
+        assert "EQUITY:XNAS:AAPL" in layout["title"]
+        assert st.plotly_chart.call_args.kwargs["key"] == (
+            "equity_direct_chart:EQUITY:XNAS:AAPL"
+        )
+
+    def test_direct_market_data_error_is_visible_and_secret_is_redacted(self):
+        result = _equity_search_result("AAPL", "XNAS")
+        secret = "direct-secret-987"
+        st = self._direct_st([result], result.instrument.canonical_id)
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_direct_analyze"
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": secret},
+            run_instrument_scan=(
+                {}, {result.instrument.canonical_id: f"rate limit; token={secret}"}
+            ),
+        )
+
+        error_texts = [c.args[0] for c in st.error.call_args_list]
+        assert any(
+            result.instrument.canonical_id in text and "rate limit" in text
+            for text in error_texts
+        )
+        assert all(secret not in str(call) for call in st.mock_calls)
+
+    def test_direct_action_does_not_add_or_invoke_execution_paths(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = _equity_search_result("AAPL", "XNAS")
+        st = self._direct_st([result], result.instrument.canonical_id)
+        st.form_submit_button.side_effect = (
+            lambda *a, **kw: kw.get("key") == "equity_direct_analyze"
+        )
+        go = _make_mock_plotly_module()
+        df = _mock_df()
+
+        _, _, mocks = _run_with_mocks(
+            st, go, env=_EQUITY_ENV,
+            run_scan=({"BTC/USDT": df}, {}),
+            run_instrument_scan=({result.instrument.canonical_id: df}, {}),
+        )
+
+        assert not (tmp_path / "watchlist.json").exists()
+        assert not (tmp_path / "trades.json").exists()
+        assert mocks["gather_sentiment"].call_count == 1
+        assert mocks["gather_sentiment"].call_args.args[0] == ["BTC/USDT"]
+        assert mocks["evaluate_and_trade_all"].call_count == 1
+        assert mocks["evaluate_and_trade_all"].call_args.args[0] == {
+            "BTC/USDT": df
+        }
+
+
 class TestEquityWatchlistBehavior:
     """Watchlist add/remove/corruption semantics through the real store."""
 
