@@ -35,9 +35,9 @@ For `/work-issue`, follow `.agents/skills/work-issue/SKILL.md` exactly. Its defa
 
 ## Project planning
 
-For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag. Plan first, publish only reviewed bounded issue contracts, and implement one approved issue at a time through `/work-issue`. Routine merge decisions require the explicit gated authorization above; mandatory-stop work remains with the human maintainer.
+For `/plan-project`, follow `.agents/skills/plan-project/SKILL.md` exactly. Planning is read-only by default; GitHub issue publication requires the explicit `--publish-issues` flag. Derive the next work from current `main`, architecture, live project status, bugs, measured tests, git history, and GitHub state rather than from a completed issue number or stale queue. Plan first, publish only independently reviewed bounded issue contracts, and implement one approved issue at a time through `/work-issue`. Every implementation issue must require a truthful `PROJECT_STATUS.md` update covering delivered behavior, measured test baseline, remaining scope, and the next dependency. Routine merge decisions require the explicit gated authorization above; mandatory-stop work remains with the human maintainer.
 
-For `/run-project`, follow `.agents/skills/run-project/SKILL.md` exactly. It authorizes only a bounded, sequential run of routine issues and must stop fail-closed whenever its work-issue merge gate requires human action.
+For `/run-project`, follow `.agents/skills/run-project/SKILL.md` exactly. It authorizes only a bounded, strictly sequential run of routine issues. After every verified merge it must reconcile the new `main` state and phase progress before selecting more work; when run capacity remains and no eligible issue exists, it must use the reviewed planning workflow to replenish the bounded queue. It may cross a phase boundary only after merged evidence proves the preceding phase complete, and it must stop fail-closed whenever its work-issue merge gate or planning state requires human action.
 
 ## Code Review Rules
 
