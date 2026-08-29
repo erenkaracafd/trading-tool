@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `ddc7975` after PR #87 merged issue #86
-(Phase 2C3 final hardening). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `301127b` after PR #89 merged issue #88
+(Phase 2C4 candidate ranking UI/CLI integration). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -12,16 +12,17 @@ Phase 2A9B bounded Streamlit equity scan-universe selection (issue #64), Phase
 equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 (issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), Phase
 2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
-features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86) are merged.
-Phase 2C4 candidate ranking Streamlit and CLI integration (issue #88) is implemented by the current `issue-88-phase-2c4-scanner-ui-cli-integration` branch.
+features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
+and Phase 2C4 candidate ranking UI/CLI integration (issue #88) are merged.
+Unified daily cross-asset candidate ranking (issue #90) is implemented by the current `issue-90-unified-daily-scan` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #88 baseline: focused scanner suite **27 tests
-  passing**, focused CLI suite **148 tests passing**, focused Streamlit suite
-  **135 tests passing**, and full offline/deterministic suite **1892 tests passing**
-  in the project-local venv. The preceding merged-main baseline was **1890 tests
+- Measured post-change issue #90 baseline: focused scanner suite **30 tests
+  passing**, focused CLI suite **151 tests passing**, focused Streamlit suite
+  **136 tests passing**, and full offline/deterministic suite **1900 tests passing**
+  in the project-local venv. The preceding merged-main baseline was **1892 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -580,6 +581,26 @@ Scope is **presentation-layer candidate ranking display only** (ARCHITECTURE.md 
     displaying Rank, Canonical ID, Symbol, Venue, Signal, Score, Close, RSI, RVOL, ATR%, and Reasons.
 - Measured post-change baseline: focused CLI suite **148 tests passing**, focused Streamlit suite
   **135 tests passing**, focused scanner suite **27 tests passing**; full offline suite **1892 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
+
+## Unified Daily Scan — Cross-Asset Crypto + Equity Candidate Ranking (issue #90)
+
+Implemented on the `issue-90-unified-daily-scan` branch (issue #90).
+Scope is **unified cross-asset daily candidate discovery and ranking only** (ARCHITECTURE.md §18):
+
+- `trade_tool/pipeline.py`:
+  * Adds `default_crypto_instruments()` converting default or configured crypto symbols into canonical `Instrument` objects (`CRYPTO:BINANCE:SPOT:<BASE>-<QUOTE>`).
+- `trade_tool/cli.py` (`--unified-daily-scan`):
+  * Composes bounded Binance crypto instruments and saved equity watchlist instruments into a single daily scan.
+  * Routes multi-market instruments via `build_application_market_data_service()` with daily confirmed candles.
+  * Isolates provider errors: unconfigured or failing Twelve Data API key notifies user and proceeds with crypto.
+  * Outputs unified status and `=== Unified Ranked Candidates (Top Setups) ===` console table.
+  * Strictly analysis-only: never calls `TradeExecutor` or writes `trades.json`.
+- `trade_tool/streamlit_app.py` (Multi-Market & Unified Daily Analysis):
+  * Adds `include_crypto` toggle allowing unified cross-asset scanning across crypto and saved equities.
+  * Displays unified raw status table and `🏆 Ranked Candidates (Top Setups)` table with `Asset Class`, `Venue`, `Symbol`, `Signal`, `Score`, `Close`, `RSI`, `RVOL`, `ATR%`, and `Reasons`.
+- Measured post-change baseline: focused scanner suite **30 tests passing**, focused CLI suite **151 tests passing**,
+  focused Streamlit suite **136 tests passing**, focused indicators suite **44 tests passing**; full offline suite **1900 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).

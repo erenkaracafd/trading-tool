@@ -1012,6 +1012,13 @@ def _render_multi_market_section(st, go, cfg) -> None:
     st.subheader("📋 Equity watchlist")
     resolved_by_id: dict[str, object] = {}
     unresolvable: dict[str, str] = {}
+
+    from trade_tool.pipeline import default_crypto_instruments
+
+    crypto_instruments = default_crypto_instruments()
+    for ci in crypto_instruments:
+        resolved_by_id[ci.canonical_id] = ci
+
     for canonical_id in watchlist_ids:
         try:
             resolved_by_id[canonical_id] = instrument_from_canonical_id(canonical_id)
@@ -1077,6 +1084,13 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 )
 
     # --- bounded session-local scan universe -----------------------------------
+    include_crypto = st.checkbox(
+        "Include default Binance Crypto universe (BTC, ETH, SOL, BNB, XRP, ADA, DOT)",
+        value=False,
+        key="equity_include_crypto",
+        help="Include bounded liquid crypto pairs in daily cross-asset analysis.",
+    )
+
     # The persisted watchlist answers "what I monitor".  This widget answers
     # only "what this request analyzes" and is never written to either state
     # file.  Options retain persisted watchlist order and exact canonical IDs.
@@ -1121,19 +1135,22 @@ def _render_multi_market_section(st, go, cfg) -> None:
     )
 
     # --- explicit daily analysis ------------------------------------------------
+    has_scan_targets = bool(selected_scan_ids or include_crypto)
     run_clicked = st.button(
         "▶️ Run daily analysis",
         key="equity_run_analysis",
-        disabled=(not selected_scan_ids or watchlist_error is not None),
+        disabled=(not has_scan_targets or (watchlist_error is not None and not include_crypto)),
     )
 
-    if run_clicked and selected_scan_ids:
-        instruments = [resolved_by_id[cid] for cid in selected_scan_ids]
+    if run_clicked and has_scan_targets:
+        equity_insts = [resolved_by_id[cid] for cid in selected_scan_ids if cid in resolved_by_id]
+        crypto_insts = list(crypto_instruments) if include_crypto else []
+        instruments = crypto_insts + equity_insts
         data, scan_errors = run_instrument_scan(
             instruments, Timeframe("1d"), DEFAULT_LIMIT, cfg, service
         )
         st.session_state["equity_analysis"] = {
-            "canonical_ids": selected_scan_ids,
+            "canonical_ids": tuple(i.canonical_id for i in instruments),
             "data": data,
             "errors": scan_errors,
             "resolve_errors": {},
@@ -1143,7 +1160,10 @@ def _render_multi_market_section(st, go, cfg) -> None:
     # --- analysis results (cached in session state; no auto-fetch on rerun) -----
     analysis = st.session_state.get("equity_analysis")
     if analysis is not None:
-        if selected_scan_ids != analysis["canonical_ids"]:
+        equity_insts = [resolved_by_id[cid] for cid in selected_scan_ids if cid in resolved_by_id]
+        crypto_insts = list(crypto_instruments) if include_crypto else []
+        current_canonical_ids = tuple(i.canonical_id for i in crypto_insts + equity_insts)
+        if current_canonical_ids != analysis["canonical_ids"]:
             st.info(
                 "Scan universe changed since the last daily analysis — prior "
                 "results are stale; run it again for up-to-date results."
@@ -1158,6 +1178,8 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 status = SignalGenerator.evaluate(confirmed_row, None)
                 rows.append({
                     "Canonical ID": canonical_id,
+                    "Asset Class": (instrument.asset_class.value if instrument is not None
+                                   else canonical_id.split(":")[0]),
                     "Symbol": instrument.symbol if instrument is not None else "—",
                     "Venue": instrument.venue if instrument is not None else "—",
                     "Latest Close": round(float(live_row["close"]), 2),
@@ -1177,12 +1199,16 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 cand_rows = []
                 for idx, cand in enumerate(candidates, start=1):
                     instrument = resolved_by_id.get(cand.canonical_id)
+                    parts = cand.canonical_id.split(":")
+                    ac_val = instrument.asset_class.value if instrument is not None else (parts[0] if parts else "UNKNOWN")
+                    venue_val = instrument.venue if instrument is not None else (parts[1] if len(parts) > 1 else "UNKNOWN")
                     reasons_str = ", ".join(cand.reasons) if cand.reasons else "—"
                     cand_rows.append({
                         "Rank": idx,
                         "Canonical ID": cand.canonical_id,
+                        "Asset Class": ac_val,
                         "Symbol": cand.symbol,
-                        "Venue": instrument.venue if instrument is not None else "—",
+                        "Venue": venue_val,
                         "Signal": cand.signal,
                         "Score": cand.composite_score,
                         "Close": round(cand.close, 2),

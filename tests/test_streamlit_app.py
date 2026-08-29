@@ -117,6 +117,7 @@ def _make_mock_streamlit_module():
     st.form_submit_button.return_value = False
     st.text_input.return_value = ""
     st.selectbox.return_value = None
+    st.checkbox.side_effect = lambda *a, **kw: bool(kw.get("value", False))
     st.multiselect.side_effect = lambda *a, **kw: list(kw.get("default", []))
 
     _columns_results = []
@@ -2475,3 +2476,95 @@ class TestEquityAnalysisBehavior:
         assert cand_df.iloc[0]["Canonical ID"] == "EQUITY:XNAS:AAPL"
         assert cand_df.iloc[0]["Signal"] == "BUY"
         assert cand_df.iloc[0]["Score"] >= 30.0
+
+
+class TestStreamlitUnifiedDailyAnalysis:
+    """Streamlit tests for unified cross-asset (crypto + equity) daily analysis."""
+
+    def test_unified_daily_analysis_includes_crypto_and_equity(
+        self, tmp_path, monkeypatch
+    ):
+        """When include_crypto is enabled, both crypto and equity instruments are scanned and ranked together."""
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        df_btc = _mock_df()
+        df_btc.loc[df_btc.index[-2], "long_entry"] = True
+        df_btc.loc[df_btc.index[-2], "rsi"] = 28.0
+
+        df_aapl = _mock_df()
+        df_aapl.loc[df_aapl.index[-2], "long_entry"] = True
+        df_aapl.loc[df_aapl.index[-2], "rsi"] = 32.0
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.checkbox.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_include_crypto" else False
+        )
+        st.button.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_run_analysis" else False
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=(
+                {
+                    "CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc,
+                    "EQUITY:XNAS:AAPL": df_aapl,
+                },
+                {},
+            ),
+        )
+
+        # Verify run_instrument_scan received both crypto and equity instruments
+        instruments_scanned = mocks["run_instrument_scan"].call_args.args[0]
+        cids_scanned = [i.canonical_id for i in instruments_scanned]
+        assert "CRYPTO:BINANCE:SPOT:BTC-USDT" in cids_scanned
+        assert "EQUITY:XNAS:AAPL" in cids_scanned
+
+        # Verify ranked candidates table has mixed asset classes
+        dfs_rendered = [c[0][0] for c in st.dataframe.call_args_list if isinstance(c[0][0], pd.DataFrame)]
+        cand_df = next((df for df in dfs_rendered if "Score" in df.columns), None)
+        assert cand_df is not None
+        assert "Asset Class" in cand_df.columns
+        assert set(cand_df["Canonical ID"]) == {"CRYPTO:BINANCE:SPOT:BTC-USDT", "EQUITY:XNAS:AAPL"}
+        assert set(cand_df["Asset Class"]) == {"crypto", "equity"}
+
+    def test_unified_daily_analysis_partial_failure_isolation(
+        self, tmp_path, monkeypatch
+    ):
+        """When equity provider fails, crypto candidates still render in ranked setups table."""
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        df_btc = _mock_df()
+        df_btc.loc[df_btc.index[-2], "long_entry"] = True
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.checkbox.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_include_crypto" else False
+        )
+        st.button.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_run_analysis" else False
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=(
+                {"CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc},
+                {"EQUITY:XNAS:AAPL": "Twelve Data rate limit reached"},
+            ),
+        )
+
+        dfs_rendered = [c[0][0] for c in st.dataframe.call_args_list if isinstance(c[0][0], pd.DataFrame)]
+        cand_df = next((df for df in dfs_rendered if "Score" in df.columns), None)
+        assert cand_df is not None
+        assert list(cand_df["Canonical ID"]) == ["CRYPTO:BINANCE:SPOT:BTC-USDT"]
+
+        captions = [c[0][0] for c in st.caption.call_args_list]
+        assert any("Twelve Data rate limit reached" in cap for cap in captions)
