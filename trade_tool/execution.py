@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -19,6 +21,88 @@ import pandas as pd
 # ---------------------------------------------------------------------------
 # Trade execution (paper trading now, live-ready structure for later)
 # ---------------------------------------------------------------------------
+
+_process_locks: dict[str, threading.Lock] = {}
+_process_locks_guard = threading.Lock()
+
+
+def _get_process_lock(path: str) -> threading.Lock:
+    norm = os.path.abspath(path)
+    with _process_locks_guard:
+        if norm not in _process_locks:
+            _process_locks[norm] = threading.Lock()
+        return _process_locks[norm]
+
+
+class FileLock:
+    """Cross-platform advisory file lock using msvcrt (Windows) and fcntl (POSIX)."""
+
+    def __init__(self, lock_path: str, timeout: float = 10.0, poll_interval: float = 0.02):
+        self.lock_path = lock_path
+        self.timeout = timeout
+        self.poll_interval = poll_interval
+        self._thread_lock = _get_process_lock(lock_path)
+        self._fd: Optional[int] = None
+
+    def __enter__(self):
+        self._thread_lock.acquire()
+        start_time = time.time()
+        parent_dir = os.path.dirname(self.lock_path)
+        if parent_dir and not os.path.exists(parent_dir):
+            try:
+                os.makedirs(parent_dir, exist_ok=True)
+            except OSError:
+                pass
+
+        try:
+            self._fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR)
+        except OSError:
+            # Best effort fallback
+            return self
+
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except (OSError, IOError):
+                if time.time() - start_time >= self.timeout:
+                    try:
+                        os.close(self._fd)
+                    except OSError:
+                        pass
+                    self._fd = None
+                    self._thread_lock.release()
+                    raise TimeoutError(f"could not acquire file lock on '{self.lock_path}' within {self.timeout}s")
+                time.sleep(self.poll_interval)
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._fd is not None:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    try:
+                        msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
+                    except (OSError, IOError):
+                        pass
+                else:
+                    import fcntl
+                    try:
+                        fcntl.flock(self._fd, fcntl.LOCK_UN)
+                    except (OSError, IOError):
+                        pass
+            finally:
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = None
+        self._thread_lock.release()
+
 
 def _is_valid_id(value) -> bool:
     """A persisted trade/position ID counts for collision detection only when
@@ -71,10 +155,27 @@ class TradeExecutor:
         self.next_trade_id = 1
         self.next_position_id = 1
         self.last_processed_ts: dict[str, Optional[str]] = {}
+        self._last_mtime: Optional[float] = None
+        self._last_size: Optional[int] = None
 
         self._load()
 
+    @property
+    def lock_path(self) -> str:
+        return f"{self.storage_path}.lock"
+
     # -- persistence ---------------------------------------------------
+
+    def _sync_disk_state_if_modified(self) -> None:
+        """Reload persisted state if an external writer updated the file."""
+        if not os.path.exists(self.storage_path):
+            return
+        try:
+            st = os.stat(self.storage_path)
+            if (st.st_mtime, st.st_size) != (self._last_mtime, self._last_size):
+                self._load()
+        except OSError:
+            pass
 
     def _load(self) -> None:
         # Proactively clean up any stale .tmp file left by an interrupted prior save.
@@ -117,6 +218,12 @@ class TradeExecutor:
             self.next_position_id = self._restore_counter(state, "next_position_id", position_ids)
             # D9 simplification: None (missing key) or empty dict defaults cleanly to {}
             self.last_processed_ts = state.get("last_processed_ts") or {}
+            try:
+                st = os.stat(self.storage_path)
+                self._last_mtime = st.st_mtime
+                self._last_size = st.st_size
+            except OSError:
+                pass
         except (json.JSONDecodeError, TypeError, KeyError, OSError, ValueError, AttributeError) as e:
             # Corrupt or incompatible file: back it up and start fresh rather than crash.
             backup_path = _generate_corrupt_backup_path(self.storage_path)
@@ -167,17 +274,24 @@ class TradeExecutor:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(state, f, indent=2, default=str)
             os.replace(tmp_path, self.storage_path)  # atomic on POSIX & Windows
+            try:
+                st = os.stat(self.storage_path)
+                self._last_mtime = st.st_mtime
+                self._last_size = st.st_size
+            except OSError:
+                pass
         except OSError as e:
             print(f"WARNING: failed to persist trade state to '{self.storage_path}': {e}")
 
     def reset(self) -> None:
         """Wipe the simulated portfolio and trade history back to a fresh start."""
-        self.portfolio = Portfolio(cash=self.cfg.initial_cash)
-        self.trade_log = []
-        self.next_trade_id = 1
-        self.next_position_id = 1
-        self.last_processed_ts = {}
-        self._save()
+        with FileLock(self.lock_path):
+            self.portfolio = Portfolio(cash=self.cfg.initial_cash)
+            self.trade_log = []
+            self.next_trade_id = 1
+            self.next_position_id = 1
+            self.last_processed_ts = {}
+            self._save()
 
     # -- trading ---------------------------------------------------------
 
@@ -213,55 +327,60 @@ class TradeExecutor:
         """
         if side not in VALID_SIDES:
             raise ValueError(f"Unknown position side: {side!r}. Must be one of {VALID_SIDES}.")
-        if self.portfolio.is_holding(symbol):
-            return None  # one position per symbol max, regardless of direction
-        if len(self.portfolio.active_positions) >= self.cfg.max_concurrent_positions:
-            return None
-        if self.portfolio.cash < self.cfg.allocation_per_trade or price <= 0:
+        if price <= 0:
             return None
 
-        margin = self.cfg.allocation_per_trade
-        coin_amount = margin / price
-        ind = self._snapshot_indicators(row)
-        position_id = self.next_position_id
-        self.next_position_id += 1
-        now_iso = datetime.now(timezone.utc).isoformat()
+        with FileLock(self.lock_path):
+            self._sync_disk_state_if_modified()
+            if self.portfolio.is_holding(symbol):
+                return None  # one position per symbol max, regardless of direction
+            if len(self.portfolio.active_positions) >= self.cfg.max_concurrent_positions:
+                return None
+            if self.portfolio.cash < self.cfg.allocation_per_trade:
+                return None
 
-        self.portfolio.cash -= margin
-        self.portfolio.active_positions[symbol] = PositionRecord(
-            symbol=symbol,
-            position_side=side,
-            amount=coin_amount,
-            entry_price=price,
-            margin=margin,
-            position_id=position_id,
-            entry_time=now_iso,
-            entry_rsi=ind["rsi"],
-            entry_macd=ind["macd"],
-            entry_sma200=ind["sma200"],
-            entry_sentiment_score=sentiment_score,
-        )
+            margin = self.cfg.allocation_per_trade
+            coin_amount = margin / price
+            ind = self._snapshot_indicators(row)
+            position_id = self.next_position_id
+            self.next_position_id += 1
+            now_iso = datetime.now(timezone.utc).isoformat()
 
-        trade = TradeRecord(
-            id=self.next_trade_id,
-            position_id=position_id,
-            side="OPEN",
-            position_side=side,
-            reason="SIGNAL",
-            symbol=symbol,
-            price=price,
-            amount=coin_amount,
-            cash_after=self.portfolio.cash,
-            timestamp=now_iso,
-            note=note,
-            sentiment_score=sentiment_score,
-            **ind,
-        )
-        self.trade_log.append(trade)
-        self.next_trade_id += 1
-        self._log_console(trade)
-        self._save()
-        return trade
+            self.portfolio.cash -= margin
+            self.portfolio.active_positions[symbol] = PositionRecord(
+                symbol=symbol,
+                position_side=side,
+                amount=coin_amount,
+                entry_price=price,
+                margin=margin,
+                position_id=position_id,
+                entry_time=now_iso,
+                entry_rsi=ind["rsi"],
+                entry_macd=ind["macd"],
+                entry_sma200=ind["sma200"],
+                entry_sentiment_score=sentiment_score,
+            )
+
+            trade = TradeRecord(
+                id=self.next_trade_id,
+                position_id=position_id,
+                side="OPEN",
+                position_side=side,
+                reason="SIGNAL",
+                symbol=symbol,
+                price=price,
+                amount=coin_amount,
+                cash_after=self.portfolio.cash,
+                timestamp=now_iso,
+                note=note,
+                sentiment_score=sentiment_score,
+                **ind,
+            )
+            self.trade_log.append(trade)
+            self.next_trade_id += 1
+            self._log_console(trade)
+            self._save()
+            return trade
 
     def close_position(self, symbol: str, price: float, row: pd.Series, note: str = "",
                         reason: str = "SIGNAL", sentiment_score: Optional[float] = None) -> Optional[TradeRecord]:
@@ -272,39 +391,44 @@ class TradeExecutor:
         this simulator does not model a liquidation engine, so a position can
         lose at most the margin that was allocated to it.
         """
-        position = self.portfolio.active_positions.get(symbol)
-        if position is None or price <= 0:
+        if price <= 0:
             return None
 
-        pnl_pct = self._position_pnl_pct(position.position_side, position.entry_price, price)
-        proceeds = max(position.margin * (1 + pnl_pct / 100.0), 0.0)
-        ind = self._snapshot_indicators(row)
+        with FileLock(self.lock_path):
+            self._sync_disk_state_if_modified()
+            position = self.portfolio.active_positions.get(symbol)
+            if position is None:
+                return None
 
-        self.portfolio.cash += proceeds
-        del self.portfolio.active_positions[symbol]
+            pnl_pct = self._position_pnl_pct(position.position_side, position.entry_price, price)
+            proceeds = max(position.margin * (1 + pnl_pct / 100.0), 0.0)
+            ind = self._snapshot_indicators(row)
 
-        trade = TradeRecord(
-            id=self.next_trade_id,
-            position_id=position.position_id,
-            side="CLOSE",
-            position_side=position.position_side,
-            reason=reason,
-            symbol=symbol,
-            price=price,
-            amount=position.amount,
-            cash_after=self.portfolio.cash,
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            entry_price=position.entry_price,
-            pnl_pct=pnl_pct,
-            sentiment_score=sentiment_score,
-            note=note,
-            **ind,
-        )
-        self.trade_log.append(trade)
-        self.next_trade_id += 1
-        self._log_console(trade)
-        self._save()
-        return trade
+            self.portfolio.cash += proceeds
+            del self.portfolio.active_positions[symbol]
+
+            trade = TradeRecord(
+                id=self.next_trade_id,
+                position_id=position.position_id,
+                side="CLOSE",
+                position_side=position.position_side,
+                reason=reason,
+                symbol=symbol,
+                price=price,
+                amount=position.amount,
+                cash_after=self.portfolio.cash,
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                entry_price=position.entry_price,
+                pnl_pct=pnl_pct,
+                sentiment_score=sentiment_score,
+                note=note,
+                **ind,
+            )
+            self.trade_log.append(trade)
+            self.next_trade_id += 1
+            self._log_console(trade)
+            self._save()
+            return trade
 
     def check_stop_loss_take_profit(self, symbol: str, current_price: float, row: pd.Series) -> Optional[TradeRecord]:
         """Independently monitor ONE symbol's open position (LONG or SHORT)
