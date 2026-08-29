@@ -108,6 +108,20 @@ def _instrument_to_compat_symbol(instrument: Instrument) -> str:
     return instrument.symbol
 
 
+def default_crypto_instruments(symbols: list[str] | None = None) -> list[Instrument]:
+    """Convert default WATCHLIST (or given crypto symbols) to canonical Instrument objects."""
+    from trade_tool.config import WATCHLIST
+
+    target_symbols = symbols if symbols is not None else WATCHLIST
+    instruments: list[Instrument] = []
+    for sym in target_symbols:
+        try:
+            instruments.append(_symbol_to_instrument(sym))
+        except ValueError:
+            continue
+    return instruments
+
+
 def _run_scan_via_service(
     symbols: list[str],
     timeframe_str: str,

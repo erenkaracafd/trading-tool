@@ -16,7 +16,11 @@ from trade_tool.instruments import (
     ProviderInstrument,
     Timeframe,
 )
-from trade_tool.market_data.provider import MarketDataResult, ProviderCapabilities
+from trade_tool.market_data.provider import (
+    MarketDataError,
+    MarketDataResult,
+    ProviderCapabilities,
+)
 from trade_tool.market_data.service import MarketDataService, RoutePolicy, RouteRule
 from trade_tool.pipeline import run_instrument_scan
 from trade_tool.scanner import (
@@ -103,17 +107,24 @@ def _build_natural_short_df() -> pd.DataFrame:
 
 
 class _ScanFakeProvider:
-    def __init__(self, candle_dict: dict[str, pd.DataFrame]):
+    def __init__(
+        self,
+        candle_dict: dict[str, pd.DataFrame],
+        provider_id: str = "FAKE",
+        error_message: str | None = None,
+    ):
         self._candle_dict = candle_dict
+        self._provider_id = provider_id
+        self._error_message = error_message
 
     @property
     def provider_id(self) -> str:
-        return "FAKE"
+        return self._provider_id
 
     @property
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(
-            provider="FAKE",
+            provider=self._provider_id,
             asset_classes=frozenset({AssetClass.CRYPTO, AssetClass.EQUITY}),
             supported_timeframes=frozenset({Timeframe("1d")}),
         )
@@ -122,9 +133,11 @@ class _ScanFakeProvider:
         return []
 
     def resolve_instrument(self, instrument: Instrument) -> ProviderInstrument | None:
+        if self._error_message is not None:
+            raise MarketDataError(self._error_message)
         return ProviderInstrument(
             instrument=instrument,
-            provider="FAKE",
+            provider=self._provider_id,
             provider_symbol=instrument.symbol,
             provider_venue_id=instrument.venue,
         )
@@ -136,6 +149,8 @@ class _ScanFakeProvider:
         limit: int = 300,
         adjustment: AdjustmentPolicy = AdjustmentPolicy.RAW,
     ) -> MarketDataResult:
+        if self._error_message is not None:
+            raise MarketDataError(self._error_message)
         cid = provider_instrument.instrument.canonical_id
         candles = self._candle_dict[cid]
         now = datetime.now(timezone.utc)
@@ -143,7 +158,7 @@ class _ScanFakeProvider:
             instrument=provider_instrument.instrument,
             timeframe=timeframe,
             candles=candles,
-            source="FAKE",
+            source=self._provider_id,
             requested_at=now,
             received_at=now,
             last_candle_time=candles.index[-1].to_pydatetime(),
@@ -522,3 +537,174 @@ class TestPipelineIntegration:
         # Explicit live mode (use_confirmed=False) evaluates candle -1 (NEUTRAL)
         candidates_live = filter_and_rank_candidates(scan_data, use_confirmed=False)
         assert candidates_live[0].signal == "NEUTRAL"
+
+
+class TestCrossAssetUnifiedRanking:
+    """End-to-end multi-provider service routing and cross-asset candidate ranking."""
+
+    def test_mixed_crypto_and_equity_routing_and_ranking(self):
+        """Mixed crypto and equity instruments route to respective providers and rank into a single deterministic list."""
+        inst_crypto = Instrument.crypto(
+            venue="BINANCE",
+            symbol="BTC",
+            base_currency="BTC",
+            quote_currency="USDT",
+            market_type=MarketType.SPOT,
+        )
+        inst_equity1 = Instrument.equity(venue="XIST", symbol="THYAO")
+        inst_equity2 = Instrument.equity(venue="XNAS", symbol="AAPL")
+
+        raw_crypto = _build_natural_long_df()
+        raw_equity1 = _build_natural_short_df()
+        raw_equity2 = _build_natural_long_df()
+
+        fake_crypto = _ScanFakeProvider({inst_crypto.canonical_id: raw_crypto}, "CCXT_BINANCE")
+        fake_equity = _ScanFakeProvider(
+            {inst_equity1.canonical_id: raw_equity1, inst_equity2.canonical_id: raw_equity2},
+            "TWELVE_DATA",
+        )
+
+        from trade_tool.market_data.service import RoutePolicy, RouteRule
+
+        policy = RoutePolicy((
+            RouteRule(provider="CCXT_BINANCE", asset_class=AssetClass.CRYPTO, venue="BINANCE"),
+            RouteRule(provider="TWELVE_DATA", asset_class=AssetClass.EQUITY, venue="XIST"),
+            RouteRule(provider="TWELVE_DATA", asset_class=AssetClass.EQUITY, venue="XNAS"),
+        ))
+        service = MarketDataService(
+            providers={"CCXT_BINANCE": fake_crypto, "TWELVE_DATA": fake_equity},
+            route_policy=policy,
+        )
+
+        cfg = StrategyConfig(
+            rsi_period=3,
+            macd_fast=2,
+            macd_slow=4,
+            macd_signal=2,
+            sma_period=3,
+            rsi_oversold=35.0,
+            rsi_overbought=70.0,
+        )
+
+        scan_data, errors = run_instrument_scan(
+            instruments=[inst_crypto, inst_equity1, inst_equity2],
+            timeframe=Timeframe("1d"),
+            limit=300,
+            cfg=cfg,
+            service=service,
+        )
+
+        assert not errors
+        assert set(scan_data.keys()) == {
+            inst_crypto.canonical_id,
+            inst_equity1.canonical_id,
+            inst_equity2.canonical_id,
+        }
+
+        # Filter and rank all candidates together
+        candidates = filter_and_rank_candidates(scan_data, top_n=10, use_confirmed=True)
+        assert len(candidates) == 3
+
+        # Assert mixed asset classes are in the same deterministic list
+        canonical_ids = [c.canonical_id for c in candidates]
+        assert inst_crypto.canonical_id in canonical_ids
+        assert inst_equity1.canonical_id in canonical_ids
+        assert inst_equity2.canonical_id in canonical_ids
+
+        # Ensure candidates are sorted descending by composite score
+        scores = [c.composite_score for c in candidates]
+        assert scores == sorted(scores, reverse=True)
+
+    def test_partial_provider_failure_crypto_succeeds_equity_fails(self):
+        """When equity provider fails or is unconfigured, crypto instruments succeed and rank normally."""
+        inst_crypto = Instrument.crypto(
+            venue="BINANCE",
+            symbol="BTC",
+            base_currency="BTC",
+            quote_currency="USDT",
+            market_type=MarketType.SPOT,
+        )
+        inst_equity = Instrument.equity(venue="XIST", symbol="THYAO")
+
+        raw_crypto = _build_natural_long_df()
+        fake_crypto = _ScanFakeProvider({inst_crypto.canonical_id: raw_crypto}, "CCXT_BINANCE")
+        failing_equity = _ScanFakeProvider({}, "TWELVE_DATA", error_message="Twelve Data rate limit exceeded")
+
+        from trade_tool.market_data.service import RoutePolicy, RouteRule
+
+        policy = RoutePolicy((
+            RouteRule(provider="CCXT_BINANCE", asset_class=AssetClass.CRYPTO, venue="BINANCE"),
+            RouteRule(provider="TWELVE_DATA", asset_class=AssetClass.EQUITY, venue="XIST"),
+        ))
+        service = MarketDataService(
+            providers={"CCXT_BINANCE": fake_crypto, "TWELVE_DATA": failing_equity},
+            route_policy=policy,
+        )
+
+        cfg = StrategyConfig(
+            rsi_period=3,
+            macd_fast=2,
+            macd_slow=4,
+            macd_signal=2,
+            sma_period=3,
+        )
+
+        scan_data, errors = run_instrument_scan(
+            [inst_crypto, inst_equity], Timeframe("1d"), 300, cfg, service
+        )
+
+        assert inst_crypto.canonical_id in scan_data
+        assert inst_equity.canonical_id in errors
+        assert "rate limit" in errors[inst_equity.canonical_id]
+
+        candidates = filter_and_rank_candidates(scan_data, top_n=10)
+        assert len(candidates) == 1
+        assert candidates[0].canonical_id == inst_crypto.canonical_id
+        assert candidates[0].signal == "BUY"
+
+    def test_partial_provider_failure_equity_succeeds_crypto_fails(self):
+        """When crypto provider fails, equity instruments succeed and rank normally."""
+        inst_crypto = Instrument.crypto(
+            venue="BINANCE",
+            symbol="BTC",
+            base_currency="BTC",
+            quote_currency="USDT",
+            market_type=MarketType.SPOT,
+        )
+        inst_equity = Instrument.equity(venue="XIST", symbol="THYAO")
+
+        raw_equity = _build_natural_long_df()
+        fake_equity = _ScanFakeProvider({inst_equity.canonical_id: raw_equity}, "TWELVE_DATA")
+        failing_crypto = _ScanFakeProvider({}, "CCXT_BINANCE", error_message="Binance connection timeout")
+
+        from trade_tool.market_data.service import RoutePolicy, RouteRule
+
+        policy = RoutePolicy((
+            RouteRule(provider="CCXT_BINANCE", asset_class=AssetClass.CRYPTO, venue="BINANCE"),
+            RouteRule(provider="TWELVE_DATA", asset_class=AssetClass.EQUITY, venue="XIST"),
+        ))
+        service = MarketDataService(
+            providers={"CCXT_BINANCE": failing_crypto, "TWELVE_DATA": fake_equity},
+            route_policy=policy,
+        )
+
+        cfg = StrategyConfig(
+            rsi_period=3,
+            macd_fast=2,
+            macd_slow=4,
+            macd_signal=2,
+            sma_period=3,
+        )
+
+        scan_data, errors = run_instrument_scan(
+            [inst_crypto, inst_equity], Timeframe("1d"), 300, cfg, service
+        )
+
+        assert inst_equity.canonical_id in scan_data
+        assert inst_crypto.canonical_id in errors
+        assert "Binance connection timeout" in errors[inst_crypto.canonical_id]
+
+        candidates = filter_and_rank_candidates(scan_data, top_n=10)
+        assert len(candidates) == 1
+        assert candidates[0].canonical_id == inst_equity.canonical_id
+        assert candidates[0].signal == "BUY"

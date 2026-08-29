@@ -394,6 +394,99 @@ def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
             )
 
 
+def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Run unified cross-asset daily scan (Binance Crypto + Saved Equity Watchlist)."""
+    from trade_tool.pipeline import default_crypto_instruments
+    from trade_tool.scanner import filter_and_rank_candidates
+    from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+    from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+    crypto_instruments = default_crypto_instruments(args.symbols)
+
+    equity_instruments: list[Instrument] = []
+    try:
+        watchlist_ids = WatchlistStore().load()
+        for cid in watchlist_ids:
+            try:
+                inst = instrument_from_canonical_id(cid)
+                if inst.asset_class is AssetClass.EQUITY and inst.venue in ("XIST", "XNAS", "XNYS"):
+                    equity_instruments.append(inst)
+            except ValueError:
+                continue
+    except WatchlistStoreError as exc:
+        print(f"WARNING: could not load equity watchlist ({exc}); proceeding with crypto only.")
+
+    all_instruments = crypto_instruments + equity_instruments
+    if not all_instruments:
+        parser.error("No valid instruments available for unified daily scan.")
+
+    api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
+    if equity_instruments and not api_key:
+        print("NOTICE: TWELVE_DATA_API_KEY is not configured. Equity instruments will be unavailable; proceeding with crypto.")
+
+    service = build_application_market_data_service(
+        twelve_data_api_key=api_key if api_key else None
+    )
+    cfg = StrategyConfig()
+
+    data, errors = run_instrument_scan(
+        all_instruments,
+        timeframe=Timeframe("1d"),
+        limit=args.limit,
+        cfg=cfg,
+        service=service,
+    )
+
+    print("Canonical ID | Asset Class | Venue | Symbol | Latest Close | RSI (14) | MACD | Signal")
+    for instrument in all_instruments:
+        cid = instrument.canonical_id
+        if cid in errors:
+            error_msg = _sanitize_cli_error(errors[cid], api_key)
+            print(f"{cid} | Error: {error_msg}")
+            continue
+
+        df = data.get(cid)
+        if df is None or df.empty:
+            print(f"{cid} | Error: No data returned")
+            continue
+
+        live_row = get_live_row(df)
+        confirmed_row = get_confirmed_row(df)
+        status = SignalGenerator.evaluate(confirmed_row, None)
+
+        close_val = round(float(live_row["close"]), 2)
+        rsi_val = round(float(live_row["rsi"]), 1)
+        macd_val = (
+            "Bullish"
+            if live_row["macd"] > live_row["macd_signal"]
+            else "Bearish"
+        )
+        signal_val = status["label"]
+
+        print(
+            f"{instrument.canonical_id} | {instrument.asset_class.value} | "
+            f"{instrument.venue} | {instrument.symbol} | {close_val} | {rsi_val} | {macd_val} | {signal_val}"
+        )
+
+    candidates = filter_and_rank_candidates(data, top_n=10, use_confirmed=True)
+    if candidates:
+        print("\n=== Unified Ranked Candidates (Top Setups) ===")
+        print("Rank | Canonical ID | Asset Class | Venue | Symbol | Signal | Score | Close | RSI | RVOL | ATR% | Reasons")
+        for idx, cand in enumerate(candidates, start=1):
+            parts = cand.canonical_id.split(":")
+            ac = parts[0] if parts else "UNKNOWN"
+            venue = parts[1] if len(parts) > 1 else "UNKNOWN"
+            reasons_str = ", ".join(cand.reasons) if cand.reasons else "None"
+            rvol_str = f"{cand.rvol:.1f}x" if cand.rvol else "1.0x"
+            atr_str = f"{cand.atr_pct:.1f}%" if cand.atr_pct else "0.0%"
+            print(
+                f"{idx} | {cand.canonical_id} | {ac} | {venue} | {cand.symbol} | {cand.signal} | {cand.composite_score} | "
+                f"{cand.close:.2f} | {cand.rsi:.1f} | {rvol_str} | {atr_str} | {reasons_str}"
+            )
+    else:
+        print("\nNo candidates met ranking criteria.")
+
+
 def run_cli() -> None:
     parser = argparse.ArgumentParser(description="Trade Tool — multi-asset long/short terminal mode")
     parser.add_argument("--symbols", nargs="+", default=WATCHLIST, help="Symbols to scan")
@@ -433,7 +526,16 @@ def run_cli() -> None:
         action="store_true",
         help="Scan and analyze all saved equity watchlist instruments (requires TWELVE_DATA_API_KEY)",
     )
+    parser.add_argument(
+        "--unified-daily-scan",
+        action="store_true",
+        help="Run unified daily analysis across bounded crypto and saved equity watchlist instruments",
+    )
     args = parser.parse_args()
+
+    if args.unified_daily_scan:
+        _run_unified_daily_scan(parser, args)
+        return
 
     if args.equity_search is not None:
         _run_equity_search(parser, args)

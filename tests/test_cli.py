@@ -2088,3 +2088,117 @@ class TestEquityWatchlistScanMode:
         report.assert_not_called()
         generate_report.assert_not_called()
         assert not (tmp_path / "trades.json").exists()
+
+
+class TestUnifiedDailyScan:
+    """CLI characterization tests for --unified-daily-scan."""
+
+    def test_unified_daily_scan_renders_mixed_ranked_candidates(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Unified scan runs cross-asset analysis and renders mixed crypto + equity ranked candidates."""
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO"])
+
+        df_btc = _mock_equity_analysis_df()
+        df_btc.loc[df_btc.index[-2], "long_entry"] = True
+        df_btc.loc[df_btc.index[-2], "rsi"] = 28.0
+        df_btc.loc[df_btc.index[-2], "rvol"] = 3.0
+
+        df_thyao = _mock_equity_analysis_df()
+        df_thyao.loc[df_thyao.index[-2], "long_entry"] = True
+        df_thyao.loc[df_thyao.index[-2], "rsi"] = 32.0
+        df_thyao.loc[df_thyao.index[-2], "rvol"] = 2.0
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(
+                sys, "argv", ["app.py", "--unified-daily-scan", "--symbols", "BTC/USDT"]
+            ):
+                with patch("trade_tool.cli.build_application_market_data_service"):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=(
+                            {
+                                "CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc,
+                                "EQUITY:XIST:THYAO": df_thyao,
+                            },
+                            {},
+                        ),
+                    ) as mock_scan:
+                        run_cli()
+
+        mock_scan.assert_called_once()
+        scanned_cids = [i.canonical_id for i in mock_scan.call_args[0][0]]
+        assert scanned_cids == ["CRYPTO:BINANCE:SPOT:BTC-USDT", "EQUITY:XIST:THYAO"]
+
+        out = capsys.readouterr().out
+        assert "Canonical ID | Asset Class | Venue | Symbol | Latest Close | RSI (14) | MACD | Signal" in out
+        assert "CRYPTO:BINANCE:SPOT:BTC-USDT | crypto | BINANCE | BTC" in out
+        assert "EQUITY:XIST:THYAO | equity | XIST | THYAO" in out
+        assert "=== Unified Ranked Candidates (Top Setups) ===" in out
+        assert "Rank | Canonical ID | Asset Class | Venue | Symbol | Signal | Score | Close | RSI | RVOL | ATR% | Reasons" in out
+        assert "CRYPTO:BINANCE:SPOT:BTC-USDT" in out
+        assert "EQUITY:XIST:THYAO" in out
+
+    def test_unified_daily_scan_partial_failure_unconfigured_key(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """When TWELVE_DATA_API_KEY is missing, unified scan notifies user and proceeds with crypto."""
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO"])
+
+        df_btc = _mock_equity_analysis_df()
+
+        with patch.dict("trade_tool.cli.os.environ", {}, clear=True):
+            with patch.object(
+                sys, "argv", ["app.py", "--unified-daily-scan", "--symbols", "BTC/USDT"]
+            ):
+                with patch("trade_tool.cli.build_application_market_data_service"):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=(
+                            {"CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc},
+                            {"EQUITY:XIST:THYAO": "Twelve Data not configured"},
+                        ),
+                    ):
+                        run_cli()
+
+        out = capsys.readouterr().out
+        assert "NOTICE: TWELVE_DATA_API_KEY is not configured" in out
+        assert "CRYPTO:BINANCE:SPOT:BTC-USDT" in out
+        assert "EQUITY:XIST:THYAO | Error: Twelve Data not configured" in out
+
+    def test_unified_daily_scan_strictly_analysis_only(
+        self, tmp_path, monkeypatch
+    ):
+        """Unified scan mode never invokes TradeExecutor, sentiment, or writes trades.json."""
+        monkeypatch.chdir(tmp_path)
+        df_btc = _mock_equity_analysis_df()
+
+        with patch.object(
+            sys, "argv", ["app.py", "--unified-daily-scan", "--symbols", "BTC/USDT"]
+        ):
+            with patch("trade_tool.cli.build_application_market_data_service"):
+                with patch(
+                    "trade_tool.cli.run_instrument_scan",
+                    return_value=({"CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc}, {}),
+                ):
+                    with patch("trade_tool.cli.TradeExecutor") as executor:
+                        with patch("trade_tool.cli.SentimentAnalyzer") as sentiment:
+                            with patch("trade_tool.cli.evaluate_and_trade_all") as evaluate:
+                                run_cli()
+
+        executor.assert_not_called()
+        sentiment.assert_not_called()
+        evaluate.assert_not_called()
+        assert not (tmp_path / "trades.json").exists()
