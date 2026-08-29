@@ -30,6 +30,7 @@ from trade_tool.pipeline import (
     run_instrument_scan,
     run_scan,
 )
+from trade_tool.scanner import filter_and_rank_candidates
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
 
 
@@ -49,7 +50,36 @@ _ALL_EQUITY_FLAGS = (
     ("--equity-watchlist-add", "equity_watchlist_add"),
     ("--equity-watchlist-remove", "equity_watchlist_remove"),
     ("--equity-watchlist-scan", "equity_watchlist_scan"),
+    ("--unified-daily-scan", "unified_daily_scan"),
 )
+
+
+def _check_unified_conflicts(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Ensure unified daily scan is mutually exclusive with incompatible execution/equity flags."""
+    import sys
+    conflicts = []
+    for flag_cli, attr in _ALL_EQUITY_FLAGS:
+        if flag_cli == "--unified-daily-scan":
+            continue
+        val = getattr(args, attr, None)
+        if val is not None and val is not False:
+            conflicts.append(flag_cli)
+    if args.loop:
+        conflicts.append("--loop")
+    if args.report:
+        conflicts.append("--report")
+    if args.reset:
+        conflicts.append("--reset")
+    if args.no_sentiment:
+        conflicts.append("--no-sentiment")
+    if conflicts:
+        parser.error(
+            "--unified-daily-scan cannot be combined with " + ", ".join(conflicts)
+        )
+    if any(arg.startswith("--timeframe") for arg in sys.argv) and args.timeframe != "1d":
+        parser.error("--unified-daily-scan supports only 1d timeframe")
 
 
 def _check_equity_conflicts(
@@ -396,10 +426,11 @@ def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
 
 def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Run unified cross-asset daily scan (Binance Crypto + Saved Equity Watchlist)."""
-    from trade_tool.pipeline import default_crypto_instruments
-    from trade_tool.scanner import filter_and_rank_candidates
+    from trade_tool.pipeline import bound_scan_universe, default_crypto_instruments
     from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
     from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+    _check_unified_conflicts(parser, args)
 
     crypto_instruments = default_crypto_instruments(args.symbols)
 
@@ -416,7 +447,14 @@ def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Name
     except WatchlistStoreError as exc:
         print(f"WARNING: could not load equity watchlist ({exc}); proceeding with crypto only.")
 
-    all_instruments = crypto_instruments + equity_instruments
+    all_instruments, excluded_count = bound_scan_universe(
+        equity_instruments, crypto_instruments, max_instruments=100
+    )
+    if excluded_count > 0:
+        print(
+            f"NOTICE: unified scan limit is 100; {excluded_count} instrument(s) were excluded from this request."
+        )
+
     if not all_instruments:
         parser.error("No valid instruments available for unified daily scan.")
 

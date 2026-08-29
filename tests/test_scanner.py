@@ -708,3 +708,104 @@ class TestCrossAssetUnifiedRanking:
         assert len(candidates) == 1
         assert candidates[0].canonical_id == inst_equity.canonical_id
         assert candidates[0].signal == "BUY"
+
+    def test_empty_and_neutral_only_candidates_handled_deterministically(self):
+        """Empty scan data returns empty list, neutral setups are filtered or ranked cleanly."""
+        assert filter_and_rank_candidates({}) == []
+
+        df_neutral = _make_candidate_df(signal="NEUTRAL", long_entry=False, short_entry=False)
+        data = {"CRYPTO:BINANCE:SPOT:BTC-USDT": df_neutral}
+
+        # With require_trend=True, neutral is filtered out
+        res_trend = filter_and_rank_candidates(data, ScannerCriteria(require_trend=True))
+        assert res_trend == []
+
+        # With default criteria, neutral is retained with NEUTRAL signal
+        res_default = filter_and_rank_candidates(data, top_n=5)
+        assert len(res_default) == 1
+        assert res_default[0].signal == "NEUTRAL"
+
+    def test_same_symbol_different_venue_retains_distinct_identities(self):
+        """Instruments sharing the same ticker on different venues maintain distinct canonical IDs."""
+        df1 = _make_candidate_df(close=150.0, long_entry=True, rvol=2.0)
+        df2 = _make_candidate_df(close=155.0, long_entry=True, rvol=3.0)
+
+        data = {
+            "EQUITY:XNAS:ABC": df1,
+            "EQUITY:XNYS:ABC": df2,
+        }
+
+        candidates = filter_and_rank_candidates(data, top_n=10)
+        assert len(candidates) == 2
+        cids = [c.canonical_id for c in candidates]
+        assert "EQUITY:XNAS:ABC" in cids
+        assert "EQUITY:XNYS:ABC" in cids
+        assert candidates[0].canonical_id == "EQUITY:XNYS:ABC"  # Higher RVOL ranks first
+
+    def test_mixed_asset_tie_breaking_order_is_deterministic(self):
+        """Ties in composite score break deterministically across asset classes."""
+        # Both have identical signal, close, rsi, but diff rvol
+        df_crypto = _make_candidate_df(long_entry=True, rvol=2.5, return_1bar=1.0)
+        df_equity = _make_candidate_df(long_entry=True, rvol=2.5, return_1bar=1.0)
+
+        data = {
+            "EQUITY:XIST:THYAO": df_equity,
+            "CRYPTO:BINANCE:SPOT:BTC-USDT": df_crypto,
+        }
+
+        # Equal score, equal rvol, equal return_1bar -> tie broken by canonical_id ascending
+        cands1 = filter_and_rank_candidates(data, top_n=5)
+        cands2 = filter_and_rank_candidates(data, top_n=5)
+
+        assert [c.canonical_id for c in cands1] == [c.canonical_id for c in cands2]
+        # "CRYPTO:BINANCE:SPOT:BTC-USDT" < "EQUITY:XIST:THYAO" alphabetically
+        assert cands1[0].canonical_id == "CRYPTO:BINANCE:SPOT:BTC-USDT"
+        assert cands1[1].canonical_id == "EQUITY:XIST:THYAO"
+
+    def test_bound_scan_universe_policy(self):
+        """bound_scan_universe strictly caps requests at 100 instruments without mutating inputs."""
+        from trade_tool.pipeline import bound_scan_universe
+
+        equities_93 = [
+            Instrument.equity(venue="XIST", symbol=f"SYM{i:03d}") for i in range(93)
+        ]
+        equities_94 = [
+            Instrument.equity(venue="XIST", symbol=f"SYM{i:03d}") for i in range(94)
+        ]
+        equities_100 = [
+            Instrument.equity(venue="XIST", symbol=f"SYM{i:03d}") for i in range(100)
+        ]
+        cryptos_7 = [
+            Instrument.crypto(
+                venue="BINANCE",
+                symbol=f"C{i}",
+                base_currency=f"C{i}",
+                quote_currency="USDT",
+                market_type=MarketType.SPOT,
+            )
+            for i in range(7)
+        ]
+
+        # 93 equities + 7 cryptos = 100 -> exactly 100, 0 excluded
+        res1, excl1 = bound_scan_universe(equities_93, cryptos_7, max_instruments=100)
+        assert len(res1) == 100
+        assert excl1 == 0
+        assert res1[:93] == equities_93
+        assert res1[93:] == cryptos_7
+
+        # 94 equities + 7 cryptos = 101 -> bounded to 100, 1 excluded
+        res2, excl2 = bound_scan_universe(equities_94, cryptos_7, max_instruments=100)
+        assert len(res2) == 100
+        assert excl2 == 1
+        assert res2[:94] == equities_94
+        assert res2[94:] == cryptos_7[:6]
+
+        # 100 equities + 7 cryptos = 107 -> bounded to 100, 7 excluded
+        res3, excl3 = bound_scan_universe(equities_100, cryptos_7, max_instruments=100)
+        assert len(res3) == 100
+        assert excl3 == 7
+        assert res3 == equities_100
+
+        # Input lists remain untouched
+        assert len(equities_94) == 94
+        assert len(cryptos_7) == 7

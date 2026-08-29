@@ -2136,7 +2136,7 @@ class TestUnifiedDailyScan:
 
         mock_scan.assert_called_once()
         scanned_cids = [i.canonical_id for i in mock_scan.call_args[0][0]]
-        assert scanned_cids == ["CRYPTO:BINANCE:SPOT:BTC-USDT", "EQUITY:XIST:THYAO"]
+        assert scanned_cids == ["EQUITY:XIST:THYAO", "CRYPTO:BINANCE:SPOT:BTC-USDT"]
 
         out = capsys.readouterr().out
         assert "Canonical ID | Asset Class | Venue | Symbol | Latest Close | RSI (14) | MACD | Signal" in out
@@ -2202,3 +2202,113 @@ class TestUnifiedDailyScan:
         sentiment.assert_not_called()
         evaluate.assert_not_called()
         assert not (tmp_path / "trades.json").exists()
+
+    @pytest.mark.parametrize(
+        "conflict_flag, extra",
+        [
+            ("--equity-search", ["AAPL"]),
+            ("--equity-analyze", ["EQUITY:XNAS:AAPL"]),
+            ("--equity-watchlist-list", []),
+            ("--equity-watchlist-add", ["EQUITY:XNAS:AAPL"]),
+            ("--equity-watchlist-remove", ["EQUITY:XNAS:AAPL"]),
+            ("--equity-watchlist-scan", []),
+            ("--loop", []),
+            ("--report", []),
+            ("--reset", []),
+            ("--no-sentiment", []),
+        ],
+    )
+    def test_unified_scan_rejects_conflicts(
+        self, conflict_flag, extra, capsys
+    ):
+        """--unified-daily-scan rejects incompatible flags deterministically."""
+        with patch.object(
+            sys, "argv", ["app.py", "--unified-daily-scan", conflict_flag, *extra]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert conflict_flag in capsys.readouterr().err
+
+    def test_unified_scan_rejects_non_1d_timeframe(self, capsys):
+        """--unified-daily-scan strictly rejects non-1d timeframes."""
+        with patch.object(
+            sys, "argv", ["app.py", "--unified-daily-scan", "--timeframe", "4h"]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "supports only 1d timeframe" in capsys.readouterr().err
+
+    def test_unified_scan_accepts_intended_knobs(self, tmp_path, monkeypatch):
+        """--unified-daily-scan accepts --symbols, --limit, and --timeframe 1d."""
+        monkeypatch.chdir(tmp_path)
+        df_btc = _mock_equity_analysis_df()
+
+        with patch.object(
+            sys,
+            "argv",
+            ["app.py", "--unified-daily-scan", "--symbols", "ETH/USDT", "--limit", "150", "--timeframe", "1d"],
+        ):
+            with patch("trade_tool.cli.build_application_market_data_service"):
+                with patch(
+                    "trade_tool.cli.run_instrument_scan",
+                    return_value=({"CRYPTO:BINANCE:SPOT:ETH-USDT": df_btc}, {}),
+                ) as mock_scan:
+                    run_cli()
+
+        mock_scan.assert_called_once()
+        assert mock_scan.call_args.kwargs["limit"] == 150
+        assert str(mock_scan.call_args.kwargs["timeframe"]) == "1d"
+
+    def test_unified_scan_bounds_universe_at_100_and_notifies(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """When total universe exceeds 100 instruments, request is bounded and notice is printed."""
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        # Seed 95 equities
+        equity_ids = [f"EQUITY:XIST:SYM{i:03d}" for i in range(95)]
+        store.save(equity_ids)
+
+        df = _mock_equity_analysis_df()
+
+        with patch.object(sys, "argv", ["app.py", "--unified-daily-scan"]):
+            with patch("trade_tool.cli.build_application_market_data_service"):
+                with patch(
+                    "trade_tool.cli.run_instrument_scan",
+                    return_value=({equity_ids[0]: df}, {}),
+                ) as mock_scan:
+                    run_cli()
+
+        # 95 equities + 7 cryptos = 102 -> bounded to 100
+        assert len(mock_scan.call_args.args[0]) == 100
+        out = capsys.readouterr().out
+        assert "NOTICE: unified scan limit is 100; 2 instrument(s) were excluded from this request." in out
+        # Persisted watchlist was never mutated
+        assert len(store.load()) == 95
+
+    def test_unified_scan_empty_candidates_message(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """When scan finds no candidates meeting criteria, clean message is printed."""
+        monkeypatch.chdir(tmp_path)
+        df_btc = _mock_equity_analysis_df()  # neutral / no entry
+
+        with patch.object(
+            sys, "argv", ["app.py", "--unified-daily-scan", "--symbols", "BTC/USDT"]
+        ):
+            with patch("trade_tool.cli.build_application_market_data_service"):
+                with patch(
+                    "trade_tool.cli.run_instrument_scan",
+                    return_value=({"CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc}, {}),
+                ):
+                    with patch("trade_tool.cli.filter_and_rank_candidates", return_value=[]):
+                        run_cli()
+
+        out = capsys.readouterr().out
+        assert "No candidates met ranking criteria." in out

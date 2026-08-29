@@ -6,6 +6,7 @@ from trade_tool.execution import TradeExecutor  # noqa: F401 — re-export for c
 from trade_tool.market_data import DataFetcher  # noqa: F401
 from trade_tool.streamlit_app import run_streamlit_app  # noqa: F401
 from trade_tool.pipeline import (  # noqa: F401
+    bound_scan_universe,
     compute_signals,
     default_crypto_instruments,
     evaluate_and_trade_all,
