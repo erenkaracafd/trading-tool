@@ -26,6 +26,7 @@ class ScanCandidate:
     macd_hist: float
     atr_pct: float
     rvol: float
+    sma200: float
     sma200_slope: float
     return_1bar: float
     dist_to_high_pct: float
@@ -49,6 +50,7 @@ class ScanCandidate:
             "macd_hist": self.macd_hist,
             "atr_pct": self.atr_pct,
             "rvol": self.rvol,
+            "sma200": self.sma200,
             "sma200_slope": self.sma200_slope,
             "return_1bar": self.return_1bar,
             "return_1d": self.return_1d,
@@ -231,6 +233,7 @@ def score_candidate(
         macd_hist=macd_hist,
         atr_pct=atr_pct,
         rvol=rvol,
+        sma200=sma200,
         sma200_slope=sma200_slope,
         return_1bar=return_1bar,
         return_1d=return_1bar,
@@ -279,14 +282,13 @@ def filter_and_rank_candidates(
             if criteria.require_trend:
                 # Directional trend alignment requirement
                 if candidate.signal == "BUY":
-                    if candidate.sma200_slope <= 0 or candidate.close <= candidate.sma200_slope:
-                        if candidate.sma200_slope <= 0:
-                            continue
+                    if candidate.close <= candidate.sma200 or candidate.sma200_slope <= 0:
+                        continue
                 elif candidate.signal == "SELL":
-                    if candidate.sma200_slope >= 0:
+                    if candidate.close >= candidate.sma200 or candidate.sma200_slope >= 0:
                         continue
                 else:
-                    # Neutral candidate has no direction to align with trend
+                    # Neutral candidate has no direction to align with trend (fail-closed)
                     continue
 
         candidates.append(candidate)
