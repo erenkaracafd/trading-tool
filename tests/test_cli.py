@@ -854,3 +854,453 @@ class TestEquitySearchMode:
         analysis.assert_not_called()
         watchlist.assert_not_called()
         generate_report.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A10B — one-instrument CLI equity daily analysis
+# ---------------------------------------------------------------------------
+
+
+def _mock_equity_analysis_df(close=150.0, rsi=45.0, macd=1.5, macd_signal=1.0, n=20):
+    """Build a deterministic DataFrame for CLI equity analysis tests."""
+    import numpy as np
+    import pandas as pd
+
+    rng = pd.date_range("2026-01-01", periods=n, freq="1D", tz="UTC")
+    closes = np.full(n, close)
+    return pd.DataFrame(
+        {
+            "open": closes * 0.99,
+            "high": closes * 1.01,
+            "low": closes * 0.98,
+            "close": closes,
+            "volume": np.full(n, 10000.0),
+            "rsi": np.full(n, rsi),
+            "macd": np.full(n, macd),
+            "macd_signal": np.full(n, macd_signal),
+            "macd_hist": np.full(n, macd - macd_signal),
+            "sma": np.full(n, close * 0.95),
+            "sma_ready": np.full(n, True),
+            "long_entry": np.full(n, False),
+            "long_exit": np.full(n, False),
+            "short_entry": np.full(n, False),
+            "short_exit": np.full(n, False),
+        },
+        index=rng,
+    )
+
+
+class TestEquityAnalyzeMode:
+    """Verify the one-shot CLI equity daily analysis path is isolated and fail closed."""
+
+    def test_composes_service_and_analyzes_exact_canonical_id(self, capsys):
+        from trade_tool.config import DEFAULT_LIMIT
+        from trade_tool.instruments import Timeframe, instrument_from_canonical_id
+
+        expected_inst = instrument_from_canonical_id("EQUITY:XIST:THYAO")
+        df = _mock_equity_analysis_df(close=305.5, rsi=54.2, macd=2.0, macd_signal=1.0)
+        service = MagicMock()
+
+        with patch.object(sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XIST:THYAO"]):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                ) as build_service:
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({"EQUITY:XIST:THYAO": df}, {}),
+                    ) as scan_mock:
+                        run_cli()
+
+        build_service.assert_called_once_with(twelve_data_api_key="test-secret")
+        scan_mock.assert_called_once()
+        args, _ = scan_mock.call_args
+        assert len(args[0]) == 1
+        assert args[0][0].canonical_id == expected_inst.canonical_id
+        assert args[0][0].venue == "XIST"
+        assert args[0][0].symbol == "THYAO"
+        assert args[1] == Timeframe("1d")
+        assert args[2] == DEFAULT_LIMIT
+        assert args[4] is service
+
+        output_lines = capsys.readouterr().out.splitlines()
+        assert len(output_lines) == 2
+        assert output_lines[0] == (
+            "Canonical ID | Symbol | Venue | Latest Close | RSI (14) | MACD | Signal"
+        )
+        assert output_lines[1] == (
+            "EQUITY:XIST:THYAO | THYAO | XIST | 305.5 | 54.2 | Bullish | NEUTRAL"
+        )
+
+    def test_output_distinguishes_same_symbol_on_different_venues(self, capsys):
+        df_nas = _mock_equity_analysis_df(close=100.0, rsi=60.0, macd=1.0, macd_signal=0.5)
+        df_nys = _mock_equity_analysis_df(close=200.0, rsi=40.0, macd=0.2, macd_signal=0.8)
+        service = MagicMock()
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch(
+                "trade_tool.cli.build_application_market_data_service",
+                return_value=service,
+            ):
+                with patch(
+                    "trade_tool.cli.run_instrument_scan",
+                    return_value=({"EQUITY:XNAS:ABC": df_nas}, {}),
+                ):
+                    with patch.object(
+                        sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XNAS:ABC"]
+                    ):
+                        run_cli()
+                nas_out = capsys.readouterr().out.splitlines()[1]
+
+                with patch(
+                    "trade_tool.cli.run_instrument_scan",
+                    return_value=({"EQUITY:XNYS:ABC": df_nys}, {}),
+                ):
+                    with patch.object(
+                        sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XNYS:ABC"]
+                    ):
+                        run_cli()
+                nys_out = capsys.readouterr().out.splitlines()[1]
+
+        assert nas_out == "EQUITY:XNAS:ABC | ABC | XNAS | 100.0 | 60.0 | Bullish | NEUTRAL"
+        assert nys_out == "EQUITY:XNYS:ABC | ABC | XNYS | 200.0 | 40.0 | Bearish | NEUTRAL"
+
+    @pytest.mark.parametrize(
+        "argv, conflicting_flag",
+        [
+            (["--loop"], "--loop"),
+            (["--report"], "--report"),
+            (["--reset"], "--reset"),
+            (["--no-sentiment"], "--no-sentiment"),
+            (["--symbols", "ETH/USDT"], "--symbols"),
+            (["--timeframe", "4h"], "--timeframe"),
+            (["--limit", "25"], "--limit"),
+            (["--equity-search", "AAPL"], "--equity-search"),
+        ],
+    )
+    def test_rejects_conflicting_options(self, argv, conflicting_flag, capsys):
+        full_argv = ["app.py", "--equity-analyze", "EQUITY:XNAS:AAPL", *argv]
+        with patch.object(sys, "argv", full_argv):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with pytest.raises(SystemExit) as exc_info:
+                        run_cli()
+
+        assert exc_info.value.code == 2
+        assert conflicting_flag in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    def test_rejects_both_equity_search_and_equity_analyze_from_search_side(
+        self, capsys
+    ):
+        argv = ["app.py", "--equity-search", "AAPL", "--equity-analyze", "EQUITY:XNAS:AAPL"]
+        with patch.object(sys, "argv", argv):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with pytest.raises(SystemExit) as exc_info:
+                        run_cli()
+
+        assert exc_info.value.code == 2
+        assert "--equity-analyze" in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    def test_explicit_legacy_defaults_remain_unambiguous(self):
+        from trade_tool.config import DEFAULT_LIMIT, DEFAULT_TIMEFRAME, WATCHLIST
+
+        df = _mock_equity_analysis_df()
+        service = MagicMock()
+        argv = [
+            "app.py",
+            "--equity-analyze",
+            "EQUITY:XNAS:AAPL",
+            "--symbols",
+            *WATCHLIST,
+            "--timeframe",
+            DEFAULT_TIMEFRAME,
+            "--limit",
+            str(DEFAULT_LIMIT),
+        ]
+        with patch.object(sys, "argv", argv):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({"EQUITY:XNAS:AAPL": df}, {}),
+                    ) as scan_mock:
+                        run_cli()
+
+        scan_mock.assert_called_once()
+
+    @pytest.mark.parametrize("canonical_id", ["", "   "])
+    def test_rejects_blank_canonical_id(self, canonical_id, capsys):
+        with patch.object(sys, "argv", ["app.py", "--equity-analyze", canonical_id]):
+            with patch(
+                "trade_tool.cli.build_application_market_data_service"
+            ) as build_service:
+                with pytest.raises(SystemExit) as exc_info:
+                    run_cli()
+
+        assert exc_info.value.code == 2
+        assert "must not be blank" in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    @pytest.mark.parametrize("environment", [{}, {"TWELVE_DATA_API_KEY": "  "}])
+    def test_requires_nonblank_api_key(self, environment, capsys):
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XNAS:AAPL"]
+        ):
+            with patch.dict("trade_tool.cli.os.environ", environment, clear=True):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with pytest.raises(SystemExit) as exc_info:
+                        run_cli()
+
+        assert exc_info.value.code == 2
+        assert "requires a nonblank TWELVE_DATA_API_KEY" in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "invalid_id",
+        [
+            "not-a-canonical-id",
+            "EQUITY:XIST",
+            "equity:xist:thyao",
+            "EQUITY:XIST:THYAO:EXTRA",
+            "EQUITY::THYAO",
+            "EQUITY:XIST:",
+        ],
+    )
+    def test_rejects_malformed_canonical_id(self, invalid_id, capsys):
+        with patch.object(sys, "argv", ["app.py", "--equity-analyze", invalid_id]):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with pytest.raises(SystemExit) as exc_info:
+                        run_cli()
+
+        assert exc_info.value.code == 2
+        assert "invalid canonical ID:" in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "unsupported_asset",
+        [
+            "CRYPTO:BINANCE:SPOT:BTC-USDT",
+            "ETF:XNAS:QQQ",
+            "INDEX:XNAS:NDX",
+        ],
+    )
+    def test_rejects_non_equity_asset_classes(self, unsupported_asset, capsys):
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", unsupported_asset]
+        ):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with pytest.raises(SystemExit) as exc_info:
+                        run_cli()
+
+        assert exc_info.value.code == 2
+        assert "supports only EQUITY instruments" in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    def test_rejects_unsupported_venue(self, capsys):
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", "EQUITY:LSE:VOD"]
+        ):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with pytest.raises(SystemExit) as exc_info:
+                        run_cli()
+
+        assert exc_info.value.code == 2
+        assert "on XIST, XNAS, and XNYS" in capsys.readouterr().err
+        build_service.assert_not_called()
+
+    @pytest.mark.parametrize("failure_site", ["composition", "scan_exception", "per_instrument_error"])
+    def test_failures_are_visible_and_secret_redacted(self, failure_site, capsys):
+        secret = "never-print-this-secret"
+        service = MagicMock()
+        scan_return = ({"EQUITY:XIST:THYAO": _mock_equity_analysis_df()}, {})
+        scan_side_effect = None
+        build_side_effect = None
+
+        if failure_site == "composition":
+            build_side_effect = ValueError(f"composition error with key {secret}")
+        elif failure_site == "scan_exception":
+            from trade_tool.market_data.provider import MarketDataError
+
+            scan_side_effect = MarketDataError(f"fetch error with key {secret}")
+        elif failure_site == "per_instrument_error":
+            scan_return = ({}, {"EQUITY:XIST:THYAO": f"per-symbol error with key {secret}"})
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XIST:THYAO"]
+        ):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": secret},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                    side_effect=build_side_effect,
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=scan_return,
+                        side_effect=scan_side_effect,
+                    ):
+                        with pytest.raises(SystemExit) as exc_info:
+                            run_cli()
+
+        assert exc_info.value.code == 2
+        err_text = capsys.readouterr().err
+        assert "equity analysis failed" in err_text
+        assert "[REDACTED]" in err_text
+        assert secret not in err_text
+
+    def test_empty_result_data_fails_explicitly(self, capsys):
+        service = MagicMock()
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XIST:THYAO"]
+        ):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({}, {}),
+                    ):
+                        with pytest.raises(SystemExit) as exc_info:
+                            run_cli()
+
+        assert exc_info.value.code == 2
+        assert "returned no data" in capsys.readouterr().err
+
+    def test_unexpected_programming_error_propagates(self, capsys):
+        service = MagicMock()
+        unexpected = AssertionError("unexpected invariant failure in analysis")
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XIST:THYAO"]
+        ):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        side_effect=unexpected,
+                    ):
+                        with pytest.raises(AssertionError) as exc_info:
+                            run_cli()
+
+        assert exc_info.value is unexpected
+        assert capsys.readouterr().err == ""
+
+    def test_analysis_does_not_enter_trading_or_persistence_paths(self):
+        df = _mock_equity_analysis_df()
+        service = MagicMock()
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-analyze", "EQUITY:XIST:THYAO"]
+        ):
+            with patch.dict(
+                "trade_tool.cli.os.environ",
+                {"TWELVE_DATA_API_KEY": "test-secret"},
+                clear=True,
+            ):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({"EQUITY:XIST:THYAO": df}, {}),
+                    ):
+                        with patch("trade_tool.cli.TradeExecutor") as executor:
+                            with patch("trade_tool.cli.SentimentAnalyzer") as sentiment:
+                                with patch("trade_tool.cli.run_scan") as scan:
+                                    with patch(
+                                        "trade_tool.cli.gather_sentiment"
+                                    ) as gather:
+                                        with patch(
+                                            "trade_tool.cli.evaluate_and_trade_all"
+                                        ) as evaluate:
+                                            with patch(
+                                                "trade_tool.cli.print_eod_report_to_console"
+                                            ) as report:
+                                                with patch(
+                                                    "trade_tool.watchlists.WatchlistStore"
+                                                ) as watchlist:
+                                                    with patch(
+                                                        "trade_tool.reporting.generate_report"
+                                                    ) as generate_report:
+                                                        run_cli()
+
+        executor.assert_not_called()
+        sentiment.assert_not_called()
+        scan.assert_not_called()
+        gather.assert_not_called()
+        evaluate.assert_not_called()
+        report.assert_not_called()
+        watchlist.assert_not_called()
+        generate_report.assert_not_called()
