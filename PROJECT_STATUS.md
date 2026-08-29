@@ -1,24 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `f55172e` after PR #75 merged issue #74
-(Phase 2B2 remainder). Phase 2B1 (issue #42), Phase 2B2 (issues #43 and #74),
-Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4 reporting semantics
-(issue #49), Phase 2B5B market-data freshness (issue #50), and the issue #60
-workflow checkpoint are merged. Phase 2A9A direct searched-equity analysis
-(issue #62), Phase 2A9B bounded Streamlit equity scan-universe selection
-(issue #64), Phase 2A10A explicit CLI equity discovery (issue #65), Phase 2A10B
-one-instrument CLI equity daily analysis (issue #66), Phase 2A10C CLI equity
-watchlist management (issue #70), and Phase 2A10D CLI equity watchlist daily
-scan (issue #72) are merged.
-Phase 2B6 concurrent state safety (issue #76) is implemented by the current `issue-76-phase-2b6-concurrent-safety` branch.
+**Base commit:** `main` at `f5c6309` after PR #77 merged issue #76
+(Phase 2B6 concurrent safety). Phase 2B1 (issue #42), Phase 2B2 (issues #43
+and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4 reporting
+semantics (issue #49), Phase 2B5B market-data freshness (issue #50), Phase 2B6
+concurrent state safety (issue #76), and the issue #60 workflow checkpoint are merged.
+Phase 2A9A direct searched-equity analysis (issue #62), Phase 2A9B bounded Streamlit
+equity scan-universe selection (issue #64), Phase 2A10A explicit CLI equity discovery
+(issue #65), Phase 2A10B one-instrument CLI equity daily analysis (issue #66), Phase
+2A10C CLI equity watchlist management (issue #70), and Phase 2A10D CLI equity watchlist
+daily scan (issue #72) are merged.
+Phase 2C1 volatility and volume indicators (issue #78) is implemented by the current `issue-78-phase-2c1-volatility-volume-indicators` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #76 baseline: focused persistence suite **52 tests
-  passing** and full offline/deterministic suite **1853 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1850 tests
+- Measured post-change issue #78 baseline: focused indicators suite **40 tests
+  passing** and full offline/deterministic suite **1859 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1853 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -502,6 +502,24 @@ Scope is **concurrent state safety and atomic persistence only** (ARCHITECTURE.m
 Phase 2B core and technical debt items are **completed**; remaining Streamlit
 session-state/rerun hardening beyond the delivered report-session boundary and
 freshness display remains available as roadmap refinements.
+
+## Phase 2C1 — Deterministic Volatility and Volume Indicators (issue #78)
+
+Implemented on the `issue-78-phase-2c1-volatility-volume-indicators` branch (issue #78).
+Scope is **deterministic feature extraction only** (ARCHITECTURE.md §18):
+
+- `TechnicalIndicators` implements pure, stateless volatility and volume features:
+  * `true_range(df)` computing gap-aware True Range (`max(high - low, |high - prev_close|, |low - prev_close|)`).
+  * `atr(df, period=14)` computing Wilder smoothed Average True Range (`alpha=1/period`, `min_periods=1`).
+  * `atr_pct(df, period=14)` computing `(ATR / close) * 100.0`.
+  * `volume_sma(df, period=20)` computing rolling volume mean.
+  * `relative_volume(df, period=20)` computing `volume / vol_sma` with clean fallback (1.0) on zero/empty volume.
+- Integrated into `apply_all(df, cfg)` to populate observational columns `atr`, `atr_pct`,
+  `vol_sma20`, and `rvol` when input OHLCV columns exist.
+- Signal generation and paper trade execution logic remain unchanged and fully backward compatible.
+- Measured post-change baseline: focused indicators suite **40 tests passing**;
+  full offline suite **1859 tests passing**. Protected `trades.json` retains the
+  exact SHA-256 recorded above.
 
 ## Known outstanding Phase 2A work
 

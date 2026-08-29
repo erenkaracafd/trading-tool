@@ -337,3 +337,91 @@ class TestApplyAll:
         assert result["sma_ready"].dtype == bool
         expected = TechnicalIndicators.sma_ready(ohlcv_300, period=cfg.sma_period)
         assert result["sma_ready"].tolist() == expected.tolist()
+
+    def test_apply_all_adds_phase_2c_features(self, ohlcv_300):
+        """apply_all adds atr, atr_pct, vol_sma20, and rvol."""
+        cfg = StrategyConfig()
+        result = TechnicalIndicators.apply_all(ohlcv_300, cfg)
+        for col in ("atr", "atr_pct", "vol_sma20", "rvol"):
+            assert col in result.columns, f"missing Phase 2C feature column: {col}"
+            assert not result[col].isna().any(), f"unexpected NaN in column {col}"
+            assert not np.isinf(result[col]).any(), f"unexpected inf in column {col}"
+
+
+class TestTrueRange:
+    """Characterize True Range calculation."""
+
+    def test_true_range_normal_and_gaps(self):
+        """TR correctly computes normal range, gap up, gap down, and inside bar."""
+        df = pd.DataFrame([
+            {"high": 105.0, "low": 95.0, "close": 100.0},  # row 0: TR = 10 (first row high - low)
+            {"high": 115.0, "low": 108.0, "close": 110.0}, # row 1: Gap up -> max(7, 15, 8) = 15
+            {"high": 95.0, "low": 85.0, "close": 90.0},   # row 2: Gap down -> max(10, 15, 25) = 25
+            {"high": 92.0, "low": 88.0, "close": 90.0},   # row 3: Inside bar -> max(4, 2, 2) = 4
+        ])
+        tr = TechnicalIndicators.true_range(df)
+        assert list(tr) == [10.0, 15.0, 25.0, 4.0]
+
+
+class TestATR:
+    """Characterize ATR and ATR% calculations."""
+
+    def test_atr_and_atr_pct(self):
+        """ATR and ATR% compute smoothly and match formula expectations."""
+        df = pd.DataFrame([
+            {"high": 105.0, "low": 95.0, "close": 100.0},
+            {"high": 110.0, "low": 98.0, "close": 105.0},
+            {"high": 115.0, "low": 102.0, "close": 110.0},
+        ])
+        atr = TechnicalIndicators.atr(df, period=3)
+        atr_pct = TechnicalIndicators.atr_pct(df, period=3)
+
+        assert len(atr) == 3
+        assert len(atr_pct) == 3
+        assert (atr > 0).all()
+        # Verify atr_pct = (atr / close) * 100
+        for i in range(len(df)):
+            expected_pct = (atr.iloc[i] / df["close"].iloc[i]) * 100.0
+            assert abs(atr_pct.iloc[i] - expected_pct) < 1e-9
+
+    def test_atr_pct_zero_close_handled(self):
+        """Zero close price yields 0.0 without division-by-zero error."""
+        df = pd.DataFrame([
+            {"high": 10.0, "low": 5.0, "close": 0.0},
+        ])
+        atr_pct = TechnicalIndicators.atr_pct(df, period=14)
+        assert atr_pct.iloc[0] == 0.0
+
+
+class TestVolumeFeatures:
+    """Characterize Volume SMA and RVOL calculations."""
+
+    def test_volume_sma_and_rvol(self):
+        """Volume SMA and RVOL compute accurately."""
+        df = pd.DataFrame([
+            {"volume": 100.0},
+            {"volume": 100.0},
+            {"volume": 200.0},  # average of [100, 100, 200] is 133.33 -> rvol = 200 / 133.33 = 1.5
+        ])
+        vol_sma = TechnicalIndicators.volume_sma(df, period=3)
+        rvol = TechnicalIndicators.relative_volume(df, period=3)
+
+        assert vol_sma.iloc[0] == 100.0
+        assert vol_sma.iloc[1] == 100.0
+        assert abs(vol_sma.iloc[2] - 133.333333333) < 1e-5
+
+        assert rvol.iloc[0] == 1.0
+        assert rvol.iloc[1] == 1.0
+        assert abs(rvol.iloc[2] - 1.5) < 1e-5
+
+    def test_zero_and_missing_volume_handled(self):
+        """Zero volume or missing volume column returns clean fallback defaults."""
+        df_zero = pd.DataFrame([{"volume": 0.0}, {"volume": 0.0}])
+        rvol_zero = TechnicalIndicators.relative_volume(df_zero, period=2)
+        assert (rvol_zero == 1.0).all()
+
+        df_novol = pd.DataFrame([{"close": 100.0}])
+        vol_sma_novol = TechnicalIndicators.volume_sma(df_novol, period=20)
+        rvol_novol = TechnicalIndicators.relative_volume(df_novol, period=20)
+        assert vol_sma_novol.iloc[0] == 0.0
+        assert rvol_novol.iloc[0] == 1.0
