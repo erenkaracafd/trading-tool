@@ -1452,36 +1452,28 @@ def _watchlist_file_text(tmp_path):
     return (tmp_path / "watchlist.json").read_text(encoding="utf-8")
 
 
-class TestEquitySectionKeyHandling:
-    """TWELVE_DATA_API_KEY gates the equity section only."""
-
-    def test_missing_key_disables_equity_controls_and_keeps_crypto(self):
+    def test_missing_key_disables_equity_search_and_keeps_crypto(self):
         st = _make_mock_streamlit_module()
         go = _make_mock_plotly_module()
         df = _mock_df()
 
-        with patch("trade_tool.streamlit_app.WatchlistStore") as mock_wls:
-            st, go, mocks = _run_with_mocks(
-                st, go, run_scan=({"BTC/USDT": df}, {}))
+        st, go, mocks = _run_with_mocks(
+            st, go, run_scan=({"BTC/USDT": df}, {})
+        )
 
         # Legacy crypto panel keeps working unchanged.
         mocks["run_scan"].assert_called_once()
         mocks["gather_sentiment"].assert_called_once()
         mocks["evaluate_and_trade_all"].assert_called_once()
 
-        # Equity controls are disabled: no composition, no store, no scan,
-        # no forms/buttons rendered.
-        mocks["build_application_market_data_service"].assert_not_called()
-        mock_wls.assert_not_called()
-        mocks["run_instrument_scan"].assert_not_called()
+        # Equity search form is not rendered
         assert not st.form_submit_button.called
-        assert not st.button.called
 
         info_texts = [c[0][0] for c in st.info.call_args_list]
         assert any("TWELVE_DATA_API_KEY" in t for t in info_texts)
 
     @pytest.mark.parametrize("blank_key", ["", "   "])
-    def test_blank_key_disables_equity_section(self, blank_key):
+    def test_blank_key_disables_equity_search(self, blank_key):
         st = _make_mock_streamlit_module()
         go = _make_mock_plotly_module()
 
@@ -1491,7 +1483,7 @@ class TestEquitySectionKeyHandling:
             run_scan=({"BTC/USDT": _mock_df()}, {}),
         )
 
-        mocks["build_application_market_data_service"].assert_not_called()
+        assert not st.form_submit_button.called
         mocks["run_scan"].assert_called_once()
 
     def test_key_passed_to_factory_and_never_displayed(self):
@@ -2568,3 +2560,71 @@ class TestStreamlitUnifiedDailyAnalysis:
 
         captions = [c[0][0] for c in st.caption.call_args_list]
         assert any("Twelve Data rate limit reached" in cap for cap in captions)
+
+    def test_crypto_only_daily_scan_succeeds_without_twelve_data_key(
+        self, tmp_path, monkeypatch
+    ):
+        """When TWELVE_DATA_API_KEY is not set, crypto-only daily analysis still executes and ranks."""
+        monkeypatch.chdir(tmp_path)
+        df_btc = _mock_df()
+        df_btc.loc[df_btc.index[-2], "long_entry"] = True
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.checkbox.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_include_crypto" else False
+        )
+        st.button.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_run_analysis" else False
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": ""},
+            run_instrument_scan=(
+                {"CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc},
+                {},
+            ),
+        )
+
+        mocks["run_instrument_scan"].assert_called_once()
+        dfs_rendered = [c[0][0] for c in st.dataframe.call_args_list if isinstance(c[0][0], pd.DataFrame)]
+        cand_df = next((df for df in dfs_rendered if "Score" in df.columns), None)
+        assert cand_df is not None
+        assert list(cand_df["Canonical ID"]) == ["CRYPTO:BINANCE:SPOT:BTC-USDT"]
+
+    def test_streamlit_bounds_scan_universe_at_100_and_warns(
+        self, tmp_path, monkeypatch
+    ):
+        """Streamlit caps scan universe at 100 instruments and warns the user without rewriting storage."""
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        equity_ids = [f"EQUITY:XIST:SYM{i:03d}" for i in range(95)]
+        store.save(equity_ids)
+
+        df = _mock_df()
+
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.checkbox.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_include_crypto" else False
+        )
+        st.button.side_effect = (
+            lambda *a, **kw: True if kw.get("key") == "equity_run_analysis" else False
+        )
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=({equity_ids[0]: df}, {}),
+        )
+
+        scanned = mocks["run_instrument_scan"].call_args.args[0]
+        assert len(scanned) == 100
+        warning_texts = [c[0][0] for c in st.warning.call_args_list]
+        assert any("Scan universe is bounded at 100 instruments; 2 instrument(s) were excluded" in t for t in warning_texts)
+        assert len(store.load()) == 95

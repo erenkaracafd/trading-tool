@@ -122,6 +122,33 @@ def default_crypto_instruments(symbols: list[str] | None = None) -> list[Instrum
     return instruments
 
 
+def bound_scan_universe(
+    primary_instruments: list[Instrument],
+    secondary_instruments: list[Instrument] | None = None,
+    max_instruments: int = 100,
+) -> tuple[list[Instrument], int]:
+    """Combine and bound instruments to max_instruments preserving order and uniqueness.
+
+    Primary instruments take precedence over secondary instruments.
+    Returns (bounded_instruments_list, excluded_count).
+    """
+    seen: set[str] = set()
+    combined: list[Instrument] = []
+
+    all_inputs = list(primary_instruments) + (
+        list(secondary_instruments) if secondary_instruments else []
+    )
+    for inst in all_inputs:
+        if inst.canonical_id not in seen:
+            seen.add(inst.canonical_id)
+            combined.append(inst)
+
+    if len(combined) > max_instruments:
+        excluded_count = len(combined) - max_instruments
+        return combined[:max_instruments], excluded_count
+    return combined, 0
+
+
 def _run_scan_via_service(
     symbols: list[str],
     timeframe_str: str,
