@@ -113,6 +113,59 @@ class TechnicalIndicators:
         rvol = vol / denom
         return rvol.fillna(1.0)
 
+    @staticmethod
+    def ema(df: pd.DataFrame, period: int = 20, column: str = "close") -> pd.Series:
+        """Exponential Moving Average (EMA)."""
+        return df[column].ewm(span=period, adjust=False).mean()
+
+    @classmethod
+    def sma_slope(cls, df: pd.DataFrame, period: int = 200, lookback: int = 5,
+                 column: str = "close") -> pd.Series:
+        """Percentage slope of SMA over `lookback` bars: ((SMA - SMA_prev) / SMA_prev) * 100."""
+        sma_vals = cls.sma(df, period=period, column=column)
+        prev_sma = sma_vals.shift(lookback).replace(0, np.nan)
+        slope = ((sma_vals - prev_sma) / prev_sma) * 100.0
+        return slope.fillna(0.0)
+
+    @staticmethod
+    def returns(df: pd.DataFrame, periods: int = 1, column: str = "close") -> pd.Series:
+        """Percentage price return over `periods` bars: ((Close - Close_prev) / Close_prev) * 100."""
+        prev_close = df[column].shift(periods).replace(0, np.nan)
+        ret = ((df[column] - prev_close) / prev_close) * 100.0
+        return ret.fillna(0.0)
+
+    @staticmethod
+    def recent_high(df: pd.DataFrame, window: int = 20, high_col: str = "high") -> pd.Series:
+        """Rolling maximum high over `window` periods (min_periods=1)."""
+        if high_col not in df.columns:
+            return pd.Series(0.0, index=df.index)
+        return df[high_col].rolling(window=window, min_periods=1).max()
+
+    @staticmethod
+    def recent_low(df: pd.DataFrame, window: int = 20, low_col: str = "low") -> pd.Series:
+        """Rolling minimum low over `window` periods (min_periods=1)."""
+        if low_col not in df.columns:
+            return pd.Series(0.0, index=df.index)
+        return df[low_col].rolling(window=window, min_periods=1).min()
+
+    @classmethod
+    def dist_to_recent_high_pct(cls, df: pd.DataFrame, window: int = 20, high_col: str = "high",
+                               close_col: str = "close") -> pd.Series:
+        """Percentage distance to recent high: ((recent_high - close) / close) * 100."""
+        r_high = cls.recent_high(df, window=window, high_col=high_col)
+        close = df[close_col].replace(0, np.nan)
+        dist = ((r_high - df[close_col]) / close) * 100.0
+        return dist.fillna(0.0)
+
+    @classmethod
+    def dist_to_recent_low_pct(cls, df: pd.DataFrame, window: int = 20, low_col: str = "low",
+                              close_col: str = "close") -> pd.Series:
+        """Percentage distance to recent low: ((close - recent_low) / close) * 100."""
+        r_low = cls.recent_low(df, window=window, low_col=low_col)
+        close = df[close_col].replace(0, np.nan)
+        dist = ((df[close_col] - r_low) / close) * 100.0
+        return dist.fillna(0.0)
+
     @classmethod
     def apply_all(cls, df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
         out = df.copy()
@@ -125,9 +178,20 @@ class TechnicalIndicators:
         out["sma_ready"] = cls.sma_ready(out, cfg.sma_period)
 
         # Phase 2C deterministic features (observational)
+        if "close" in out.columns:
+            out["ema20"] = cls.ema(out, period=20)
+            out["ema50"] = cls.ema(out, period=50)
+            out["sma200_slope"] = cls.sma_slope(out, period=cfg.sma_period, lookback=5)
+            out["return_1d"] = cls.returns(out, periods=1)
+
         if "high" in out.columns and "low" in out.columns and "close" in out.columns:
             out["atr"] = cls.atr(out, period=14)
             out["atr_pct"] = cls.atr_pct(out, period=14)
+            out["recent_high_20"] = cls.recent_high(out, window=20)
+            out["recent_low_20"] = cls.recent_low(out, window=20)
+            out["dist_to_high_pct"] = cls.dist_to_recent_high_pct(out, window=20)
+            out["dist_to_low_pct"] = cls.dist_to_recent_low_pct(out, window=20)
+
         if "volume" in out.columns:
             out["vol_sma20"] = cls.volume_sma(out, period=20)
             out["rvol"] = cls.relative_volume(out, period=20)

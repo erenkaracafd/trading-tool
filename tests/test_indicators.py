@@ -339,10 +339,14 @@ class TestApplyAll:
         assert result["sma_ready"].tolist() == expected.tolist()
 
     def test_apply_all_adds_phase_2c_features(self, ohlcv_300):
-        """apply_all adds atr, atr_pct, vol_sma20, and rvol."""
+        """apply_all adds all Phase 2C deterministic feature columns."""
         cfg = StrategyConfig()
         result = TechnicalIndicators.apply_all(ohlcv_300, cfg)
-        for col in ("atr", "atr_pct", "vol_sma20", "rvol"):
+        for col in (
+            "atr", "atr_pct", "vol_sma20", "rvol", "ema20", "ema50",
+            "sma200_slope", "return_1d", "recent_high_20", "recent_low_20",
+            "dist_to_high_pct", "dist_to_low_pct",
+        ):
             assert col in result.columns, f"missing Phase 2C feature column: {col}"
             assert not result[col].isna().any(), f"unexpected NaN in column {col}"
             assert not np.isinf(result[col]).any(), f"unexpected inf in column {col}"
@@ -425,3 +429,65 @@ class TestVolumeFeatures:
         rvol_novol = TechnicalIndicators.relative_volume(df_novol, period=20)
         assert vol_sma_novol.iloc[0] == 0.0
         assert rvol_novol.iloc[0] == 1.0
+
+
+class TestEMA:
+    """Characterize EMA calculations."""
+
+    def test_ema_basic(self):
+        """EMA computes accurately over given period."""
+        df = pd.DataFrame([{"close": 10.0}, {"close": 20.0}, {"close": 30.0}])
+        ema = TechnicalIndicators.ema(df, period=2)
+        assert len(ema) == 3
+        assert (ema > 0).all()
+
+
+class TestSMASlope:
+    """Characterize SMA slope calculations."""
+
+    def test_sma_slope_rising_and_falling(self):
+        """Rising SMA produces positive slope, falling produces negative, flat produces zero."""
+        df_rising = pd.DataFrame([{"close": float(i)} for i in range(10, 30)])
+        slope_rising = TechnicalIndicators.sma_slope(df_rising, period=5, lookback=2)
+        assert slope_rising.iloc[-1] > 0
+
+        df_falling = pd.DataFrame([{"close": float(30 - i)} for i in range(20)])
+        slope_falling = TechnicalIndicators.sma_slope(df_falling, period=5, lookback=2)
+        assert slope_falling.iloc[-1] < 0
+
+        df_flat = pd.DataFrame([{"close": 100.0} for _ in range(20)])
+        slope_flat = TechnicalIndicators.sma_slope(df_flat, period=5, lookback=2)
+        assert slope_flat.iloc[-1] == 0.0
+
+
+class TestReturns:
+    """Characterize returns calculations."""
+
+    def test_returns_percentage(self):
+        """Returns correctly compute percentage change over period."""
+        df = pd.DataFrame([{"close": 100.0}, {"close": 110.0}, {"close": 99.0}])
+        ret_1 = TechnicalIndicators.returns(df, periods=1)
+        assert ret_1.iloc[0] == 0.0  # first row filled with 0.0
+        assert abs(ret_1.iloc[1] - 10.0) < 1e-9
+        assert abs(ret_1.iloc[2] - (-10.0)) < 1e-9
+
+
+class TestMarketStructure:
+    """Characterize recent high/low and distance percentages."""
+
+    def test_recent_high_low_and_distance(self):
+        """Recent high/low and distance percentages compute accurately."""
+        df = pd.DataFrame([
+            {"high": 120.0, "low": 80.0, "close": 100.0},
+            {"high": 110.0, "low": 90.0, "close": 100.0},
+            {"high": 105.0, "low": 95.0, "close": 100.0},
+        ])
+        r_high = TechnicalIndicators.recent_high(df, window=3)
+        r_low = TechnicalIndicators.recent_low(df, window=3)
+        dist_high = TechnicalIndicators.dist_to_recent_high_pct(df, window=3)
+        dist_low = TechnicalIndicators.dist_to_recent_low_pct(df, window=3)
+
+        assert r_high.iloc[-1] == 120.0
+        assert r_low.iloc[-1] == 80.0
+        assert abs(dist_high.iloc[-1] - 20.0) < 1e-9  # (120 - 100) / 100 * 100 = 20%
+        assert abs(dist_low.iloc[-1] - 20.0) < 1e-9   # (100 - 80) / 100 * 100 = 20%
