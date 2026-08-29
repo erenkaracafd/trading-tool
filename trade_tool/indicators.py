@@ -182,7 +182,9 @@ class TechnicalIndicators:
             out["ema20"] = cls.ema(out, period=20)
             out["ema50"] = cls.ema(out, period=50)
             out["sma200_slope"] = cls.sma_slope(out, period=cfg.sma_period, lookback=5)
-            out["return_1d"] = cls.returns(out, periods=1)
+            ret_1 = cls.returns(out, periods=1)
+            out["return_1bar"] = ret_1
+            out["return_1d"] = ret_1  # backwards-compatible alias for daily scan
 
         if "high" in out.columns and "low" in out.columns and "close" in out.columns:
             out["atr"] = cls.atr(out, period=14)
