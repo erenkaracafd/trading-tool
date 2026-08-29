@@ -1,21 +1,22 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-29
-**Base commit:** `main` at `4c4d408` after PR #63 merged issue #62
-(direct searched-equity daily analysis). Phase 2B1 (issue #42),
+**Base commit:** `main` at `e47f11b` after PR #67 merged issue #64
+(bounded Streamlit equity scan universe). Phase 2B1 (issue #42),
 Phase 2B2 (issue #43), Phase 2B3 pipeline retry semantics (issue #48), Phase
 2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue
 #50), and the issue #60 workflow checkpoint are merged. Phase 2A9A direct
-searched-equity analysis (issue #62) is merged; Phase 2A9B bounded Streamlit
-equity scan-universe selection (issue #64) is implemented by the current
-`issue-64-bounded-equity-scan-universe` branch.
+searched-equity analysis (issue #62) and Phase 2A9B bounded Streamlit equity
+scan-universe selection (issue #64) are merged. Phase 2A10A explicit CLI
+equity discovery (issue #65) is implemented by the current
+`issue-65-cli-equity-search` branch and awaits mandatory human review.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #64 baseline: focused Streamlit suite **133 tests
-  passing** and full offline/deterministic suite **1729 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1720 tests
+- Measured post-change issue #65 baseline: focused CLI suite **46 tests
+  passing** and full offline/deterministic suite **1748 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1729 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -26,8 +27,9 @@ equity scan-universe selection (issue #64) is implemented by the current
 
 ### Current user-visible application behavior
 
-- The legacy hard-coded Binance crypto panel and the CLI remain, unchanged from
-  Phase 1: the CLI (`python app.py`) and the Streamlit crypto radar scan the
+- The legacy hard-coded Binance crypto panel and the CLI's crypto modes remain
+  unchanged from Phase 1: the CLI (`python app.py`) and the Streamlit crypto
+  radar scan the
   hard-coded crypto `WATCHLIST` (BTC, ETH, SOL, BNB, XRP, ADA, DOT vs USDT)
   through the Binance-oriented ccxt path: `DataFetcher("binance")` /
   `CcxtCryptoProvider`, routed via `MarketDataService` with
@@ -76,7 +78,17 @@ equity scan-universe selection (issue #64) is implemented by the current
 - Not available anywhere at this checkpoint: equity execution, equity
   sentiment, intraday equities, ETF/INDEX selection, IPO-calendar coverage,
   and real-money trading (execution remains paper trading only).
-- The CLI is unchanged: no equity search, watchlist, or equity analysis there yet.
+- The CLI now has an explicit one-shot `--equity-search QUERY` discovery mode.
+  It requires a nonblank environment-supplied `TWELVE_DATA_API_KEY`, composes
+  the existing application market-data service, searches EQUITY only with a
+  global limit of 25, and prints exact canonical ID, symbol, venue, and display
+  name in deterministic order. Same-symbol venues remain distinct and an empty
+  result is reported truthfully. It rejects blank queries and combinations
+  with legacy modes or non-default legacy scan options through argparse-style
+  errors. The path exits before configuration, execution, sentiment, scanning,
+  analysis, reporting, watchlist, or persistence construction. The legacy CLI
+  crypto scan/report/reset behavior is unchanged; equity analysis and CLI
+  watchlist management are not implemented.
 
 ### Implemented foundation (not yet fully application-wired)
 
@@ -94,8 +106,8 @@ equity scan-universe selection (issue #64) is implemented by the current
   `MarketDataService.search_instruments` — capability-gated delegation to
   registered providers with per-result validation, exact-mapping
   deduplication, deterministic ordering, and a single global limit.
-  Wired into the Streamlit equity section (2A8C); not exposed through the
-  CLI or the legacy crypto panel.
+  Wired into the Streamlit equity section (2A8C) and the explicit CLI equity
+  discovery path (2A10A); not exposed through the legacy crypto panel.
 - Canonical-ID watchlist persistence (Phase 2A7B): `trade_tool/watchlists.py`
   (`WatchlistStore` — explicit `load`/`save`/`add`/`remove` operations; opaque
   canonical-ID strings in a versioned `{"version": 1, "canonical_ids": [...]}`
@@ -143,8 +155,9 @@ equity scan-universe selection (issue #64) is implemented by the current
   singleton, or secret persistence — the caller supplies the key, and the
   key is never exposed through repr, exceptions, or returned metadata.
   `DEFAULT_ROUTE_POLICY` and the legacy crypto path are unchanged; the
-  factory is now used by the Streamlit equity section (2A8C), which reads
-  the key from `os.environ` at the UI composition boundary only.
+  factory is used by the Streamlit equity section (2A8C) and CLI equity
+  discovery (2A10A); each reads the key from `os.environ` at its application
+  boundary only.
 - Streamlit multi-market equity slice (Phase 2A8C): the first user-visible
   multi-market section in `trade_tool/streamlit_app.py` — explicit equity
   search through `MarketDataService.search_instruments` (EQUITY, limit 25),
@@ -192,12 +205,13 @@ equity scan-universe selection (issue #64) is implemented by the current
 
 | Provider | Asset classes | Venues | Timeframes | Adjustment | Search | Notes |
 |----------|---------------|--------|------------|------------|--------|-------|
-| `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by CLI/Streamlit today |
-| `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section composes its own service via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
+| `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by the legacy CLI/Streamlit crypto paths |
+| `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section and explicit CLI equity-search mode compose their services via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
 
-The adapter capability now reaches the application through the Streamlit
-equity section (2A8C): it can select and scan equities there. The CLI
-remains crypto-only and has no equity selection or scanning.
+The adapter capability reaches the application through the Streamlit equity
+section (2A8C), which can select and scan equities, and through the CLI's
+explicit discovery-only equity search (2A10A). The CLI still has no equity
+analysis, watchlist management, or equity scanning.
 
 ## Truthful limitations (verified at this checkpoint)
 
@@ -224,9 +238,10 @@ remains crypto-only and has no equity selection or scanning.
   watchlist IDs, and is never written to `watchlist.json`, `trades.json`, or
   another file. Resolvable out-of-scope asset classes or venues remain visible
   in the persisted watchlist but are non-selectable and never scanned.
-- The CLI and the legacy crypto Streamlit panel still use the hard-coded
-  crypto path (`run_scan` with `DEFAULT_ROUTE_POLICY`); equity
-  search/watchlist/analysis are Streamlit-only at this checkpoint.
+- The CLI's legacy modes and the legacy crypto Streamlit panel still use the
+  hard-coded crypto path (`run_scan` with `DEFAULT_ROUTE_POLICY`). The
+  separate CLI `--equity-search` path is discovery-only; equity watchlists and
+  equity analysis remain Streamlit-only at this checkpoint.
 - `run_instrument_scan` performs analysis only: it never executes trades,
   gathers sentiment, or writes any persistence.
 - No persistent data-result cache, rate-budget, or scanner orchestration
@@ -238,7 +253,9 @@ remains crypto-only and has no equity selection or scanning.
   use injected fakes.
 - No secrets belong in repository files, logs, or reports; API keys travel only via
   request headers (`Authorization`) in the Twelve Data adapter and are read by
-  Streamlit only from `os.environ` at the UI composition boundary.
+  Streamlit or the explicit CLI equity-search path from `os.environ` at their
+  application composition boundaries. CLI search errors redact the configured
+  key before producing a visible non-success result.
 
 ## Phase 2B1 — Indicator and signal correctness (issue #42)
 
@@ -458,25 +475,28 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
   universes (the implemented 2A3A–D, 2A7A, 2A7B, 2A7C, 2A8C, and 2A9B slices cover
   routing/service/compatibility wiring, service-level search delegation, the
   watchlist persistence foundation, the canonical analysis scan foundation,
-  the Streamlit equity slice, and its bounded scan universe. CLI-side dynamic
-  selection remains outstanding).
+  the Streamlit equity slice, its bounded scan universe, and CLI explicit
+  equity discovery. CLI equity analysis and watchlist/scan-universe selection
+  remain outstanding).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
-  beyond the Streamlit equity slice (2A8C/2A9A/2A9B), especially CLI equity
-  search and single-instrument daily analysis.
+  beyond the Streamlit equity slice (2A8C/2A9A/2A9B), especially CLI
+  single-instrument daily analysis and watchlist integration.
 
 Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
 issue #34), and Phase 2A9A (direct searched-equity daily analysis without
 watchlist persistence, issue #62), and Phase 2A9B (bounded session-local
 Streamlit scan universe, issue #64) are implemented at this checkpoint.
-CLI equity search (Phase 2A10A, issue #65) is the next dependency-ready Phase
-2A product slice, followed by the separately bounded CLI single-equity daily
-analysis issue; authoritative non-24/7 freshness and intraday equity data remain
-blocked on separately approved calendar/provider capability decisions.
+CLI equity search (Phase 2A10A, issue #65) is implemented on the current branch
+but is a mandatory human stop because it adds a new environment-secret reading
+path. After human review and merge, CLI single-equity daily analysis (Phase
+2A10B, issue #66) is the next dependency-ready slice; authoritative non-24/7
+freshness and intraday equity data remain blocked on separately approved
+calendar/provider capability decisions.
 Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
