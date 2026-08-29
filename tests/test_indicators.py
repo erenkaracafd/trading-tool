@@ -344,12 +344,13 @@ class TestApplyAll:
         result = TechnicalIndicators.apply_all(ohlcv_300, cfg)
         for col in (
             "atr", "atr_pct", "vol_sma20", "rvol", "ema20", "ema50",
-            "sma200_slope", "return_1d", "recent_high_20", "recent_low_20",
+            "sma200_slope", "return_1bar", "return_1d", "recent_high_20", "recent_low_20",
             "dist_to_high_pct", "dist_to_low_pct",
         ):
             assert col in result.columns, f"missing Phase 2C feature column: {col}"
             assert not result[col].isna().any(), f"unexpected NaN in column {col}"
             assert not np.isinf(result[col]).any(), f"unexpected inf in column {col}"
+        assert result["return_1bar"].equals(result["return_1d"])
 
 
 class TestTrueRange:

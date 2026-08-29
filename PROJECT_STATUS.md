@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `5320dd3` after PR #81 merged issue #80
-(Phase 2C2 trend and market structure features). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `0320b39` after PR #83 merged issue #82
+(Phase 2C3 candidate ranking engine). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -11,17 +11,17 @@ Phase 2A9B bounded Streamlit equity scan-universe selection (issue #64), Phase
 2A10A explicit CLI equity discovery (issue #65), Phase 2A10B one-instrument CLI
 equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 (issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), Phase
-2C1 volatility and volume indicators (issue #78), and Phase 2C2 trend and structure
-features (issue #80) are merged.
-Phase 2C3 candidate filtering and ranking engine (issue #82) is implemented by the current `issue-82-phase-2c3-candidate-ranking-engine` branch.
+2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
+features (issue #80), and Phase 2C3 candidate ranking (issue #82) are merged.
+Phase 2C3 hardening (issue #84) is implemented by the current `issue-84-phase-2c3-hardening` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #82 baseline: focused scanner suite **8 tests
-  passing** and full offline/deterministic suite **1871 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1863 tests
-  passing**.
+- Measured post-change issue #84 baseline: focused scanner suite **19 tests
+  passing**, focused indicators suite **44 tests passing**, and full offline/deterministic
+  suite **1882 tests passing** in the project-local venv. The preceding merged-main
+  baseline was **1871 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -536,24 +536,32 @@ Scope is **deterministic trend, momentum, and structure feature extraction only*
   full offline suite **1863 tests passing**. Protected `trades.json` retains the
   exact SHA-256 recorded above.
 
-## Phase 2C3 — Multi-Market Candidate Filtering and Ranking Engine (issue #82)
+## Phase 2C3 — Multi-Market Candidate Filtering and Ranking Engine (issues #82 and #84)
 
-Implemented on the `issue-82-phase-2c3-candidate-ranking-engine` branch (issue #82).
-Scope is **deterministic candidate filtering and multi-factor ranking only** (ARCHITECTURE.md §18):
+Implemented on the `issue-82-phase-2c3-candidate-ranking-engine` branch (issue #82)
+and hardened by the `issue-84-phase-2c3-hardening` branch (issue #84).
+Scope is **deterministic candidate filtering, directional ranking, and pipeline alignment only** (ARCHITECTURE.md §18):
 
 - `trade_tool/scanner.py` implements pure, stateless candidate scoring and ranking:
-  * `ScanCandidate`: dataclass capturing canonical identity, snapshot indicators,
-    deterministic composite score, signal, and explanatory reason tags.
+  * `ScanCandidate`: immutable dataclass capturing canonical identity, snapshot indicators,
+    timeframe-independent `return_1bar` (with `return_1d` alias), deterministic composite
+    score, signal, and explanatory reason tags.
   * `ScannerCriteria`: dataclass defining pre-filter parameters (min RVOL, ATR% bounds,
-    RSI bounds, trend alignment, signal filter).
-  * `score_candidate(df, canonical_id)`: extracts candle features and evaluates a
-    multi-factor composite score combining volume surge, trend strength, signal presence,
-    RSI setups, and structure proximity.
-  * `filter_and_rank_candidates(scan_data, criteria, top_n=10)`: filters scan DataFrames
-    by `criteria` and returns the top-N candidates sorted deterministically.
+    RSI bounds, directional trend alignment, signal filter).
+  * `score_candidate(df, canonical_id, use_confirmed=True)`: maps real `SignalGenerator`
+    output (`long_entry`, `short_entry`) into directional candidate signals (`BUY`, `SELL`, `NEUTRAL`),
+    evaluates candle features using `get_confirmed_row(df)` by default to prevent live candle repainting,
+    and calculates a directionally symmetric composite score (+30 signal, +25 volume surge,
+    +20 directional trend, +15 directional RSI, +10 directional support/resistance proximity,
+    +10 directional MACD histogram).
+  * `filter_and_rank_candidates(scan_data, criteria, top_n=10, use_confirmed=True)`:
+    validates strictly positive integer `top_n` (rejecting bools, floats, strings, and non-positive numbers),
+    enforces directional trend alignment (`require_trend=True` demands rising SMA for BUY and falling SMA for SELL),
+    filters scan DataFrames, and returns top-N candidates sorted deterministically.
+- `TechnicalIndicators.apply_all()` adds timeframe-independent `return_1bar` alongside `return_1d`.
 - Re-exported in `trade_tool/__init__.py`.
-- Measured post-change baseline: focused scanner suite **8 tests passing**;
-  full offline suite **1871 tests passing**. Protected `trades.json` retains the
+- Measured post-change baseline: focused scanner suite **19 tests passing**, focused indicators suite **44 tests passing**;
+  full offline suite **1882 tests passing**. Protected `trades.json` retains the
   exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
