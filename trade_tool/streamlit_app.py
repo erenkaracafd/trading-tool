@@ -1169,6 +1169,30 @@ def _render_multi_market_section(st, go, cfg) -> None:
             if rows:
                 st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
+            from trade_tool.scanner import filter_and_rank_candidates
+
+            candidates = filter_and_rank_candidates(data, top_n=10, use_confirmed=True)
+            if candidates:
+                st.subheader("🏆 Ranked Candidates (Top Setups)")
+                cand_rows = []
+                for idx, cand in enumerate(candidates, start=1):
+                    instrument = resolved_by_id.get(cand.canonical_id)
+                    reasons_str = ", ".join(cand.reasons) if cand.reasons else "—"
+                    cand_rows.append({
+                        "Rank": idx,
+                        "Canonical ID": cand.canonical_id,
+                        "Symbol": cand.symbol,
+                        "Venue": instrument.venue if instrument is not None else "—",
+                        "Signal": cand.signal,
+                        "Score": cand.composite_score,
+                        "Close": round(cand.close, 2),
+                        "RSI (14)": round(cand.rsi, 1),
+                        "RVOL": f"{cand.rvol:.1f}x",
+                        "ATR%": f"{cand.atr_pct:.1f}%",
+                        "Reasons": reasons_str,
+                    })
+                st.dataframe(pd.DataFrame(cand_rows), width="stretch", hide_index=True)
+
             failures = {**analysis["resolve_errors"], **analysis["errors"]}
             if failures:
                 with st.expander(
