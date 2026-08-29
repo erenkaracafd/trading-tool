@@ -1,23 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `b1a75be` after PR #69 merged issue #66
-(one-instrument CLI equity daily analysis). Phase 2B1 (issue #42),
+**Base commit:** `main` at `a8b9feb` after PR #71 merged issue #70
+(CLI equity watchlist management). Phase 2B1 (issue #42),
 Phase 2B2 (issue #43), Phase 2B3 pipeline retry semantics (issue #48), Phase
 2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue
 #50), and the issue #60 workflow checkpoint are merged. Phase 2A9A direct
 searched-equity analysis (issue #62), Phase 2A9B bounded Streamlit equity
 scan-universe selection (issue #64), Phase 2A10A explicit CLI equity
-discovery (issue #65), and Phase 2A10B one-instrument CLI equity daily
-analysis (issue #66) are merged. Phase 2A10C CLI equity watchlist management
-(issue #70) is implemented by the current `issue-70-cli-equity-watchlist` branch.
+discovery (issue #65), Phase 2A10B one-instrument CLI equity daily
+analysis (issue #66), and Phase 2A10C CLI equity watchlist management
+(issue #70) are merged. Phase 2A10D CLI equity watchlist daily scan
+(issue #72) is implemented by the current `issue-72-cli-equity-watchlist-scan` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #70 baseline: focused CLI suite **123 tests
-  passing** and full offline/deterministic suite **1825 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1780 tests
+- Measured post-change issue #72 baseline: focused CLI suite **147 tests
+  passing** and full offline/deterministic suite **1849 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1825 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -97,12 +98,15 @@ analysis (issue #66) are merged. Phase 2A10C CLI equity watchlist management
     it to `WatchlistStore` (fails closed on duplicates or capacity overflow).
   * `--equity-watchlist-remove CANONICAL_ID` (Phase 2A10C): removes a canonical ID
     from `WatchlistStore` (fails closed if not found).
+  * `--equity-watchlist-scan` (Phase 2A10D): requires a nonblank environment-supplied
+    `TWELVE_DATA_API_KEY`, loads `WatchlistStore`, resolves stored canonical equity
+    IDs, runs `run_instrument_scan` with `Timeframe("1d")`, and prints a venue-qualified
+    summary table for all watchlist instruments with per-item error isolation.
   * All equity modes reject combinations with legacy modes, non-default legacy
     options, or each other through argparse-style errors, and sanitize the API key
     when applicable. All exit before configuration, execution, sentiment,
     scanning, reporting, or trade persistence construction. The legacy CLI
-    crypto scan/report/reset behavior is unchanged; multi-instrument CLI
-    equity scanning is not implemented.
+    crypto scan/report/reset behavior is unchanged.
 
 ### Implemented foundation (not yet fully application-wired)
 
@@ -225,8 +229,8 @@ analysis (issue #66) are merged. Phase 2A10C CLI equity watchlist management
 The adapter capability reaches the application through the Streamlit equity
 section (2A8C), which can select and scan equities, and through the CLI's
 explicit discovery-only equity search (2A10A), one-instrument daily analysis
-(2A10B), and watchlist management (2A10C). The CLI still has no multi-instrument
-equity scanning or scan-universe selection.
+(2A10B), watchlist management (2A10C), and multi-instrument watchlist daily
+scanning (2A10D).
 
 ## Truthful limitations (verified at this checkpoint)
 
@@ -488,33 +492,31 @@ Phase 2A is **in progress**, not complete. The roadmap sections still open:
 
 - Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
   universes (the implemented 2A3A–D, 2A7A, 2A7B, 2A7C, 2A8C, 2A9B, 2A10A, 2A10B,
-  and 2A10C slices cover routing/service/compatibility wiring, service-level
+  2A10C, and 2A10D slices cover routing/service/compatibility wiring, service-level
   search delegation, the watchlist persistence foundation, the canonical
   analysis scan foundation, the Streamlit equity slice, its bounded scan
   universe, CLI explicit equity discovery, CLI single-instrument daily
-  analysis, and CLI equity watchlist management. CLI multi-instrument
-  watchlist scanning and scan-universe selection remain outstanding).
+  analysis, CLI equity watchlist management, and CLI multi-instrument watchlist
+  daily scanning. Scan-universe selection in the CLI remains open).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
-  beyond the Streamlit equity slice (2A8C/2A9A/2A9B) and CLI single-instrument
-  analysis/watchlist management (2A10A/2A10B/2A10C), especially CLI multi-instrument
-  watchlist scanning and scan universes.
+  beyond the Streamlit equity slice (2A8C/2A9A/2A9B) and CLI daily
+  analysis/watchlist tools (2A10A/2A10B/2A10C/2A10D).
 
 Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
 issue #34), Phase 2A9A (direct searched-equity daily analysis without
 watchlist persistence, issue #62), Phase 2A9B (bounded session-local
 Streamlit scan universe, issue #64), Phase 2A10A (explicit CLI equity
-search, issue #65), and Phase 2A10B (one-instrument CLI equity daily analysis,
-issue #66) are merged at this checkpoint. CLI equity watchlist management
-(Phase 2A10C, issue #70) is implemented on the current branch. After review
-and merge, CLI multi-instrument watchlist daily scanning is the next
-dependency-ready slice; authoritative non-24/7 freshness and intraday equity
-data remain blocked on separately approved calendar/provider capability
-decisions.
+search, issue #65), Phase 2A10B (one-instrument CLI equity daily analysis,
+issue #66), and Phase 2A10C (CLI equity watchlist management, issue #70) are
+merged at this checkpoint. CLI equity watchlist daily scanning (Phase 2A10D,
+issue #72) is implemented on the current branch. After review and merge,
+authoritative non-24/7 freshness and intraday equity data remain blocked on
+separately approved calendar/provider capability decisions.
 Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
 checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),

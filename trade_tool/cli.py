@@ -48,6 +48,7 @@ _ALL_EQUITY_FLAGS = (
     ("--equity-watchlist-list", "equity_watchlist_list"),
     ("--equity-watchlist-add", "equity_watchlist_add"),
     ("--equity-watchlist-remove", "equity_watchlist_remove"),
+    ("--equity-watchlist-scan", "equity_watchlist_scan"),
 )
 
 
@@ -282,6 +283,102 @@ def _run_equity_watchlist_remove(parser: argparse.ArgumentParser, args) -> None:
     print(f"Removed {canonical_id} from the equity watchlist.")
 
 
+def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
+    """Run the isolated, multi-instrument equity watchlist daily scan mode."""
+    _check_equity_conflicts(parser, args, "--equity-watchlist-scan")
+
+    api_key = os.environ.get("TWELVE_DATA_API_KEY", "")
+    if not api_key.strip():
+        parser.error(
+            "--equity-watchlist-scan requires a nonblank TWELVE_DATA_API_KEY "
+            "environment variable"
+        )
+
+    from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+    try:
+        store = WatchlistStore()
+        entries = store.load()
+    except WatchlistStoreError as exc:
+        parser.error(f"could not load equity watchlist: {exc}")
+
+    if not entries:
+        print("Equity watchlist is empty.")
+        return
+
+    instruments = []
+    for cid in entries:
+        try:
+            inst = instrument_from_canonical_id(cid)
+            if inst.asset_class == AssetClass.EQUITY and inst.venue in (
+                "XIST",
+                "XNAS",
+                "XNYS",
+            ):
+                instruments.append(inst)
+            else:
+                print(f"Skipping unsupported watchlist instrument: {cid}")
+        except (ValueError, TypeError) as exc:
+            print(f"Skipping invalid watchlist canonical ID {cid}: {exc}")
+
+    if not instruments:
+        print("No supported equity instruments found in watchlist.")
+        return
+
+    try:
+        service = build_application_market_data_service(
+            twelve_data_api_key=api_key,
+        )
+        data, errors = run_instrument_scan(
+            instruments,
+            Timeframe("1d"),
+            DEFAULT_LIMIT,
+            StrategyConfig(),
+            service,
+        )
+    except (MarketDataError, ValueError, TypeError) as exc:
+        parser.error(
+            "equity watchlist scan failed: " + _sanitize_cli_error(exc, api_key)
+        )
+
+    from trade_tool.signals import (
+        SignalGenerator,
+        get_confirmed_row,
+        get_live_row,
+    )
+
+    print("Canonical ID | Symbol | Venue | Latest Close | RSI (14) | MACD | Signal")
+    for instrument in instruments:
+        cid = instrument.canonical_id
+        if cid in errors:
+            error_msg = _sanitize_cli_error(errors[cid], api_key)
+            print(f"{cid} | Error: {error_msg}")
+            continue
+
+        df = data.get(cid)
+        if df is None or df.empty:
+            print(f"{cid} | Error: No data returned")
+            continue
+
+        live_row = get_live_row(df)
+        confirmed_row = get_confirmed_row(df)
+        status = SignalGenerator.evaluate(confirmed_row, None)
+
+        close_val = round(float(live_row["close"]), 2)
+        rsi_val = round(float(live_row["rsi"]), 1)
+        macd_val = (
+            "Bullish"
+            if live_row["macd"] > live_row["macd_signal"]
+            else "Bearish"
+        )
+        signal_val = status["label"]
+
+        print(
+            f"{instrument.canonical_id} | {instrument.symbol} | "
+            f"{instrument.venue} | {close_val} | {rsi_val} | {macd_val} | {signal_val}"
+        )
+
+
 def run_cli() -> None:
     parser = argparse.ArgumentParser(description="Trade Tool — multi-asset long/short terminal mode")
     parser.add_argument("--symbols", nargs="+", default=WATCHLIST, help="Symbols to scan")
@@ -316,6 +413,11 @@ def run_cli() -> None:
         metavar="CANONICAL_ID",
         help="Remove one canonical equity ID from the watchlist and exit",
     )
+    parser.add_argument(
+        "--equity-watchlist-scan",
+        action="store_true",
+        help="Scan and analyze all saved equity watchlist instruments (requires TWELVE_DATA_API_KEY)",
+    )
     args = parser.parse_args()
 
     if args.equity_search is not None:
@@ -336,6 +438,10 @@ def run_cli() -> None:
 
     if args.equity_watchlist_remove is not None:
         _run_equity_watchlist_remove(parser, args)
+        return
+
+    if args.equity_watchlist_scan:
+        _run_equity_watchlist_scan(parser, args)
         return
 
     cfg = StrategyConfig()
