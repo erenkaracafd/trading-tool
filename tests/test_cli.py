@@ -1304,3 +1304,343 @@ class TestEquityAnalyzeMode:
         report.assert_not_called()
         watchlist.assert_not_called()
         generate_report.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A10C — CLI equity watchlist management
+# ---------------------------------------------------------------------------
+
+
+class TestEquityWatchlistMode:
+    """Verify CLI equity watchlist management commands are isolated and fail closed."""
+
+    def test_list_empty_watchlist(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        with patch.object(sys, "argv", ["app.py", "--equity-watchlist-list"]):
+            run_cli()
+
+        assert capsys.readouterr().out == "Equity watchlist is empty.\n"
+        assert not (tmp_path / "watchlist.json").exists()
+
+    def test_list_populated_watchlist(self, tmp_path, monkeypatch, capsys):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"])
+
+        with patch.object(sys, "argv", ["app.py", "--equity-watchlist-list"]):
+            run_cli()
+
+        assert capsys.readouterr().out.splitlines() == [
+            "EQUITY:XIST:THYAO",
+            "EQUITY:XNAS:AAPL",
+        ]
+
+    def test_add_valid_equity_canonical_ids(self, tmp_path, monkeypatch, capsys):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-add", "EQUITY:XIST:THYAO"]
+        ):
+            run_cli()
+
+        assert capsys.readouterr().out == "Added EQUITY:XIST:THYAO to the equity watchlist.\n"
+        store = WatchlistStore()
+        assert store.load() == ("EQUITY:XIST:THYAO",)
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-add", "EQUITY:XNAS:AAPL"]
+        ):
+            run_cli()
+
+        assert capsys.readouterr().out == "Added EQUITY:XNAS:AAPL to the equity watchlist.\n"
+        assert store.load() == ("EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL")
+
+    @pytest.mark.parametrize("canonical_id", ["", "   "])
+    def test_add_rejects_blank_canonical_id(self, canonical_id, capsys):
+        with patch.object(sys, "argv", ["app.py", "--equity-watchlist-add", canonical_id]):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "must not be blank" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "invalid_id",
+        [
+            "not-a-canonical-id",
+            "EQUITY:XIST",
+            "equity:xist:thyao",
+            "EQUITY:XIST:THYAO:EXTRA",
+            "EQUITY::THYAO",
+            "EQUITY:XIST:",
+        ],
+    )
+    def test_add_rejects_malformed_canonical_id(self, invalid_id, capsys):
+        with patch.object(sys, "argv", ["app.py", "--equity-watchlist-add", invalid_id]):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "invalid canonical ID:" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "unsupported_asset",
+        [
+            "CRYPTO:BINANCE:SPOT:BTC-USDT",
+            "ETF:XNAS:QQQ",
+            "INDEX:XNAS:NDX",
+        ],
+    )
+    def test_add_rejects_non_equity_asset_classes(self, unsupported_asset, capsys):
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-add", unsupported_asset]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "supports only EQUITY instruments" in capsys.readouterr().err
+
+    def test_add_rejects_unsupported_venue(self, capsys):
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-add", "EQUITY:LSE:VOD"]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "on XIST, XNAS, and XNYS" in capsys.readouterr().err
+
+    def test_add_rejects_duplicate_canonical_id(self, tmp_path, monkeypatch, capsys):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.add("EQUITY:XIST:THYAO")
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-add", "EQUITY:XIST:THYAO"]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "could not add EQUITY:XIST:THYAO to equity watchlist" in capsys.readouterr().err
+        assert store.load() == ("EQUITY:XIST:THYAO",)
+
+    def test_add_rejects_capacity_overflow(self, tmp_path, monkeypatch, capsys):
+        from trade_tool.watchlists import MAX_ENTRIES, WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save([f"EQUITY:XNAS:T{i:03d}" for i in range(MAX_ENTRIES)])
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-add", "EQUITY:XIST:THYAO"]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "could not add EQUITY:XIST:THYAO to equity watchlist" in capsys.readouterr().err
+        assert len(store.load()) == MAX_ENTRIES
+
+    def test_remove_existing_canonical_id(self, tmp_path, monkeypatch, capsys):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"])
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-remove", "EQUITY:XIST:THYAO"]
+        ):
+            run_cli()
+
+        assert capsys.readouterr().out == "Removed EQUITY:XIST:THYAO from the equity watchlist.\n"
+        assert store.load() == ("EQUITY:XNAS:AAPL",)
+
+    @pytest.mark.parametrize("canonical_id", ["", "   "])
+    def test_remove_rejects_blank_canonical_id(self, canonical_id, capsys):
+        with patch.object(sys, "argv", ["app.py", "--equity-watchlist-remove", canonical_id]):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "must not be blank" in capsys.readouterr().err
+
+    def test_remove_nonexistent_canonical_id_fails_closed(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XNAS:AAPL"])
+
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-remove", "EQUITY:XIST:THYAO"]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert "could not remove EQUITY:XIST:THYAO from equity watchlist" in capsys.readouterr().err
+        assert store.load() == ("EQUITY:XNAS:AAPL",)
+
+    @pytest.mark.parametrize(
+        "argv, expected_action",
+        [
+            (["--equity-watchlist-list"], "load"),
+            (["--equity-watchlist-add", "EQUITY:XIST:THYAO"], "add"),
+            (["--equity-watchlist-remove", "EQUITY:XIST:THYAO"], "remove"),
+        ],
+    )
+    def test_corrupt_watchlist_fails_closed_without_overwriting(
+        self, tmp_path, monkeypatch, argv, expected_action, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        corrupt_content = '{"version": 1, "duplicate": 1, "duplicate": 2}'
+        (tmp_path / "watchlist.json").write_text(corrupt_content, encoding="utf-8")
+
+        with patch.object(sys, "argv", ["app.py", *argv]):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert f"could not {expected_action}" in capsys.readouterr().err
+        assert (tmp_path / "watchlist.json").read_text(encoding="utf-8") == corrupt_content
+
+    @pytest.mark.parametrize(
+        "active_cmd, conflict_flag",
+        [
+            (["--equity-watchlist-list"], "--equity-search"),
+            (["--equity-watchlist-list"], "--equity-analyze"),
+            (["--equity-watchlist-list"], "--equity-watchlist-add"),
+            (["--equity-watchlist-list"], "--equity-watchlist-remove"),
+            (["--equity-watchlist-add", "EQUITY:XIST:THYAO"], "--equity-watchlist-remove"),
+            (["--equity-watchlist-add", "EQUITY:XIST:THYAO"], "--equity-search"),
+            (["--equity-watchlist-add", "EQUITY:XIST:THYAO"], "--equity-analyze"),
+            (["--equity-watchlist-remove", "EQUITY:XIST:THYAO"], "--equity-search"),
+            (["--equity-watchlist-remove", "EQUITY:XIST:THYAO"], "--equity-analyze"),
+        ],
+    )
+    def test_rejects_conflicting_equity_commands(
+        self, active_cmd, conflict_flag, capsys
+    ):
+        extra = []
+        if conflict_flag == "--equity-search":
+            extra = ["AAPL"]
+        elif conflict_flag in ("--equity-analyze", "--equity-watchlist-add", "--equity-watchlist-remove"):
+            extra = ["EQUITY:XNAS:AAPL"]
+
+        with patch.object(sys, "argv", ["app.py", *active_cmd, conflict_flag, *extra]):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert conflict_flag in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "active_cmd, legacy_flag, legacy_extra",
+        [
+            (["--equity-watchlist-list"], "--loop", []),
+            (["--equity-watchlist-list"], "--report", []),
+            (["--equity-watchlist-list"], "--reset", []),
+            (["--equity-watchlist-list"], "--no-sentiment", []),
+            (["--equity-watchlist-list"], "--symbols", ["ETH/USDT"]),
+            (["--equity-watchlist-list"], "--timeframe", ["4h"]),
+            (["--equity-watchlist-list"], "--limit", ["25"]),
+            (["--equity-watchlist-add", "EQUITY:XIST:THYAO"], "--loop", []),
+            (["--equity-watchlist-remove", "EQUITY:XIST:THYAO"], "--report", []),
+        ],
+    )
+    def test_rejects_conflicting_legacy_options(
+        self, active_cmd, legacy_flag, legacy_extra, capsys
+    ):
+        with patch.object(sys, "argv", ["app.py", *active_cmd, legacy_flag, *legacy_extra]):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert legacy_flag in capsys.readouterr().err
+
+    def test_explicit_legacy_defaults_remain_unambiguous(self, tmp_path, monkeypatch):
+        from trade_tool.config import DEFAULT_LIMIT, DEFAULT_TIMEFRAME, WATCHLIST
+
+        monkeypatch.chdir(tmp_path)
+        argv = [
+            "app.py",
+            "--equity-watchlist-list",
+            "--symbols",
+            *WATCHLIST,
+            "--timeframe",
+            DEFAULT_TIMEFRAME,
+            "--limit",
+            str(DEFAULT_LIMIT),
+        ]
+        with patch.object(sys, "argv", argv):
+            run_cli()
+
+    def test_watchlist_operations_do_not_require_api_key(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        with patch.dict("trade_tool.cli.os.environ", {}, clear=True):
+            with patch.object(
+                sys, "argv", ["app.py", "--equity-watchlist-add", "EQUITY:XIST:THYAO"]
+            ):
+                run_cli()
+            assert "Added EQUITY:XIST:THYAO" in capsys.readouterr().out
+
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-list"]):
+                run_cli()
+            assert "EQUITY:XIST:THYAO" in capsys.readouterr().out
+
+            with patch.object(
+                sys, "argv", ["app.py", "--equity-watchlist-remove", "EQUITY:XIST:THYAO"]
+            ):
+                run_cli()
+            assert "Removed EQUITY:XIST:THYAO" in capsys.readouterr().out
+
+    def test_watchlist_mode_does_not_enter_trading_market_data_or_reporting_paths(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        with patch.object(sys, "argv", ["app.py", "--equity-watchlist-list"]):
+            with patch("trade_tool.cli.TradeExecutor") as executor:
+                with patch("trade_tool.cli.SentimentAnalyzer") as sentiment:
+                    with patch("trade_tool.cli.MarketDataService") as service:
+                        with patch(
+                            "trade_tool.cli.build_application_market_data_service"
+                        ) as build_service:
+                            with patch("trade_tool.cli.run_scan") as scan:
+                                with patch("trade_tool.cli.run_instrument_scan") as inst_scan:
+                                    with patch(
+                                        "trade_tool.cli.gather_sentiment"
+                                    ) as gather:
+                                        with patch(
+                                            "trade_tool.cli.evaluate_and_trade_all"
+                                        ) as evaluate:
+                                            with patch(
+                                                "trade_tool.cli.print_eod_report_to_console"
+                                            ) as report:
+                                                with patch(
+                                                    "trade_tool.reporting.generate_report"
+                                                ) as generate_report:
+                                                    run_cli()
+
+        executor.assert_not_called()
+        sentiment.assert_not_called()
+        service.assert_not_called()
+        build_service.assert_not_called()
+        scan.assert_not_called()
+        inst_scan.assert_not_called()
+        gather.assert_not_called()
+        evaluate.assert_not_called()
+        report.assert_not_called()
+        generate_report.assert_not_called()
+        assert not (tmp_path / "trades.json").exists()

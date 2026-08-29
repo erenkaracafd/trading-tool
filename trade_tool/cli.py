@@ -42,15 +42,26 @@ def _sanitize_cli_error(error: object, api_key: str) -> str:
     return message
 
 
-def _run_equity_search(parser: argparse.ArgumentParser, args) -> None:
-    """Run the isolated, read-only equity discovery mode."""
-    query = args.equity_search
-    if not query.strip():
-        parser.error("--equity-search QUERY must not be blank")
+_ALL_EQUITY_FLAGS = (
+    ("--equity-search", "equity_search"),
+    ("--equity-analyze", "equity_analyze"),
+    ("--equity-watchlist-list", "equity_watchlist_list"),
+    ("--equity-watchlist-add", "equity_watchlist_add"),
+    ("--equity-watchlist-remove", "equity_watchlist_remove"),
+)
 
+
+def _check_equity_conflicts(
+    parser: argparse.ArgumentParser, args, active_flag: str
+) -> None:
+    """Ensure equity actions are mutually exclusive with legacy and other equity flags."""
     conflicts = []
-    if getattr(args, "equity_analyze", None) is not None:
-        conflicts.append("--equity-analyze")
+    for flag_cli, attr in _ALL_EQUITY_FLAGS:
+        if flag_cli == active_flag:
+            continue
+        val = getattr(args, attr, None)
+        if val is not None and val is not False:
+            conflicts.append(flag_cli)
     if args.loop:
         conflicts.append("--loop")
     if args.report:
@@ -67,8 +78,17 @@ def _run_equity_search(parser: argparse.ArgumentParser, args) -> None:
         conflicts.append("--limit")
     if conflicts:
         parser.error(
-            "--equity-search cannot be combined with " + ", ".join(conflicts)
+            f"{active_flag} cannot be combined with " + ", ".join(conflicts)
         )
+
+
+def _run_equity_search(parser: argparse.ArgumentParser, args) -> None:
+    """Run the isolated, read-only equity discovery mode."""
+    query = args.equity_search
+    if not query.strip():
+        parser.error("--equity-search QUERY must not be blank")
+
+    _check_equity_conflicts(parser, args, "--equity-search")
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "")
     if not api_key.strip():
@@ -117,27 +137,7 @@ def _run_equity_analyze(parser: argparse.ArgumentParser, args) -> None:
     if not canonical_id.strip():
         parser.error("--equity-analyze CANONICAL_ID must not be blank")
 
-    conflicts = []
-    if getattr(args, "equity_search", None) is not None:
-        conflicts.append("--equity-search")
-    if args.loop:
-        conflicts.append("--loop")
-    if args.report:
-        conflicts.append("--report")
-    if args.reset:
-        conflicts.append("--reset")
-    if args.no_sentiment:
-        conflicts.append("--no-sentiment")
-    if args.symbols != WATCHLIST:
-        conflicts.append("--symbols")
-    if args.timeframe != DEFAULT_TIMEFRAME:
-        conflicts.append("--timeframe")
-    if args.limit != DEFAULT_LIMIT:
-        conflicts.append("--limit")
-    if conflicts:
-        parser.error(
-            "--equity-analyze cannot be combined with " + ", ".join(conflicts)
-        )
+    _check_equity_conflicts(parser, args, "--equity-analyze")
 
     api_key = os.environ.get("TWELVE_DATA_API_KEY", "")
     if not api_key.strip():
@@ -210,6 +210,78 @@ def _run_equity_analyze(parser: argparse.ArgumentParser, args) -> None:
     )
 
 
+def _run_equity_watchlist_list(parser: argparse.ArgumentParser, args) -> None:
+    """Run the isolated, read-only equity watchlist listing mode."""
+    _check_equity_conflicts(parser, args, "--equity-watchlist-list")
+
+    from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+    try:
+        store = WatchlistStore()
+        entries = store.load()
+    except WatchlistStoreError as exc:
+        parser.error(f"could not load equity watchlist: {exc}")
+
+    if not entries:
+        print("Equity watchlist is empty.")
+        return
+
+    for cid in entries:
+        print(cid)
+
+
+def _run_equity_watchlist_add(parser: argparse.ArgumentParser, args) -> None:
+    """Run the isolated equity watchlist addition mode."""
+    canonical_id = args.equity_watchlist_add
+    if not canonical_id.strip():
+        parser.error("--equity-watchlist-add CANONICAL_ID must not be blank")
+
+    _check_equity_conflicts(parser, args, "--equity-watchlist-add")
+
+    try:
+        instrument = instrument_from_canonical_id(canonical_id)
+    except (ValueError, TypeError) as exc:
+        parser.error(f"invalid canonical ID: {exc}")
+
+    if (
+        instrument.asset_class != AssetClass.EQUITY
+        or instrument.venue not in ("XIST", "XNAS", "XNYS")
+    ):
+        parser.error(
+            f"unsupported instrument {canonical_id}: "
+            "--equity-watchlist-add supports only EQUITY instruments on XIST, XNAS, and XNYS"
+        )
+
+    from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+    try:
+        store = WatchlistStore()
+        store.add(instrument.canonical_id)
+    except WatchlistStoreError as exc:
+        parser.error(f"could not add {canonical_id} to equity watchlist: {exc}")
+
+    print(f"Added {instrument.canonical_id} to the equity watchlist.")
+
+
+def _run_equity_watchlist_remove(parser: argparse.ArgumentParser, args) -> None:
+    """Run the isolated equity watchlist removal mode."""
+    canonical_id = args.equity_watchlist_remove
+    if not canonical_id.strip():
+        parser.error("--equity-watchlist-remove CANONICAL_ID must not be blank")
+
+    _check_equity_conflicts(parser, args, "--equity-watchlist-remove")
+
+    from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
+
+    try:
+        store = WatchlistStore()
+        store.remove(canonical_id)
+    except WatchlistStoreError as exc:
+        parser.error(f"could not remove {canonical_id} from equity watchlist: {exc}")
+
+    print(f"Removed {canonical_id} from the equity watchlist.")
+
+
 def run_cli() -> None:
     parser = argparse.ArgumentParser(description="Trade Tool — multi-asset long/short terminal mode")
     parser.add_argument("--symbols", nargs="+", default=WATCHLIST, help="Symbols to scan")
@@ -229,6 +301,21 @@ def run_cli() -> None:
         metavar="CANONICAL_ID",
         help="Analyze one equity instrument and exit (requires TWELVE_DATA_API_KEY)",
     )
+    parser.add_argument(
+        "--equity-watchlist-list",
+        action="store_true",
+        help="List saved canonical equity IDs in the watchlist and exit",
+    )
+    parser.add_argument(
+        "--equity-watchlist-add",
+        metavar="CANONICAL_ID",
+        help="Add one canonical equity ID to the watchlist and exit",
+    )
+    parser.add_argument(
+        "--equity-watchlist-remove",
+        metavar="CANONICAL_ID",
+        help="Remove one canonical equity ID from the watchlist and exit",
+    )
     args = parser.parse_args()
 
     if args.equity_search is not None:
@@ -237,6 +324,18 @@ def run_cli() -> None:
 
     if args.equity_analyze is not None:
         _run_equity_analyze(parser, args)
+        return
+
+    if args.equity_watchlist_list:
+        _run_equity_watchlist_list(parser, args)
+        return
+
+    if args.equity_watchlist_add is not None:
+        _run_equity_watchlist_add(parser, args)
+        return
+
+    if args.equity_watchlist_remove is not None:
+        _run_equity_watchlist_remove(parser, args)
         return
 
     cfg = StrategyConfig()
