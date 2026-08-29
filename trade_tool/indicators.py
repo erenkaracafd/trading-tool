@@ -59,6 +59,60 @@ class TechnicalIndicators:
         readiness; there is no look-ahead (row N uses only rows through N)."""
         return df[column].rolling(window=period, min_periods=period).count() >= period
 
+    @staticmethod
+    def true_range(df: pd.DataFrame, high_col: str = "high", low_col: str = "low",
+                   close_col: str = "close") -> pd.Series:
+        """True Range (TR):
+        TR = max(high - low, abs(high - prev_close), abs(low - prev_close)).
+        For the first row (no prev_close), returns high - low.
+        """
+        high = df[high_col]
+        low = df[low_col]
+        close = df[close_col]
+        prev_close = close.shift(1)
+        tr1 = high - low
+        tr2 = (high - prev_close).abs()
+        tr3 = (low - prev_close).abs()
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        return tr.fillna(tr1)
+
+    @classmethod
+    def atr(cls, df: pd.DataFrame, period: int = 14, high_col: str = "high",
+            low_col: str = "low", close_col: str = "close") -> pd.Series:
+        """Average True Range (ATR) using Wilder's exponential smoothing (alpha=1/period)."""
+        tr = cls.true_range(df, high_col=high_col, low_col=low_col, close_col=close_col)
+        return tr.ewm(alpha=1 / period, min_periods=1, adjust=False).mean()
+
+    @classmethod
+    def atr_pct(cls, df: pd.DataFrame, period: int = 14, high_col: str = "high",
+                low_col: str = "low", close_col: str = "close") -> pd.Series:
+        """ATR as a percentage of current close: (ATR / close) * 100.0."""
+        atr_val = cls.atr(df, period=period, high_col=high_col, low_col=low_col, close_col=close_col)
+        close = df[close_col].replace(0, np.nan)
+        pct = (atr_val / close) * 100.0
+        return pct.fillna(0.0)
+
+    @staticmethod
+    def volume_sma(df: pd.DataFrame, period: int = 20, volume_col: str = "volume") -> pd.Series:
+        """Rolling mean volume over `period` periods (min_periods=1)."""
+        if volume_col not in df.columns:
+            return pd.Series(0.0, index=df.index)
+        return df[volume_col].rolling(window=period, min_periods=1).mean()
+
+    @classmethod
+    def relative_volume(cls, df: pd.DataFrame, period: int = 20, volume_col: str = "volume") -> pd.Series:
+        """Relative Volume (RVOL): current volume divided by volume SMA.
+
+        Returns 1.0 when volume is zero, missing, or matches the average.
+        """
+        if volume_col not in df.columns:
+            return pd.Series(1.0, index=df.index)
+        vol = df[volume_col]
+        avg_vol = cls.volume_sma(df, period=period, volume_col=volume_col)
+        denom = avg_vol.replace(0, np.nan)
+        rvol = vol / denom
+        return rvol.fillna(1.0)
+
     @classmethod
     def apply_all(cls, df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
         out = df.copy()
@@ -69,4 +123,12 @@ class TechnicalIndicators:
         out["macd_hist"] = hist
         out["sma200"] = cls.sma(out, cfg.sma_period)
         out["sma_ready"] = cls.sma_ready(out, cfg.sma_period)
+
+        # Phase 2C deterministic features (observational)
+        if "high" in out.columns and "low" in out.columns and "close" in out.columns:
+            out["atr"] = cls.atr(out, period=14)
+            out["atr_pct"] = cls.atr_pct(out, period=14)
+        if "volume" in out.columns:
+            out["vol_sma20"] = cls.volume_sma(out, period=20)
+            out["rvol"] = cls.relative_volume(out, period=20)
         return out
