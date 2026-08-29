@@ -1,24 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `634fbaf` after PR #73 merged issue #72
-(CLI equity watchlist daily scan). Phase 2B1 (issue #42),
-Phase 2B2 initial (issue #43), Phase 2B3 pipeline retry semantics (issue #48),
-Phase 2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness
-(issue #50), and the issue #60 workflow checkpoint are merged. Phase 2A9A
-direct searched-equity analysis (issue #62), Phase 2A9B bounded Streamlit equity
-scan-universe selection (issue #64), Phase 2A10A explicit CLI equity
-discovery (issue #65), Phase 2A10B one-instrument CLI equity daily
-analysis (issue #66), Phase 2A10C CLI equity watchlist management
-(issue #70), and Phase 2A10D CLI equity watchlist daily scan (issue #72) are merged.
-Phase 2B2 remainder (issue #74) is implemented by the current `issue-74-phase-2b2-remainder` branch.
+**Base commit:** `main` at `f55172e` after PR #75 merged issue #74
+(Phase 2B2 remainder). Phase 2B1 (issue #42), Phase 2B2 (issues #43 and #74),
+Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4 reporting semantics
+(issue #49), Phase 2B5B market-data freshness (issue #50), and the issue #60
+workflow checkpoint are merged. Phase 2A9A direct searched-equity analysis
+(issue #62), Phase 2A9B bounded Streamlit equity scan-universe selection
+(issue #64), Phase 2A10A explicit CLI equity discovery (issue #65), Phase 2A10B
+one-instrument CLI equity daily analysis (issue #66), Phase 2A10C CLI equity
+watchlist management (issue #70), and Phase 2A10D CLI equity watchlist daily
+scan (issue #72) are merged.
+Phase 2B6 concurrent state safety (issue #76) is implemented by the current `issue-76-phase-2b6-concurrent-safety` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #74 baseline: focused persistence suite **49 tests
-  passing** and full offline/deterministic suite **1850 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1849 tests
+- Measured post-change issue #76 baseline: focused persistence suite **52 tests
+  passing** and full offline/deterministic suite **1853 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1850 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -479,9 +479,29 @@ radar's display-only freshness observability:
   full offline suite **1711 tests passing**. Protected `trades.json` retains
   the SHA-256 recorded above.
 
-Phase 2B is **not complete**: remaining Streamlit session-state/rerun semantics
-beyond the already delivered report-session boundary and freshness display,
-plus Phase 2B6 concurrent state safety, remain outstanding.
+## Phase 2B6 — Concurrent state safety (issue #76)
+
+Implemented on the `issue-76-phase-2b6-concurrent-safety` branch (issue #76).
+Scope is **concurrent state safety and atomic persistence only** (ARCHITECTURE.md §17 2B6):
+
+- `TradeExecutor` wraps mutating portfolio actions (`open_position`,
+  `close_position`, `reset`) with an atomic cross-platform `FileLock`
+  (`storage_path.lock`) combined with thread synchronization locks.
+- Under exclusive lock, `TradeExecutor` re-synchronizes its in-memory portfolio,
+  cash balance, trade log, and ID counters with the latest on-disk state prior to
+  validating cash/position capacity and executing trades, eliminating the
+  last-writer-wins race between concurrent CLI processes and Streamlit web
+  sessions without adding an external database (BUGS.md D8, P2).
+- If cash or position capacity is exhausted upon reloading fresh state, the
+  operation fails closed gracefully (returns `None` without mutating or saving).
+- Measured post-change baseline: focused persistence suite **52 tests passing**;
+  full offline suite **1853 tests passing**. Protected `trades.json` retains the
+  exact SHA-256 recorded above.
+- `BUGS.md` D8 and P2 are marked FIXED with evidence.
+
+Phase 2B core and technical debt items are **completed**; remaining Streamlit
+session-state/rerun hardening beyond the delivered report-session boundary and
+freshness display remains available as roadmap refinements.
 
 ## Known outstanding Phase 2A work
 

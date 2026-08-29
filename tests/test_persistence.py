@@ -710,14 +710,11 @@ class TestCounterRestoration:
         assert len(trade_ids) == len(set(trade_ids))  # no trade ID reused
 
 
-class TestConcurrentWriters:
-    """Characterize concurrent access to trades.json — last writer wins."""
+class TestConcurrentSafety:
+    """Verify concurrent access to trades.json is serialized and safe without race conditions."""
 
-    def test_concurrent_writers_last_wins(self, config, tmp_path):
-        """Two executors sharing a file: the second save overwrites the first.
-
-        This is not a test of correctness — it documents the current risk.
-        """
+    def test_concurrent_open_positions_both_preserved(self, config, tmp_path):
+        """Two executors sharing a file: both open positions succeed and are preserved."""
         path = str(tmp_path / "trades.json")
 
         ex_a = TradeExecutor(config, storage_path=path, live=False)
@@ -725,24 +722,95 @@ class TestConcurrentWriters:
 
         from tests.conftest import _make_row
 
-        # Both open positions on different symbols
         row_a = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
-        ex_a.open_position("BTC/USDT", "LONG", 100.0, row_a, note="A")
+        t_a = ex_a.open_position("BTC/USDT", "LONG", 100.0, row_a, note="A")
+        assert t_a is not None
 
         row_b = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
-        ex_b.open_position("ETH/USDT", "LONG", 100.0, row_b, note="B")
+        t_b = ex_b.open_position("ETH/USDT", "LONG", 100.0, row_b, note="B")
+        assert t_b is not None
 
-        # ex_b's save overwrites ex_a's state on disk
-        # Now reload: only ETH/USDT survives from B's perspective
+        # Both positions survive in on-disk state
         ex_c = TradeExecutor(config, storage_path=path, live=False)
-        holding = []
-        for sym in ("BTC/USDT", "ETH/USDT"):
-            if ex_c.portfolio.is_holding(sym):
-                holding.append(sym)
+        assert ex_c.portfolio.is_holding("BTC/USDT")
+        assert ex_c.portfolio.is_holding("ETH/USDT")
 
-        # B wrote last, so only B's position survives
-        assert "BTC/USDT" not in holding, (
-            "ex_a's position was overwritten by ex_b's save — this is the known "
-            "last-writer-wins behavior for concurrent access"
-        )
-        assert "ETH/USDT" in holding
+        # Cash deducted for both trades ($1000 - 250 - 250 = $500)
+        expected_cash = config.initial_cash - 2 * config.allocation_per_trade
+        assert abs(ex_c.portfolio.cash - expected_cash) < 1e-6
+
+        # Both trades are logged with unique collision-free IDs
+        assert len(ex_c.trade_log) == 2
+        trade_ids = [t.id for t in ex_c.trade_log]
+        position_ids = [t.position_id for t in ex_c.trade_log]
+        assert len(set(trade_ids)) == 2
+        assert len(set(position_ids)) == 2
+
+    def test_concurrent_position_cap_respected(self, config, tmp_path):
+        """When max_concurrent_positions is reached by one executor, another cannot open."""
+        config.max_concurrent_positions = 1
+        path = str(tmp_path / "trades.json")
+
+        ex_a = TradeExecutor(config, storage_path=path, live=False)
+        ex_b = TradeExecutor(config, storage_path=path, live=False)
+
+        from tests.conftest import _make_row
+        row = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+
+        t_a = ex_a.open_position("BTC/USDT", "LONG", 100.0, row, note="A")
+        assert t_a is not None
+
+        # ex_b attempts to open second position: blocked by position cap upon lock reload
+        t_b = ex_b.open_position("ETH/USDT", "LONG", 100.0, row, note="B")
+        assert t_b is None
+
+        ex_c = TradeExecutor(config, storage_path=path, live=False)
+        assert ex_c.portfolio.is_holding("BTC/USDT")
+        assert not ex_c.portfolio.is_holding("ETH/USDT")
+        assert len(ex_c.trade_log) == 1
+
+    def test_concurrent_cash_limit_respected(self, config, tmp_path):
+        """When shared cash is exhausted by one executor, another cannot overdraft."""
+        config.initial_cash = 250.0
+        config.allocation_per_trade = 250.0
+        path = str(tmp_path / "trades.json")
+
+        ex_a = TradeExecutor(config, storage_path=path, live=False)
+        ex_b = TradeExecutor(config, storage_path=path, live=False)
+
+        from tests.conftest import _make_row
+        row = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+
+        t_a = ex_a.open_position("BTC/USDT", "LONG", 100.0, row, note="A")
+        assert t_a is not None
+
+        # ex_b attempts to open second position: blocked by insufficient cash
+        t_b = ex_b.open_position("ETH/USDT", "LONG", 100.0, row, note="B")
+        assert t_b is None
+
+        ex_c = TradeExecutor(config, storage_path=path, live=False)
+        assert ex_c.portfolio.cash == 0.0
+        assert len(ex_c.trade_log) == 1
+
+    def test_concurrent_close_position_syncs_proceeds(self, config, tmp_path):
+        """Closing a position from one executor correctly credits proceeds to shared portfolio."""
+        path = str(tmp_path / "trades.json")
+
+        ex_a = TradeExecutor(config, storage_path=path, live=False)
+        ex_b = TradeExecutor(config, storage_path=path, live=False)
+
+        from tests.conftest import _make_row
+        row_open = _make_row(close=100.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+        ex_a.open_position("BTC/USDT", "LONG", 100.0, row_open, note="A")
+
+        row_close = _make_row(close=110.0, rsi=70.0, macd=1.0, macd_signal=0.5, sma200=95.0)
+        # ex_b closes BTC/USDT at profit (+10%)
+        close_trade = ex_b.close_position("BTC/USDT", 110.0, row_close, note="B close")
+        assert close_trade is not None
+        assert close_trade.pnl_pct == 10.0
+
+        ex_c = TradeExecutor(config, storage_path=path, live=False)
+        assert not ex_c.portfolio.is_holding("BTC/USDT")
+        # $1000 initial - 250 margin + 275 proceeds = $1025
+        assert abs(ex_c.portfolio.cash - 1025.0) < 1e-6
+        assert len(ex_c.trade_log) == 2
