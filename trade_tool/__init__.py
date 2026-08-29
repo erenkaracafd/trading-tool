@@ -22,6 +22,7 @@ from trade_tool.reporting import (  # noqa: F401
 )
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment  # noqa: F401
 from trade_tool.risk import (  # noqa: F401
+    PortfolioRiskState,
     PositionSizingResult,
     RiskConfig,
     RiskDecision,
@@ -29,6 +30,8 @@ from trade_tool.risk import (  # noqa: F401
     StopLevels,
     calculate_atr_stop_levels,
     calculate_risk_budget_sizing,
+    evaluate_portfolio_risk_state,
+    validate_new_position_risk,
 )
 from trade_tool.scanner import (  # noqa: F401
     ScanCandidate,

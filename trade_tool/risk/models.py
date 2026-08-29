@@ -19,12 +19,18 @@ class RiskReason(str, Enum):
     OK = "OK"
     REDUCED_BY_AVAILABLE_CASH = "REDUCED_BY_AVAILABLE_CASH"
     REDUCED_BY_MAX_ALLOCATION = "REDUCED_BY_MAX_ALLOCATION"
+    REDUCED_BY_PORTFOLIO_RISK_CAP = "REDUCED_BY_PORTFOLIO_RISK_CAP"
+    REDUCED_BY_EXPOSURE_CAP = "REDUCED_BY_EXPOSURE_CAP"
     BLOCK_INSUFFICIENT_CASH = "BLOCK_INSUFFICIENT_CASH"
     BLOCK_INVALID_PRICE = "BLOCK_INVALID_PRICE"
     BLOCK_INVALID_ATR = "BLOCK_INVALID_ATR"
     BLOCK_INVALID_SIDE = "BLOCK_INVALID_SIDE"
     BLOCK_RR_TOO_LOW = "BLOCK_RR_TOO_LOW"
     BLOCK_STOP_OUT_OF_BOUNDS = "BLOCK_STOP_OUT_OF_BOUNDS"
+    BLOCK_DAILY_LOSS_EXCEEDED = "BLOCK_DAILY_LOSS_EXCEEDED"
+    BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED = "BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED"
+    BLOCK_GROSS_EXPOSURE_EXCEEDED = "BLOCK_GROSS_EXPOSURE_EXCEEDED"
+    BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED = "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED"
 
 
 @dataclass(frozen=True)
@@ -76,4 +82,41 @@ class PositionSizingResult:
             "risk_amount": self.risk_amount,
             "risk_pct": self.risk_pct,
             "reasons": list(self.reasons),
+        }
+
+
+@dataclass(frozen=True)
+class PortfolioRiskState:
+    """Consolidated snapshot of portfolio risk and exposure metrics."""
+    portfolio_cash: float
+    total_equity: float
+    open_margin: float
+    open_risk_amount: float
+    open_risk_pct: float
+    daily_realized_pnl: float
+    daily_unrealized_pnl: float
+    daily_total_pnl: float
+    daily_loss_pct: float
+    long_exposure: float
+    short_exposure: float
+    gross_exposure: float
+    net_exposure: float
+    active_position_count: int
+
+    def to_dict(self) -> dict:
+        return {
+            "portfolio_cash": self.portfolio_cash,
+            "total_equity": self.total_equity,
+            "open_margin": self.open_margin,
+            "open_risk_amount": self.open_risk_amount,
+            "open_risk_pct": self.open_risk_pct,
+            "daily_realized_pnl": self.daily_realized_pnl,
+            "daily_unrealized_pnl": self.daily_unrealized_pnl,
+            "daily_total_pnl": self.daily_total_pnl,
+            "daily_loss_pct": self.daily_loss_pct,
+            "long_exposure": self.long_exposure,
+            "short_exposure": self.short_exposure,
+            "gross_exposure": self.gross_exposure,
+            "net_exposure": self.net_exposure,
+            "active_position_count": self.active_position_count,
         }
