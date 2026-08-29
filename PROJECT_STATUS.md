@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `84dd483` after PR #93 merged issue #92
-(Unified daily scan hardening). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `786119f` after PR #95 merged issue #94
+(Phase 2D1 risk engine foundation). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -13,18 +13,18 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 (issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), Phase
 2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
-Phase 2C4 candidate ranking UI/CLI integration (issue #88), and Phase 2C completion
-hardening (issues #90, #92) are merged.
-Phase 2D1 risk engine foundation (issue #94) is implemented by the current `issue-94-phase-2d1-risk-models-and-sizing` branch.
+Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
+hardening (issues #90, #92), and Phase 2D1 risk foundation (issue #94) are merged.
+Phase 2D2 portfolio risk constraints (issue #96) is implemented by the current `issue-96-phase-2d2-portfolio-risk-constraints` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #94 baseline: focused risk suite **33 tests
+- Measured post-change issue #96 baseline: focused risk suite **41 tests
   passing**, focused scanner suite **34 tests passing**, focused CLI suite
   **160 tests passing**, focused Streamlit suite **139 tests passing**, and full
-  offline/deterministic suite **1949 tests passing** in the project-local venv.
-  The preceding merged-main baseline was **1916 tests passing**.
+  offline/deterministic suite **1957 tests passing** in the project-local venv.
+  The preceding merged-main baseline was **1949 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -642,6 +642,23 @@ Scope is **pure domain models, ATR-based stop sizing, and risk budget constraint
   * Hides saved equity watchlist selection form when `TWELVE_DATA_API_KEY` is not set, preventing unresolvable equity tickers from entering keyless crypto scans.
 - Measured post-change baseline: focused risk suite **33 tests passing**, focused scanner suite **34 tests passing**,
   focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **1949 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
+
+## Phase 2D2 — Portfolio Risk Constraints & Exposure Limits (issue #96)
+
+Implemented on the `issue-96-phase-2d2-portfolio-risk-constraints` branch (issue #96).
+Scope is **portfolio risk evaluation, daily loss protection, and multi-position exposure limits** (ARCHITECTURE.md §19):
+
+- `trade_tool/risk/config.py`:
+  * Added `max_daily_loss_pct=3.0`, `max_portfolio_risk_pct=6.0`, `max_gross_exposure_pct=100.0`, `max_directional_exposure_pct=75.0`.
+- `trade_tool/risk/models.py`:
+  * Added `PortfolioRiskState` value object.
+  * Added reason codes: `BLOCK_DAILY_LOSS_EXCEEDED`, `BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED`, `BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED`, `BLOCK_GROSS_EXPOSURE_EXCEEDED`, `REDUCED_BY_PORTFOLIO_RISK_CAP`, `REDUCED_BY_EXPOSURE_CAP`.
+- `trade_tool/risk/portfolio.py`:
+  * `evaluate_portfolio_risk_state(...)`: Evaluates mark-to-market equity, open risk, same-day realized+unrealized loss %, and directional/gross exposures across active positions.
+  * `validate_new_position_risk(...)`: Enforces daily loss kill switch, gross exposure cap, portfolio open risk cap, and directional imbalance limit.
+- Measured post-change baseline: focused risk suite **41 tests passing**, focused scanner suite **34 tests passing**,
+  focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **1957 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).

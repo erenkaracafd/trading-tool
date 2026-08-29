@@ -309,3 +309,304 @@ class TestRiskDomainModels:
         assert d["margin"] == 1000.0
         assert d["stop_levels"] is None
         assert d["reasons"] == ["OK"]
+
+    def test_portfolio_risk_state_serialization(self):
+        from trade_tool.risk.models import PortfolioRiskState
+
+        state = PortfolioRiskState(
+            portfolio_cash=5000.0,
+            total_equity=10000.0,
+            open_margin=5000.0,
+            open_risk_amount=200.0,
+            open_risk_pct=2.0,
+            daily_realized_pnl=-50.0,
+            daily_unrealized_pnl=50.0,
+            daily_total_pnl=0.0,
+            daily_loss_pct=0.0,
+            long_exposure=3000.0,
+            short_exposure=2000.0,
+            gross_exposure=5000.0,
+            net_exposure=1000.0,
+            active_position_count=2,
+        )
+        d = state.to_dict()
+        assert d["portfolio_cash"] == 5000.0
+        assert d["total_equity"] == 10000.0
+        assert d["gross_exposure"] == 5000.0
+        assert d["net_exposure"] == 1000.0
+        assert d["active_position_count"] == 2
+
+
+class TestPortfolioRiskEvaluation:
+    """Unit tests for evaluate_portfolio_risk_state."""
+
+    def test_empty_portfolio_evaluation(self):
+        from trade_tool.models import Portfolio
+        from trade_tool.risk.portfolio import evaluate_portfolio_risk_state
+
+        port = Portfolio(cash=10000.0, active_positions={})
+        state = evaluate_portfolio_risk_state(port)
+
+        assert state.portfolio_cash == 10000.0
+        assert state.total_equity == 10000.0
+        assert state.open_margin == 0.0
+        assert state.open_risk_amount == 0.0
+        assert state.daily_total_pnl == 0.0
+        assert state.daily_loss_pct == 0.0
+        assert state.gross_exposure == 0.0
+        assert state.net_exposure == 0.0
+        assert state.active_position_count == 0
+
+    def test_active_positions_and_unrealized_pnl(self):
+        from trade_tool.models import Portfolio, PositionRecord
+        from trade_tool.risk.portfolio import evaluate_portfolio_risk_state
+
+        pos_long = PositionRecord.from_dict({
+            "symbol": "BTC/USDT",
+            "position_side": "LONG",
+            "amount": 0.1,
+            "entry_price": 50000.0,
+            "margin": 5000.0,
+            "position_id": 1,
+            "entry_time": "2026-08-30T00:00:00Z",
+        })
+        pos_short = PositionRecord.from_dict({
+            "symbol": "ETH/USDT",
+            "position_side": "SHORT",
+            "amount": 1.0,
+            "entry_price": 3000.0,
+            "margin": 3000.0,
+            "position_id": 2,
+            "entry_time": "2026-08-30T00:00:00Z",
+        })
+        port = Portfolio(
+            cash=2000.0,
+            active_positions={"BTC/USDT": pos_long, "ETH/USDT": pos_short},
+        )
+        # BTC up 2000 (0.1 * 2000 = +200), ETH down 100 (1.0 * (3000 - 2900) = +100)
+        prices = {"BTC/USDT": 52000.0, "ETH/USDT": 2900.0}
+        state = evaluate_portfolio_risk_state(port, current_prices=prices)
+
+        assert state.portfolio_cash == 2000.0
+        assert state.open_margin == 8000.0
+        assert state.daily_unrealized_pnl == 300.0
+        assert state.total_equity == 10300.0  # 2000 cash + 8000 margin + 300 pnl
+        assert state.long_exposure == 5000.0
+        assert state.short_exposure == 3000.0
+        assert state.gross_exposure == 8000.0
+        assert state.net_exposure == 2000.0
+        assert state.daily_loss_pct == 0.0  # In profit
+
+    def test_daily_loss_percentage_calculation(self):
+        from trade_tool.models import Portfolio, PositionRecord, TradeRecord
+        from trade_tool.risk.portfolio import evaluate_portfolio_risk_state
+
+        # Closed trade with 200 loss today
+        closed_trade = TradeRecord.from_dict({
+            "id": 1,
+            "position_id": 1,
+            "side": "CLOSE",
+            "position_side": "LONG",
+            "reason": "STOP_LOSS",
+            "symbol": "SOL/USDT",
+            "amount": 10.0,
+            "price": 90.0,
+            "entry_price": 100.0,
+            "pnl_pct": -10.0,  # 10 * 100 = 1000 margin, -10% = -100 (or pnl=-200)
+        })
+        closed_trade.pnl = -200.0  # Explicit realized pnl
+
+        # Open position with 100 unrealized loss
+        pos = PositionRecord.from_dict({
+            "symbol": "BTC/USDT",
+            "position_side": "LONG",
+            "amount": 0.1,
+            "entry_price": 50000.0,
+            "margin": 5000.0,
+            "position_id": 2,
+            "entry_time": "2026-08-30T00:00:00Z",
+        })
+        port = Portfolio(cash=4800.0, active_positions={"BTC/USDT": pos})
+        # BTC at 49000 -> 0.1 * (49000 - 50000) = -100 unrealized
+        prices = {"BTC/USDT": 49000.0}
+
+        # Starting equity was 10,000 USDT. Total daily loss = 200 (realized) + 100 (unrealized) = 300 USDT (3.0%).
+        state = evaluate_portfolio_risk_state(
+            port,
+            current_prices=prices,
+            closed_trades_today=[closed_trade],
+            starting_day_equity=10000.0,
+        )
+
+        assert state.daily_realized_pnl == -200.0
+        assert state.daily_unrealized_pnl == -100.0
+        assert state.daily_total_pnl == -300.0
+        assert state.daily_loss_pct == 3.0
+        assert state.total_equity == 9700.0  # 4800 cash + 5000 margin - 100 pnl
+
+
+class TestValidateNewPositionRisk:
+    """Unit tests for portfolio-level risk constraint validation."""
+
+    def _make_candidate_sizing(
+        self,
+        decision=RiskDecision.ALLOW,
+        amount=10.0,
+        margin=1000.0,
+        entry_price=100.0,
+        stop_distance=5.0,
+        risk_amount=50.0,
+        risk_pct=0.5,
+    ) -> PositionSizingResult:
+        from trade_tool.risk.models import StopLevels
+
+        levels = StopLevels(
+            entry_price=entry_price,
+            stop_loss_price=entry_price - stop_distance,
+            take_profit_price=entry_price + stop_distance * 2,
+            stop_distance=stop_distance,
+            take_profit_distance=stop_distance * 2,
+            risk_reward_ratio=2.0,
+            stop_distance_pct=(stop_distance / entry_price) * 100,
+            take_profit_pct=(stop_distance * 2 / entry_price) * 100,
+        )
+        return PositionSizingResult(
+            decision=decision,
+            amount=amount,
+            margin=margin,
+            stop_levels=levels,
+            risk_amount=risk_amount,
+            risk_pct=risk_pct,
+            reasons=(RiskReason.OK.value,),
+        )
+
+    def test_daily_loss_limit_kill_switch_blocks_entry(self):
+        from trade_tool.risk.models import PortfolioRiskState
+        from trade_tool.risk.portfolio import validate_new_position_risk
+
+        cfg = RiskConfig(max_daily_loss_pct=3.0)
+        # Portfolio currently has 3.5% daily loss
+        state = PortfolioRiskState(
+            portfolio_cash=9000.0,
+            total_equity=9650.0,
+            open_margin=1000.0,
+            open_risk_amount=20.0,
+            open_risk_pct=0.2,
+            daily_realized_pnl=-350.0,
+            daily_unrealized_pnl=0.0,
+            daily_total_pnl=-350.0,
+            daily_loss_pct=3.5,
+            long_exposure=1000.0,
+            short_exposure=0.0,
+            gross_exposure=1000.0,
+            net_exposure=1000.0,
+            active_position_count=1,
+        )
+        cand = self._make_candidate_sizing()
+        res = validate_new_position_risk(cand, "ETH/USDT", "LONG", state, cfg)
+
+        assert res.decision is RiskDecision.BLOCK
+        assert res.amount == 0.0
+        assert res.margin == 0.0
+        assert res.reasons == (RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,)
+
+    def test_gross_exposure_cap_reduces_position_size(self):
+        from trade_tool.risk.models import PortfolioRiskState
+        from trade_tool.risk.portfolio import validate_new_position_risk
+
+        cfg = RiskConfig(max_gross_exposure_pct=100.0)
+        # Total equity = 10,000. Gross exposure = 9,500. Remaining gross = 500.
+        state = PortfolioRiskState(
+            portfolio_cash=500.0,
+            total_equity=10000.0,
+            open_margin=9500.0,
+            open_risk_amount=190.0,
+            open_risk_pct=1.9,
+            daily_realized_pnl=0.0,
+            daily_unrealized_pnl=0.0,
+            daily_total_pnl=0.0,
+            daily_loss_pct=0.0,
+            long_exposure=5000.0,
+            short_exposure=4500.0,
+            gross_exposure=9500.0,
+            net_exposure=500.0,
+            active_position_count=3,
+        )
+        # Candidate wants 1,000 USDT margin (10 units @ 100 price, 50 risk)
+        cand = self._make_candidate_sizing(margin=1000.0, amount=10.0, risk_amount=50.0)
+        res = validate_new_position_risk(cand, "SOL/USDT", "LONG", state, cfg)
+
+        assert res.decision is RiskDecision.REDUCE
+        assert res.margin == 500.0  # Scaled to available gross capacity
+        assert res.amount == 5.0   # 500 / 100
+        assert res.risk_amount == 25.0  # 5 * 5.0
+        assert res.reasons == (RiskReason.REDUCED_BY_EXPOSURE_CAP.value,)
+
+    def test_portfolio_open_risk_cap_reduces_position_size(self):
+        from trade_tool.risk.models import PortfolioRiskState
+        from trade_tool.risk.portfolio import validate_new_position_risk
+
+        cfg = RiskConfig(max_portfolio_risk_pct=6.0)
+        # Total equity = 10,000 USDT. Max risk = 600 USDT. Current risk = 550 USDT. Remaining risk = 50 USDT.
+        state = PortfolioRiskState(
+            portfolio_cash=5000.0,
+            total_equity=10000.0,
+            open_margin=5000.0,
+            open_risk_amount=550.0,
+            open_risk_pct=5.5,
+            daily_realized_pnl=0.0,
+            daily_unrealized_pnl=0.0,
+            daily_total_pnl=0.0,
+            daily_loss_pct=0.0,
+            long_exposure=2500.0,
+            short_exposure=2500.0,
+            gross_exposure=5000.0,
+            net_exposure=0.0,
+            active_position_count=2,
+        )
+        # Candidate wants 100 USDT risk (amount 20 units @ 100 price, 2000 margin)
+        cand = self._make_candidate_sizing(
+            margin=2000.0, amount=20.0, stop_distance=5.0, risk_amount=100.0
+        )
+        res = validate_new_position_risk(cand, "SOL/USDT", "LONG", state, cfg)
+
+        assert res.decision is RiskDecision.REDUCE
+        assert res.risk_amount == 50.0  # Scaled to remaining 50 USDT risk capacity
+        assert res.amount == 10.0      # 50 / 5.0
+        assert res.margin == 1000.0    # 10 * 100
+        assert res.reasons == (RiskReason.REDUCED_BY_PORTFOLIO_RISK_CAP.value,)
+
+    def test_directional_exposure_imbalance_blocks_entry(self):
+        from trade_tool.risk.models import PortfolioRiskState
+        from trade_tool.risk.portfolio import validate_new_position_risk
+
+        cfg = RiskConfig(max_directional_exposure_pct=75.0)
+        # Total equity = 10,000. Long = 7,000, Short = 0.
+        state = PortfolioRiskState(
+            portfolio_cash=3000.0,
+            total_equity=10000.0,
+            open_margin=7000.0,
+            open_risk_amount=140.0,
+            open_risk_pct=1.4,
+            daily_realized_pnl=0.0,
+            daily_unrealized_pnl=0.0,
+            daily_total_pnl=0.0,
+            daily_loss_pct=0.0,
+            long_exposure=7000.0,
+            short_exposure=0.0,
+            gross_exposure=7000.0,
+            net_exposure=7000.0,
+            active_position_count=2,
+        )
+        # Adding another 1,000 LONG would push net Long to 8,000 (80% > 75% max directional)
+        cand = self._make_candidate_sizing(margin=1000.0, amount=10.0)
+        res = validate_new_position_risk(cand, "SOL/USDT", "LONG", state, cfg)
+
+        assert res.decision is RiskDecision.BLOCK
+        assert res.amount == 0.0
+        assert res.margin == 0.0
+        assert res.reasons == (RiskReason.BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED.value,)
+
+        # But opening a SHORT position (hedging/balancing exposure) is permitted
+        res_short = validate_new_position_risk(cand, "SOL/USDT", "SHORT", state, cfg)
+        assert res_short.decision is RiskDecision.ALLOW
