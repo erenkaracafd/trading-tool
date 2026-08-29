@@ -1644,3 +1644,405 @@ class TestEquityWatchlistMode:
         report.assert_not_called()
         generate_report.assert_not_called()
         assert not (tmp_path / "trades.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A10D — CLI equity watchlist daily scan
+# ---------------------------------------------------------------------------
+
+
+class TestEquityWatchlistScanMode:
+    """Verify CLI equity watchlist daily scan is isolated, multi-instrument, and fail closed."""
+
+    def test_scan_empty_watchlist(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ) as build_service:
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan"
+                    ) as run_scan_mock:
+                        run_cli()
+
+        assert capsys.readouterr().out == "Equity watchlist is empty.\n"
+        build_service.assert_not_called()
+        run_scan_mock.assert_not_called()
+
+    def test_scan_successful_multi_instrument(self, tmp_path, monkeypatch, capsys):
+        from trade_tool.config import DEFAULT_LIMIT, StrategyConfig
+        from trade_tool.instruments import Timeframe, instrument_from_canonical_id
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"])
+
+        df_thyao = _mock_equity_analysis_df()
+        df_aapl = _mock_equity_analysis_df(close=150.25, rsi=65.4, macd=1.5, macd_signal=1.0)
+        service = MagicMock()
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service",
+                    return_value=service,
+                ) as build_service:
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=(
+                            {
+                                "EQUITY:XIST:THYAO": df_thyao,
+                                "EQUITY:XNAS:AAPL": df_aapl,
+                            },
+                            {},
+                        ),
+                    ) as run_scan_mock:
+                        run_cli()
+
+        build_service.assert_called_once_with(twelve_data_api_key="test-secret")
+        run_scan_mock.assert_called_once()
+        call_args = run_scan_mock.call_args[0]
+        assert [inst.canonical_id for inst in call_args[0]] == [
+            "EQUITY:XIST:THYAO",
+            "EQUITY:XNAS:AAPL",
+        ]
+        assert call_args[1] == Timeframe("1d")
+        assert call_args[2] == DEFAULT_LIMIT
+        assert isinstance(call_args[3], StrategyConfig)
+        assert call_args[4] is service
+
+        output = capsys.readouterr().out
+        assert "Canonical ID | Symbol | Venue | Latest Close | RSI (14) | MACD | Signal" in output
+        assert "EQUITY:XIST:THYAO | THYAO | XIST | 150.0 | 45.0 | Bullish | NEUTRAL" in output
+        assert "EQUITY:XNAS:AAPL | AAPL | XNAS | 150.25 | 65.4 | Bullish | NEUTRAL" in output
+
+    def test_scan_distinguishes_same_symbol_different_venues(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XNAS:ABC", "EQUITY:XNYS:ABC"])
+
+        df1 = _mock_equity_analysis_df()
+        df2 = _mock_equity_analysis_df(close=45.5)
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=(
+                            {"EQUITY:XNAS:ABC": df1, "EQUITY:XNYS:ABC": df2},
+                            {},
+                        ),
+                    ):
+                        run_cli()
+
+        output = capsys.readouterr().out
+        assert "EQUITY:XNAS:ABC | ABC | XNAS |" in output
+        assert "EQUITY:XNYS:ABC | ABC | XNYS |" in output
+
+    def test_scan_per_instrument_error_isolation_and_sanitization(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from trade_tool.market_data.provider import MarketDataError
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"])
+
+        df_thyao = _mock_equity_analysis_df()
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "secret-key-xyz"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=(
+                            {"EQUITY:XIST:THYAO": df_thyao},
+                            {
+                                "EQUITY:XNAS:AAPL": MarketDataError(
+                                    "provider error with key secret-key-xyz"
+                                )
+                            },
+                        ),
+                    ):
+                        run_cli()
+
+        output = capsys.readouterr().out
+        assert "EQUITY:XIST:THYAO | THYAO | XIST | 150.0 | 45.0 | Bullish | NEUTRAL" in output
+        assert "EQUITY:XNAS:AAPL | Error: provider error with key [REDACTED]" in output
+        assert "secret-key-xyz" not in output
+
+    def test_scan_skips_unsupported_or_invalid_instruments(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(
+            [
+                "EQUITY:XIST:THYAO",
+                "INVALID:CANONICAL:ID:EXTRA",
+                "CRYPTO:BINANCE:SPOT:BTC-USDT",
+                "EQUITY:LSE:VOD",
+            ]
+        )
+
+        df_thyao = _mock_equity_analysis_df()
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({"EQUITY:XIST:THYAO": df_thyao}, {}),
+                    ) as run_scan_mock:
+                        run_cli()
+
+        run_scan_mock.assert_called_once()
+        scanned_instruments = run_scan_mock.call_args[0][0]
+        assert [inst.canonical_id for inst in scanned_instruments] == [
+            "EQUITY:XIST:THYAO"
+        ]
+
+        output = capsys.readouterr().out
+        assert "Skipping invalid watchlist canonical ID INVALID:CANONICAL:ID:EXTRA" in output
+        assert "Skipping unsupported watchlist instrument: CRYPTO:BINANCE:SPOT:BTC-USDT" in output
+        assert "Skipping unsupported watchlist instrument: EQUITY:LSE:VOD" in output
+        assert "EQUITY:XIST:THYAO | THYAO | XIST | 150.0 | 45.0 | Bullish | NEUTRAL" in output
+
+    def test_scan_no_supported_instruments_remaining(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["CRYPTO:BINANCE:SPOT:BTC-USDT", "EQUITY:LSE:VOD"])
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan"
+                    ) as run_scan_mock:
+                        run_cli()
+
+        run_scan_mock.assert_not_called()
+        output = capsys.readouterr().out
+        assert "No supported equity instruments found in watchlist." in output
+
+    def test_scan_empty_df_reported_as_error(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import pandas as pd
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO"])
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({"EQUITY:XIST:THYAO": pd.DataFrame()}, {}),
+                    ):
+                        run_cli()
+
+        output = capsys.readouterr().out
+        assert "EQUITY:XIST:THYAO | Error: No data returned" in output
+
+    @pytest.mark.parametrize("api_key", ["", "   "])
+    def test_scan_requires_nonblank_api_key(
+        self, api_key, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": api_key},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with pytest.raises(SystemExit) as exc_info:
+                    run_cli()
+
+        assert exc_info.value.code == 2
+        assert "requires a nonblank TWELVE_DATA_API_KEY" in capsys.readouterr().err
+
+    def test_scan_service_level_error_sanitized(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from trade_tool.market_data.provider import MarketDataError
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO"])
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "secret-xyz-123"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        side_effect=MarketDataError("failure with key secret-xyz-123"),
+                    ):
+                        with pytest.raises(SystemExit) as exc_info:
+                            run_cli()
+
+        assert exc_info.value.code == 2
+        err = capsys.readouterr().err
+        assert "equity watchlist scan failed:" in err
+        assert "secret-xyz-123" not in err
+        assert "[REDACTED]" in err
+
+    def test_scan_corrupt_watchlist_fails_closed(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "watchlist.json").write_text(
+            '{"version": 1, "dup": 1, "dup": 2}', encoding="utf-8"
+        )
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with pytest.raises(SystemExit) as exc_info:
+                    run_cli()
+
+        assert exc_info.value.code == 2
+        assert "could not load equity watchlist:" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "conflict_flag, extra",
+        [
+            ("--equity-search", ["AAPL"]),
+            ("--equity-analyze", ["EQUITY:XNAS:AAPL"]),
+            ("--equity-watchlist-list", []),
+            ("--equity-watchlist-add", ["EQUITY:XNAS:AAPL"]),
+            ("--equity-watchlist-remove", ["EQUITY:XNAS:AAPL"]),
+            ("--loop", []),
+            ("--report", []),
+            ("--reset", []),
+            ("--no-sentiment", []),
+            ("--symbols", ["ETH/USDT"]),
+            ("--timeframe", ["4h"]),
+            ("--limit", ["25"]),
+        ],
+    )
+    def test_scan_rejects_conflicting_options(
+        self, conflict_flag, extra, capsys
+    ):
+        with patch.object(
+            sys, "argv", ["app.py", "--equity-watchlist-scan", conflict_flag, *extra]
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_cli()
+
+        assert exc_info.value.code == 2
+        assert conflict_flag in capsys.readouterr().err
+
+    def test_scan_mode_does_not_enter_trading_or_sentiment(
+        self, tmp_path, monkeypatch
+    ):
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO"])
+
+        df_thyao = _mock_equity_analysis_df()
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=({"EQUITY:XIST:THYAO": df_thyao}, {}),
+                    ):
+                        with patch("trade_tool.cli.TradeExecutor") as executor:
+                            with patch("trade_tool.cli.SentimentAnalyzer") as sentiment:
+                                with patch("trade_tool.cli.run_scan") as scan:
+                                    with patch(
+                                        "trade_tool.cli.gather_sentiment"
+                                    ) as gather:
+                                        with patch(
+                                            "trade_tool.cli.evaluate_and_trade_all"
+                                        ) as evaluate:
+                                            with patch(
+                                                "trade_tool.cli.print_eod_report_to_console"
+                                            ) as report:
+                                                with patch(
+                                                    "trade_tool.reporting.generate_report"
+                                                ) as generate_report:
+                                                    run_cli()
+
+        executor.assert_not_called()
+        sentiment.assert_not_called()
+        scan.assert_not_called()
+        gather.assert_not_called()
+        evaluate.assert_not_called()
+        report.assert_not_called()
+        generate_report.assert_not_called()
+        assert not (tmp_path / "trades.json").exists()
