@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `c583d4c` after PR #85 merged issue #84
-(Phase 2C3 hardening). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `ddc7975` after PR #87 merged issue #86
+(Phase 2C3 final hardening). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -12,16 +12,17 @@ Phase 2A9B bounded Streamlit equity scan-universe selection (issue #64), Phase
 equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 (issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), Phase
 2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
-features (issue #80), Phase 2C3 candidate ranking (issue #82), and Phase 2C3 hardening (issue #84) are merged.
-Phase 2C3 final hardening (issue #86) is implemented by the current `issue-86-phase-2c3-final-hardening` branch.
+features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86) are merged.
+Phase 2C4 candidate ranking Streamlit and CLI integration (issue #88) is implemented by the current `issue-88-phase-2c4-scanner-ui-cli-integration` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #86 baseline: focused scanner suite **27 tests
-  passing**, focused indicators suite **44 tests passing**, and full offline/deterministic
-  suite **1890 tests passing** in the project-local venv. The preceding merged-main
-  baseline was **1883 tests passing**.
+- Measured post-change issue #88 baseline: focused scanner suite **27 tests
+  passing**, focused CLI suite **148 tests passing**, focused Streamlit suite
+  **135 tests passing**, and full offline/deterministic suite **1892 tests passing**
+  in the project-local venv. The preceding merged-main baseline was **1890 tests
+  passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -564,6 +565,22 @@ Scope is **deterministic candidate filtering, directional ranking, and pipeline 
 - Measured post-change baseline: focused scanner suite **27 tests passing**, focused indicators suite **44 tests passing**;
   full offline suite **1890 tests passing**. Protected `trades.json` retains the
   exact SHA-256 recorded above.
+
+## Phase 2C4 — Candidate Ranking Streamlit and CLI Integration (issue #88)
+
+Implemented on the `issue-88-phase-2c4-scanner-ui-cli-integration` branch (issue #88).
+Scope is **presentation-layer candidate ranking display only** (ARCHITECTURE.md §18):
+
+- `trade_tool/cli.py` (`_run_equity_watchlist_scan`):
+  * Runs deterministic candidate ranking via `filter_and_rank_candidates(data, top_n=10, use_confirmed=True)`.
+  * Renders a clean `=== Ranked Candidates (Top Setups) ===` console table displaying
+    Rank, Canonical ID, Signal, Score, Close, RSI, RVOL, ATR%, and explanatory Reasons.
+- `trade_tool/streamlit_app.py` (Multi-Market Daily Analysis section):
+  * Renders the `🏆 Ranked Candidates (Top Setups)` table via `st.dataframe()`
+    displaying Rank, Canonical ID, Symbol, Venue, Signal, Score, Close, RSI, RVOL, ATR%, and Reasons.
+- Measured post-change baseline: focused CLI suite **148 tests passing**, focused Streamlit suite
+  **135 tests passing**, focused scanner suite **27 tests passing**; full offline suite **1892 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration

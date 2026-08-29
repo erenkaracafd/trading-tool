@@ -378,6 +378,21 @@ def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
             f"{instrument.venue} | {close_val} | {rsi_val} | {macd_val} | {signal_val}"
         )
 
+    from trade_tool.scanner import filter_and_rank_candidates
+
+    candidates = filter_and_rank_candidates(data, top_n=10, use_confirmed=True)
+    if candidates:
+        print("\n=== Ranked Candidates (Top Setups) ===")
+        print("Rank | Canonical ID | Signal | Score | Close | RSI | RVOL | ATR% | Reasons")
+        for idx, cand in enumerate(candidates, start=1):
+            reasons_str = ", ".join(cand.reasons) if cand.reasons else "None"
+            rvol_str = f"{cand.rvol:.1f}x" if cand.rvol else "1.0x"
+            atr_str = f"{cand.atr_pct:.1f}%" if cand.atr_pct else "0.0%"
+            print(
+                f"{idx} | {cand.canonical_id} | {cand.signal} | {cand.composite_score} | "
+                f"{cand.close:.2f} | {cand.rsi:.1f} | {rvol_str} | {atr_str} | {reasons_str}"
+            )
+
 
 def run_cli() -> None:
     parser = argparse.ArgumentParser(description="Trade Tool — multi-asset long/short terminal mode")

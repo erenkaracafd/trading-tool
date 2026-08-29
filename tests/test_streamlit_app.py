@@ -2316,7 +2316,7 @@ class TestEquityAnalysisBehavior:
         rendered = None
         for c in st.dataframe.call_args_list:
             arg = c[0][0]
-            if isinstance(arg, pd.DataFrame) and "Signal" in arg.columns:
+            if isinstance(arg, pd.DataFrame) and "Latest Close" in arg.columns:
                 rendered = arg
         assert rendered is not None
         assert list(rendered["Canonical ID"]) == [
@@ -2440,3 +2440,38 @@ class TestEquityAnalysisBehavior:
             arg = c[0][0]
             if isinstance(arg, pd.DataFrame):
                 assert "Latest Close" not in arg.columns
+
+    def test_daily_analysis_renders_ranked_candidates_table(
+            self, tmp_path, monkeypatch):
+        """Daily analysis formats and renders ranked candidate setups table with metrics and reasons."""
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+
+        df = _mock_df()
+        # Set long entry on confirmed candle
+        df.loc[df.index[-2], "long_entry"] = True
+        df.loc[df.index[-2], "rsi"] = 30.0
+        df.loc[df.index[-2], "rvol"] = 2.5
+
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(
+            st, go,
+            env=_EQUITY_ENV,
+            run_instrument_scan=({"EQUITY:XNAS:AAPL": df}, {}),
+        )
+
+        subheader_texts = [c[0][0] for c in st.subheader.call_args_list]
+        assert "🏆 Ranked Candidates (Top Setups)" in subheader_texts
+
+        dfs_rendered = [c[0][0] for c in st.dataframe.call_args_list if isinstance(c[0][0], pd.DataFrame)]
+        cand_df = next((df for df in dfs_rendered if "Score" in df.columns), None)
+        assert cand_df is not None
+        assert "Rank" in cand_df.columns
+        assert "Score" in cand_df.columns
+        assert "Reasons" in cand_df.columns
+        assert "Venue" in cand_df.columns
+        assert cand_df.iloc[0]["Canonical ID"] == "EQUITY:XNAS:AAPL"
+        assert cand_df.iloc[0]["Signal"] == "BUY"
+        assert cand_df.iloc[0]["Score"] >= 30.0

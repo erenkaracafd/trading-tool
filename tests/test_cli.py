@@ -1948,6 +1948,48 @@ class TestEquityWatchlistScanMode:
         assert "secret-xyz-123" not in err
         assert "[REDACTED]" in err
 
+    def test_scan_renders_ranked_candidates_table(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Watchlist scan formats and renders ranked candidate setups table."""
+        from trade_tool.watchlists import WatchlistStore
+
+        monkeypatch.chdir(tmp_path)
+        store = WatchlistStore()
+        store.save(["EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"])
+
+        df_thyao = _mock_equity_analysis_df()
+        # Force a long entry on candle -2 for THYAO
+        df_thyao.loc[df_thyao.index[-2], "long_entry"] = True
+        df_thyao.loc[df_thyao.index[-2], "rsi"] = 30.0
+        df_thyao.loc[df_thyao.index[-2], "rvol"] = 2.5
+
+        df_aapl = _mock_equity_analysis_df()
+
+        with patch.dict(
+            "trade_tool.cli.os.environ",
+            {"TWELVE_DATA_API_KEY": "test-secret"},
+            clear=True,
+        ):
+            with patch.object(sys, "argv", ["app.py", "--equity-watchlist-scan"]):
+                with patch(
+                    "trade_tool.cli.build_application_market_data_service"
+                ):
+                    with patch(
+                        "trade_tool.cli.run_instrument_scan",
+                        return_value=(
+                            {"EQUITY:XIST:THYAO": df_thyao, "EQUITY:XNAS:AAPL": df_aapl},
+                            {},
+                        ),
+                    ):
+                        run_cli()
+
+        out = capsys.readouterr().out
+        assert "Canonical ID | Symbol | Venue | Latest Close | RSI (14) | MACD | Signal" in out
+        assert "=== Ranked Candidates (Top Setups) ===" in out
+        assert "Rank | Canonical ID | Signal | Score | Close | RSI | RVOL | ATR% | Reasons" in out
+        assert "1 | EQUITY:XIST:THYAO | BUY" in out
+
     def test_scan_corrupt_watchlist_fails_closed(
         self, tmp_path, monkeypatch, capsys
     ):
