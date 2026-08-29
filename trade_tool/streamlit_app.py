@@ -1096,45 +1096,48 @@ def _render_multi_market_section(st, go, cfg) -> None:
     # The persisted watchlist answers "what I monitor".  This widget answers
     # only "what this request analyzes" and is never written to either state
     # file.  Options retain persisted watchlist order and exact canonical IDs.
-    scan_options = tuple(
-        canonical_id
-        for canonical_id in watchlist_ids
-        if (
-            canonical_id in resolved_by_id
-            and resolved_by_id[canonical_id].asset_class is AssetClass.EQUITY
-            and resolved_by_id[canonical_id].venue in {"XIST", "XNAS", "XNYS"}
+    if equity_enabled:
+        scan_options = tuple(
+            canonical_id
+            for canonical_id in watchlist_ids
+            if (
+                canonical_id in resolved_by_id
+                and resolved_by_id[canonical_id].asset_class is AssetClass.EQUITY
+                and resolved_by_id[canonical_id].venue in {"XIST", "XNAS", "XNYS"}
+            )
         )
-    )
-    previous_scan_options = st.session_state.get(
-        _EQUITY_SCAN_UNIVERSE_OPTIONS_KEY
-    )
-    if (previous_scan_options is not None
-            and tuple(previous_scan_options) != scan_options):
-        # A persisted watchlist change outside this widget can leave Streamlit
-        # holding a value that is no longer a valid option.  Re-initialize to
-        # the truthful default (all currently resolvable IDs).
-        st.session_state.pop(_EQUITY_SCAN_UNIVERSE_WIDGET_KEY, None)
-    st.session_state[_EQUITY_SCAN_UNIVERSE_OPTIONS_KEY] = scan_options
+        previous_scan_options = st.session_state.get(
+            _EQUITY_SCAN_UNIVERSE_OPTIONS_KEY
+        )
+        if (previous_scan_options is not None
+                and tuple(previous_scan_options) != scan_options):
+            # A persisted watchlist change outside this widget can leave Streamlit
+            # holding a value that is no longer a valid option.  Re-initialize to
+            # the truthful default (all currently resolvable IDs).
+            st.session_state.pop(_EQUITY_SCAN_UNIVERSE_WIDGET_KEY, None)
+        st.session_state[_EQUITY_SCAN_UNIVERSE_OPTIONS_KEY] = scan_options
 
-    selected_scan_ids = st.multiselect(
-        "Scan universe (session only)",
-        options=list(scan_options),
-        default=list(scan_options),
-        format_func=lambda cid: _equity_instrument_label(
-            cid, resolved_by_id.get(cid)
-        ),
-        key=_EQUITY_SCAN_UNIVERSE_WIDGET_KEY,
-        help=("Choose which resolvable watchlist equities the next explicit "
-              "daily analysis will scan. This selection is not persisted."),
-    )
-    selected_scan_id_set = set(selected_scan_ids)
-    # Never trust widget return order: deterministically restore persisted
-    # watchlist order and discard values outside the current exact-ID options.
-    selected_scan_ids = tuple(
-        canonical_id
-        for canonical_id in scan_options
-        if canonical_id in selected_scan_id_set
-    )
+        selected_scan_ids = st.multiselect(
+            "Scan universe (session only)",
+            options=list(scan_options),
+            default=list(scan_options),
+            format_func=lambda cid: _equity_instrument_label(
+                cid, resolved_by_id.get(cid)
+            ),
+            key=_EQUITY_SCAN_UNIVERSE_WIDGET_KEY,
+            help=("Choose which resolvable watchlist equities the next explicit "
+                  "daily analysis will scan. This selection is not persisted."),
+        )
+        selected_scan_id_set = set(selected_scan_ids)
+        # Never trust widget return order: deterministically restore persisted
+        # watchlist order and discard values outside the current exact-ID options.
+        selected_scan_ids = tuple(
+            canonical_id
+            for canonical_id in scan_options
+            if canonical_id in selected_scan_id_set
+        )
+    else:
+        selected_scan_ids = ()
 
     # --- explicit daily analysis ------------------------------------------------
     has_scan_targets = bool(selected_scan_ids or include_crypto)
