@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `1e38871` after PR #91 merged issue #90
-(Unified daily scan). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `84dd483` after PR #93 merged issue #92
+(Unified daily scan hardening). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -13,17 +13,18 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 (issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), Phase
 2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
-Phase 2C4 candidate ranking UI/CLI integration (issue #88), and Unified daily cross-asset candidate ranking (issue #90) are merged.
-Unified daily scan hardening (issue #92) is implemented by the current `issue-92-unified-daily-scan-hardening` branch.
+Phase 2C4 candidate ranking UI/CLI integration (issue #88), and Phase 2C completion
+hardening (issues #90, #92) are merged.
+Phase 2D1 risk engine foundation (issue #94) is implemented by the current `issue-94-phase-2d1-risk-models-and-sizing` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #92 baseline: focused scanner suite **34 tests
-  passing**, focused CLI suite **160 tests passing**, focused Streamlit suite
-  **139 tests passing**, and full offline/deterministic suite **1916 tests passing**
-  in the project-local venv. The preceding merged-main baseline was **1900 tests
-  passing**.
+- Measured post-change issue #94 baseline: focused risk suite **33 tests
+  passing**, focused scanner suite **34 tests passing**, focused CLI suite
+  **160 tests passing**, focused Streamlit suite **139 tests passing**, and full
+  offline/deterministic suite **1949 tests passing** in the project-local venv.
+  The preceding merged-main baseline was **1916 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -620,6 +621,27 @@ Hardening scope is **bounded universe enforcement, graceful degradation, and int
 - Phase 2C Completion Status: **Phase 2C current product scope is complete: bounded daily crypto+equity deterministic feature extraction, candidate filtering/ranking, and user-facing unified ranking are implemented.**
 - Measured post-change baseline: focused scanner suite **34 tests passing**, focused CLI suite **160 tests passing**,
   focused Streamlit suite **139 tests passing**, focused indicators suite **44 tests passing**; full offline suite **1916 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
+
+## Phase 2D1 — Risk Engine Foundation & Volatility Sizing (issue #94)
+
+Implemented on the `issue-94-phase-2d1-risk-models-and-sizing` branch (issue #94).
+Scope is **pure domain models, ATR-based stop sizing, and risk budget constraints** (ARCHITECTURE.md §19):
+
+- `trade_tool/risk/models.py`:
+  * `RiskDecision` enum: `ALLOW`, `REDUCE`, `BLOCK`.
+  * `RiskReason` standard reason codes.
+  * `StopLevels` value object: direction-aware stop loss, take profit, distances, percentages, R:R ratio, and clamp indicators.
+  * `PositionSizingResult` value object: decision, amount, margin, stop levels, risk amount, risk percentage, and reasons.
+- `trade_tool/risk/config.py`:
+  * `RiskConfig` dataclass: `max_risk_per_trade_pct=1.0`, `atr_stop_multiplier=2.0`, `take_profit_risk_multiplier=2.0`, `min_stop_distance_pct=0.5`, `max_stop_distance_pct=10.0`, `min_risk_reward_ratio=1.5`.
+- `trade_tool/risk/sizing.py`:
+  * `calculate_atr_stop_levels(...)`: Computes direction-aware ATR stop loss and take profit, strictly clamping distance within `[min_stop_pct, max_stop_pct]`.
+  * `calculate_risk_budget_sizing(...)`: Computes volatility-adjusted position size from portfolio cash and risk percentage. Emits `ALLOW`, `REDUCE` (when margin exceeds cash ceiling), or `BLOCK` (invalid/insufficient inputs or low R:R).
+- `trade_tool/streamlit_app.py`:
+  * Hides saved equity watchlist selection form when `TWELVE_DATA_API_KEY` is not set, preventing unresolvable equity tickers from entering keyless crypto scans.
+- Measured post-change baseline: focused risk suite **33 tests passing**, focused scanner suite **34 tests passing**,
+  focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **1949 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
