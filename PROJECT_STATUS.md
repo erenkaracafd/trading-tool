@@ -1,24 +1,25 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `f5c6309` after PR #77 merged issue #76
-(Phase 2B6 concurrent safety). Phase 2B1 (issue #42), Phase 2B2 (issues #43
-and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4 reporting
-semantics (issue #49), Phase 2B5B market-data freshness (issue #50), Phase 2B6
-concurrent state safety (issue #76), and the issue #60 workflow checkpoint are merged.
-Phase 2A9A direct searched-equity analysis (issue #62), Phase 2A9B bounded Streamlit
-equity scan-universe selection (issue #64), Phase 2A10A explicit CLI equity discovery
-(issue #65), Phase 2A10B one-instrument CLI equity daily analysis (issue #66), Phase
-2A10C CLI equity watchlist management (issue #70), and Phase 2A10D CLI equity watchlist
-daily scan (issue #72) are merged.
-Phase 2C1 volatility and volume indicators (issue #78) is implemented by the current `issue-78-phase-2c1-volatility-volume-indicators` branch.
+**Base commit:** `main` at `f03f378` after PR #79 merged issue #78
+(Phase 2C1 volatility and volume indicators). Phase 2B1 (issue #42), Phase 2B2
+(issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
+reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
+Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
+checkpoint are merged. Phase 2A9A direct searched-equity analysis (issue #62),
+Phase 2A9B bounded Streamlit equity scan-universe selection (issue #64), Phase
+2A10A explicit CLI equity discovery (issue #65), Phase 2A10B one-instrument CLI
+equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
+(issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), and Phase
+2C1 volatility and volume indicators (issue #78) are merged.
+Phase 2C2 trend and market structure features (issue #80) is implemented by the current `issue-80-phase-2c2-trend-structure-features` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #78 baseline: focused indicators suite **40 tests
-  passing** and full offline/deterministic suite **1859 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1853 tests
+- Measured post-change issue #80 baseline: focused indicators suite **44 tests
+  passing** and full offline/deterministic suite **1863 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1859 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -30,9 +31,6 @@ Phase 2C1 volatility and volume indicators (issue #78) is implemented by the cur
 ### Current user-visible application behavior
 
 - The legacy hard-coded Binance crypto panel and the CLI's crypto modes remain
-  unchanged from Phase 1: the CLI (`python app.py`) and the Streamlit crypto
-  radar scan the
-  hard-coded crypto `WATCHLIST` (BTC, ETH, SOL, BNB, XRP, ADA, DOT vs USDT)
   through the Binance-oriented ccxt path: `DataFetcher("binance")` /
   `CcxtCryptoProvider`, routed via `MarketDataService` with
   `DEFAULT_ROUTE_POLICY` (only the `CCXT_BINANCE` provider is registered).
@@ -517,24 +515,25 @@ Scope is **deterministic feature extraction only** (ARCHITECTURE.md §18):
 - Integrated into `apply_all(df, cfg)` to populate observational columns `atr`, `atr_pct`,
   `vol_sma20`, and `rvol` when input OHLCV columns exist.
 - Signal generation and paper trade execution logic remain unchanged and fully backward compatible.
-- Measured post-change baseline: focused indicators suite **40 tests passing**;
-  full offline suite **1859 tests passing**. Protected `trades.json` retains the
+
+## Phase 2C2 — Trend and Market Structure Features (issue #80)
+
+Implemented on the `issue-80-phase-2c2-trend-structure-features` branch (issue #80).
+Scope is **deterministic trend, momentum, and structure feature extraction only** (ARCHITECTURE.md §18):
+
+- `TechnicalIndicators` implements pure, stateless trend and structure features:
+  * `ema(df, period)` computing Exponential Moving Averages (e.g. `ema20`, `ema50`).
+  * `sma_slope(df, period=200, lookback=5)` measuring percentage slope of SMA without lookahead.
+  * `returns(df, periods=1)` measuring percentage returns over `periods` bars.
+  * `recent_high(df, window=20)` and `recent_low(df, window=20)` computing rolling extrema for support/resistance.
+  * `dist_to_recent_high_pct` and `dist_to_recent_low_pct` computing percentage distance from close to support/resistance.
+- Integrated into `apply_all(df, cfg)` to populate observational columns `ema20`, `ema50`,
+  `sma200_slope`, `return_1d`, `recent_high_20`, `recent_low_20`, `dist_to_high_pct`,
+  and `dist_to_low_pct`.
+- Signal generation and paper trade execution logic remain unchanged and fully backward compatible.
+- Measured post-change baseline: focused indicators suite **44 tests passing**;
+  full offline suite **1863 tests passing**. Protected `trades.json` retains the
   exact SHA-256 recorded above.
-
-## Known outstanding Phase 2A work
-
-Phase 2A is **in progress**, not complete. The roadmap sections still open:
-
-- Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
-  universes (the implemented 2A3A–D, 2A7A, 2A7B, 2A7C, 2A8C, 2A9B, 2A10A, 2A10B,
-  2A10C, and 2A10D slices cover routing/service/compatibility wiring, service-level
-  search delegation, the watchlist persistence foundation, the canonical
-  analysis scan foundation, the Streamlit equity slice, its bounded scan
-  universe, CLI explicit equity discovery, CLI single-instrument daily
-  analysis, CLI equity watchlist management, and CLI multi-instrument watchlist
-  daily scanning. Scan-universe selection in the CLI remains open).
-- Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
-  calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
