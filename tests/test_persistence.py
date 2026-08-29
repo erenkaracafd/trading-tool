@@ -173,7 +173,20 @@ class TestSaveAndReload:
             ".tmp should not persist after successful atomic replace"
         )
 
-    def test_stale_tmp_file_overwritten(self, config, tmp_path):
+    def test_stale_tmp_file_cleaned_on_load(self, config, tmp_path):
+        """If a stale .tmp file exists from a prior crash, _load proactively cleans it."""
+        path = str(tmp_path / "trades.json")
+        tmp_path_expected = path + ".tmp"
+
+        # Create a stale .tmp file (simulating crash before os.replace)
+        with open(tmp_path_expected, "w", encoding="utf-8") as f:
+            f.write("stale data")
+
+        # Loading (initialization) should proactively remove the stale .tmp file
+        TradeExecutor(config, storage_path=path, live=False)
+        assert not os.path.exists(tmp_path_expected), "stale .tmp should be cleaned during _load"
+
+    def test_stale_tmp_file_overwritten_on_save(self, config, tmp_path):
         """If a stale .tmp file exists from a prior crash, next _save overwrites it."""
         path = str(tmp_path / "trades.json")
         tmp_path_expected = path + ".tmp"
@@ -211,7 +224,6 @@ class TestCorruptStateRecovery:
         assert len(ex.trade_log) == 0
 
         # Backup should exist
-        import glob
         backups = list(tmp_path.glob("*.corrupt.*.bak"))
         assert len(backups) >= 1, "corrupt backup file should have been created"
 
@@ -299,22 +311,26 @@ class TestCorruptStateRecovery:
         assert ex.next_trade_id == 1
         assert ex.next_position_id == 1
 
-    def test_same_second_backup_collision(self, config, tmp_path):
-        """Two corrupt loads in the same second: backup paths can collide."""
+    def test_same_second_backup_collision_avoidance(self, config, tmp_path):
+        """Two corrupt loads in the same second create distinct backup files without collision."""
         path = str(tmp_path / "trades.json")
 
-        # Write corrupt state
+        # Write corrupt state 1
         with open(path, "w", encoding="utf-8") as f:
-            f.write("corrupt")
+            f.write("corrupt 1")
 
-        # Freeze time so both backups get the same timestamp
-        frozen_time = 1234567890.0
-        with patch.object(time, "time", return_value=frozen_time):
+        # Freeze time so both backups request the exact same timestamp
+        from datetime import datetime, timezone
+        frozen_dt = datetime(2026, 1, 1, 12, 0, 0, 123456, tzinfo=timezone.utc)
+        with patch("trade_tool.execution.datetime") as mock_dt:
+            mock_dt.now.return_value = frozen_dt
+            mock_dt.side_effect = lambda *args, **kw: datetime(*args, **kw)
+
             ex1 = TradeExecutor(config, storage_path=path, live=False)
 
-            # Corrupt it again
+            # Write corrupt state 2
             with open(path, "w", encoding="utf-8") as f:
-                f.write("also corrupt")
+                f.write("corrupt 2")
 
             ex2 = TradeExecutor(config, storage_path=path, live=False)
 
@@ -322,11 +338,11 @@ class TestCorruptStateRecovery:
         assert ex1.portfolio.cash == config.initial_cash
         assert ex2.portfolio.cash == config.initial_cash
 
-        # The second backup attempt: shutil.copy may fail (OSError caught at line 801),
-        # or it overwrites the first backup. Either is acceptable — the key is
-        # that neither crashes.
-        backups = list(tmp_path.glob("*.corrupt.*.bak"))
-        assert len(backups) >= 1, "at least one backup should exist"
+        # Two distinct backup files should exist, neither overwritten
+        backups = sorted(tmp_path.glob("*.corrupt.*.bak"))
+        assert len(backups) == 2, f"expected 2 distinct backup files, found: {backups}"
+        contents = {b.read_text(encoding="utf-8") for b in backups}
+        assert contents == {"corrupt 1", "corrupt 2"}
 
 
 class TestLegacyMigration:

@@ -1,24 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `a8b9feb` after PR #71 merged issue #70
-(CLI equity watchlist management). Phase 2B1 (issue #42),
-Phase 2B2 (issue #43), Phase 2B3 pipeline retry semantics (issue #48), Phase
-2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue
-#50), and the issue #60 workflow checkpoint are merged. Phase 2A9A direct
-searched-equity analysis (issue #62), Phase 2A9B bounded Streamlit equity
+**Base commit:** `main` at `634fbaf` after PR #73 merged issue #72
+(CLI equity watchlist daily scan). Phase 2B1 (issue #42),
+Phase 2B2 initial (issue #43), Phase 2B3 pipeline retry semantics (issue #48),
+Phase 2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness
+(issue #50), and the issue #60 workflow checkpoint are merged. Phase 2A9A
+direct searched-equity analysis (issue #62), Phase 2A9B bounded Streamlit equity
 scan-universe selection (issue #64), Phase 2A10A explicit CLI equity
 discovery (issue #65), Phase 2A10B one-instrument CLI equity daily
-analysis (issue #66), and Phase 2A10C CLI equity watchlist management
-(issue #70) are merged. Phase 2A10D CLI equity watchlist daily scan
-(issue #72) is implemented by the current `issue-72-cli-equity-watchlist-scan` branch.
+analysis (issue #66), Phase 2A10C CLI equity watchlist management
+(issue #70), and Phase 2A10D CLI equity watchlist daily scan (issue #72) are merged.
+Phase 2B2 remainder (issue #74) is implemented by the current `issue-74-phase-2b2-remainder` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #72 baseline: focused CLI suite **147 tests
-  passing** and full offline/deterministic suite **1849 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1825 tests
+- Measured post-change issue #74 baseline: focused persistence suite **49 tests
+  passing** and full offline/deterministic suite **1850 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1849 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -303,43 +303,40 @@ outstanding, as does the §17 2B1 item "measure change in candidate frequency"
 (not in this issue's scope). `BUGS.md` D1/D2 are marked FIXED by this issue
 with evidence.
 
-## Phase 2B2 — Persistence correctness (issue #43)
+## Phase 2B2 — Persistence correctness (issues #43 and #74)
 
-Implemented by the `issue-43-phase-2b2-persistence-correctness` branch
-(issue #43). Scope is **persistence correctness only** — ARCHITECTURE.md §17
-2B2's "handle wrong top-level JSON structures" and "prevent legacy ID
-collisions" items (the "improve backup precision" and "define stale `.tmp`
-behavior" items remain open, as does `BUGS.md` P1):
+Implemented across the `issue-43-phase-2b2-persistence-correctness` branch
+(issue #43) and the `issue-74-phase-2b2-remainder` branch (issue #74). Scope is
+**persistence correctness and debt only** (ARCHITECTURE.md §17 2B2):
 
-- `TradeExecutor._load()` now fails closed on a wrong top-level JSON shape:
+- `TradeExecutor._load()` fails closed on a wrong top-level JSON shape:
   after parsing, the persisted state must be a JSON object before any
   `.get()`; a list, string, number, boolean, or null top level raises a
   classified `ValueError` that enters the existing backup-and-fresh-start
   path (best-effort backup of the original file, warning without
   state-content leakage, fresh paper portfolio, no unhandled exception).
-  `ValueError` and `AttributeError` were added to the caught exceptions so
-  nested malformed shapes rejected by the existing record
-  constructors/operations fail through the same path. The original corrupt
-  file is never overwritten during load; a later explicit save keeps the
-  existing atomic `.tmp` + `os.replace` behavior, and backup-copy failure
-  remains non-fatal.
-- After all loaded records are parsed, `_load()` restores both ID counters
-  collision-free. Valid existing trade IDs are collected from the trade log;
-  valid existing position IDs are collected from active positions and the
-  trade log. A missing counter (legacy state) is inferred as
-  `max(existing) + 1` (or 1 when no IDs exist); a valid but stale counter is
-  advanced deterministically to `max(existing) + 1`; a valid counter already
-  above the observed maximum is preserved; existing record IDs are never
-  renumbered, and OPEN/CLOSE records sharing a position ID count it once.
-  Invalid counters (bool, non-integer, non-positive, null, NaN-like) fail
-  closed as incompatible state rather than being silently coerced. The next
-  open/close after such a load uses and persists the repaired collision-free
-  IDs.
-- No storage redesign, SQLite, file locking, backup-naming change, stale
-  `.tmp` cleanup, trade-economics change, or provider/UI/indicator change was
-  made. Legacy BUY/SELL migration and D9's `last_processed_ts` `or {}`
-  semantics are unchanged. `BUGS.md` B1/D10 are marked FIXED by this issue
-  with evidence.
+  `ValueError` and `AttributeError` are caught so nested malformed shapes
+  fail through the same path. The original corrupt file is never overwritten
+  during load; a later explicit save keeps atomic `.tmp` + `os.replace` behavior.
+- After loaded records are parsed, `_load()` restores both ID counters
+  collision-free from active positions and the trade log. Missing counters
+  infer `max(existing) + 1` (or 1); stale counters advance deterministically.
+- `_load()` proactively removes any stale `.tmp` file left by an interrupted
+  prior save before attempting to load state (BUGS.md P1).
+- `_load()` creates corrupt backup filenames with aware-UTC microsecond precision
+  (`%Y%m%d_%H%M%S_%f`) and automatic incrementing sequence suffixes (`_1`, `_2`,
+  etc.) via `_generate_corrupt_backup_path`, guaranteeing that multiple corrupt
+  loads within the same second or microsecond never collide or overwrite prior
+  `.bak` files (BUGS.md P1).
+- `_load()` simplifies dictionary retrieval of `last_processed_ts` to
+  `state.get("last_processed_ts") or {}` (BUGS.md D9).
+- Measured post-change baseline: focused persistence suite **49 tests passing**;
+  full offline suite **1850 tests passing**. Protected `trades.json` retains
+  the SHA-256 recorded above.
+- `BUGS.md` B1, D10, D9, and P1 are marked FIXED with evidence.
+
+Phase 2B is **in progress**: remaining Streamlit session-state/rerun semantics
+(2B5A) and Phase 2B6 concurrent state safety remain outstanding.
 
 ## Phase 2B3 — Streamlit scan cache correctness (issue #44)
 
