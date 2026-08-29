@@ -206,6 +206,28 @@ evidence tests.
   `test_full_history_matches_legacy_eod_rows` and
   `test_multi_day_trades_all_included_via_full_history`.
 
+### Disposition (2026-08-30) — issue #74, Phase 2B2 Remainder
+
+**D9 and P1 are FIXED** by the `issue-74-phase-2b2-remainder` branch (issue #74).
+The original row text below is kept intact and marked FIXED; the "Expected
+Future Decision" cell of each row now carries the disposition and the new
+evidence tests.
+
+- **D9 (`last_processed_ts` retrieval idiom):** `TradeExecutor._load()` now
+  simplifies the dictionary access to `state.get("last_processed_ts") or {}`
+  with a clarifying comment, cleanly defaulting missing keys (`None`) and
+  empty dictionaries to `{}`.
+- **P1 (backup timestamp collision and stale `.tmp` cleanup):**
+  `TradeExecutor._load()` now uses aware-UTC microsecond timestamps
+  (`%Y%m%d_%H%M%S_%f`) with automatic incrementing sequence suffixes (`_1`, `_2`,
+  etc.) for corrupt backup filenames (`_generate_corrupt_backup_path`), guaranteeing
+  that multiple corrupt loads in the same second or microsecond never overwrite
+  prior `.bak` files. In addition, `_load()` proactively removes any stale `.tmp`
+  file left by an interrupted save before attempting to load state. Evidence:
+  `test_stale_tmp_file_cleaned_on_load`,
+  `test_same_second_backup_collision_avoidance`, and
+  `test_stale_tmp_file_overwritten_on_save` in `tests/test_persistence.py`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
@@ -224,7 +246,7 @@ evidence tests.
 | D6 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `_postmortem_for_position()` | The offsets `±5` RSI points for "fairly close to threshold" narrative are hardcoded. Affects only EOD report text, never trading decisions. | `test_stop_loss_report` in `test_eod_report.py` | Make the offset configurable or derive it from RSI period/volatility. |
 | D7 | `DESIGN_LIMITATION` | `trade_tool/reporting.py` → `generate_eod_report()` and `_pair_trades_by_position()` | The "End-of-Day" report includes ALL persisted trade history with no date filter. Trades from any date appear. This is a session-summary, not a true daily report. | `test_eod_includes_all_history`, `test_multi_day_trades_all_included` in `test_eod_report.py` | Add a date-range filter parameter to `generate_eod_report()`. **FIXED by issue #49 (Phase 2B4)** — see the dated disposition under the verification checkpoint; explicit report scopes (`ReportScope.SESSION/UTC_DAY/DATE_RANGE/FULL_HISTORY`) with half-open aware-UTC windows are implemented in the pure `generate_report` entry point, `generate_eod_report` is now only a narrow FULL_HISTORY compatibility path for the CLI, the Streamlit app gains a scope selector (default "Today (UTC)"), and the old characterization tests were replaced by the FULL_HISTORY-scope tests `test_full_history_matches_legacy_eod_rows` and `test_multi_day_trades_all_included_via_full_history` in `tests/test_eod_report.py`. |
 | D8 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._save()`, concurrent access | Two processes sharing `trades.json` have a last-writer-wins race — no file locking, no merge strategy. One process's changes are silently overwritten. | `test_concurrent_writers_last_wins` in `test_persistence.py` | Add file locking (fcntl/msvcrt) or use SQLite with WAL mode for concurrent access. |
-| D9 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._load()` | `last_processed_ts = state.get("last_processed_ts", {}) or {}` — the `or {}` handles both missing key (None) and empty dict (falsy). Functional but obscured. | Inspected code: `_load()` in `trade_tool/execution.py` | Simplify to `state.get("last_processed_ts") or {}` with a comment. |
+| D9 | `DESIGN_LIMITATION` | `trade_tool/execution.py` → `TradeExecutor._load()` | `last_processed_ts = state.get("last_processed_ts", {}) or {}` — the `or {}` handles both missing key (None) and empty dict (falsy). Functional but obscured. | Inspected code: `_load()` in `trade_tool/execution.py` | Simplify to `state.get("last_processed_ts") or {}` with a comment. **FIXED by issue #74 (Phase 2B2 remainder)** — simplified to `state.get("last_processed_ts") or {}` with clarifying comment. |
 | D10 | `DESIGN_LIMITATION` | `trade_tool/models.py` → `TradeRecord.from_dict()` / `PositionRecord.from_dict()`; default `next_position_id = 1` in `trade_tool/execution.py` → `TradeExecutor._load()` | `position_id` collision is possible when legacy state reuses IDs: `next_position_id` defaults to 1, but existing positions may already use ID 1. New positions share IDs with old ones. | `test_legacy_position_id_reuse_detection` in `test_persistence.py` | Compute `next_position_id` as `max(existing_ids) + 1` rather than defaulting to 1. **FIXED by issue #43 (Phase 2B2)** — see the dated disposition under the verification checkpoint; both `next_position_id` and `next_trade_id` are now restored collision-free from active positions plus the trade log, and invalid counters fail closed; the old characterization test was replaced by `test_legacy_position_id_restored_collision_free` and the `TestCounterRestoration` suite. |
 
 ## Intentional Simulation Simplifications
@@ -242,7 +264,7 @@ evidence tests.
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Decision Needed |
 |----|---------------|----------|------------------|---------------|-----------------|
-| P1 | `BEHAVIOR_REQUIRING_PRODUCT_DECISION` | `trade_tool/execution.py` → `TradeExecutor._save()` / `_load()` | Stale `.tmp` files from interrupted writes are overwritten on next save, but never proactively cleaned. Two crashes within the same second produce colliding `.corrupt.<timestamp>.bak` backup filenames (second-resolution timestamps). | `test_same_second_backup_collision`, `test_stale_tmp_file_overwritten` in `test_persistence.py` | Decide: clean up `.tmp` files on load, or accept the minor disk clutter? Use microsecond precision in backup filenames? |
+| P1 | `BEHAVIOR_REQUIRING_PRODUCT_DECISION` | `trade_tool/execution.py` → `TradeExecutor._save()` / `_load()` | Stale `.tmp` files from interrupted writes are overwritten on next save, but never proactively cleaned. Two crashes within the same second produce colliding `.corrupt.<timestamp>.bak` backup filenames (second-resolution timestamps). | `test_same_second_backup_collision_avoidance`, `test_stale_tmp_file_cleaned_on_load` in `test_persistence.py` | Decide: clean up `.tmp` files on load, or accept the minor disk clutter? Use microsecond precision in backup filenames? **FIXED by issue #74 (Phase 2B2 remainder)** — see the dated disposition above; `_load()` proactively removes stale `.tmp` files on startup, and `_generate_corrupt_backup_path` provides aware-UTC microsecond timestamps with collision-avoidance sequence suffixes (`_1`, `_2`, etc.). Evidence: `test_stale_tmp_file_cleaned_on_load`, `test_same_second_backup_collision_avoidance`, and `test_stale_tmp_file_overwritten_on_save` in `tests/test_persistence.py`. |
 | P2 | `BEHAVIOR_REQUIRING_PRODUCT_DECISION` | `trade_tool/execution.py` → `TradeExecutor._save()`, concurrent access | No concurrency protection. CLI + Streamlit running simultaneously will race. | `test_concurrent_writers_last_wins` in `test_persistence.py` | Decide: accept the risk (document it), add file locking, or prevent concurrent access by design (single-process architecture)? |
 
 ## Runtime Dependency Note

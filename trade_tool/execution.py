@@ -28,6 +28,26 @@ def _is_valid_id(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
+def _generate_corrupt_backup_path(storage_path: str) -> str:
+    """Generate a collision-free backup path with microsecond precision.
+
+    Uses aware-UTC timestamp with microseconds. If a file with that name
+    already exists, appends an incrementing counter suffix to guarantee that
+    multiple corrupt-load events in the same microsecond never overwrite
+    prior backups.
+    """
+    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    base_path = f"{storage_path}.corrupt.{timestamp_str}.bak"
+    if not os.path.exists(base_path):
+        return base_path
+    counter = 1
+    while True:
+        seq_path = f"{storage_path}.corrupt.{timestamp_str}_{counter}.bak"
+        if not os.path.exists(seq_path):
+            return seq_path
+        counter += 1
+
+
 class TradeExecutor:
     """Executes trades against a persisted, simulated, multi-asset,
     long-and-short margin portfolio.
@@ -57,6 +77,14 @@ class TradeExecutor:
     # -- persistence ---------------------------------------------------
 
     def _load(self) -> None:
+        # Proactively clean up any stale .tmp file left by an interrupted prior save.
+        tmp_path = f"{self.storage_path}.tmp"
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
         if not os.path.exists(self.storage_path):
             return
         try:
@@ -87,10 +115,11 @@ class TradeExecutor:
             )
             self.next_trade_id = self._restore_counter(state, "next_trade_id", trade_ids)
             self.next_position_id = self._restore_counter(state, "next_position_id", position_ids)
-            self.last_processed_ts = state.get("last_processed_ts", {}) or {}
+            # D9 simplification: None (missing key) or empty dict defaults cleanly to {}
+            self.last_processed_ts = state.get("last_processed_ts") or {}
         except (json.JSONDecodeError, TypeError, KeyError, OSError, ValueError, AttributeError) as e:
             # Corrupt or incompatible file: back it up and start fresh rather than crash.
-            backup_path = f"{self.storage_path}.corrupt.{int(time.time())}.bak"
+            backup_path = _generate_corrupt_backup_path(self.storage_path)
             try:
                 shutil.copy(self.storage_path, backup_path)
             except OSError:
