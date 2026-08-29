@@ -117,6 +117,7 @@ def _make_mock_streamlit_module():
     st.form_submit_button.return_value = False
     st.text_input.return_value = ""
     st.selectbox.return_value = None
+    st.multiselect.side_effect = lambda *a, **kw: list(kw.get("default", []))
 
     _columns_results = []
     def _columns_fn(n, **kw):
@@ -2040,6 +2041,237 @@ class TestEquityAnalysisBehavior:
 
         mocks["run_instrument_scan"].assert_not_called()
 
+    def test_scan_universe_defaults_to_all_resolvable_exact_ids(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ids = ["EQUITY:XNAS:AAPL", "EQUITY:XNYS:AAPL", "EQUITY:XIST:THYAO"]
+        _seed_watchlist(tmp_path, ids)
+
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        selector = next(
+            c for c in st.multiselect.call_args_list
+            if c.kwargs.get("key") == "equity_scan_universe_select"
+        )
+        assert selector.kwargs["options"] == ids
+        assert selector.kwargs["default"] == ids
+        label = selector.kwargs["format_func"]("EQUITY:XNYS:AAPL")
+        assert "AAPL" in label and "XNYS" in label
+        assert "EQUITY:XNYS:AAPL" in label
+        assert [i.canonical_id for i in
+                mocks["run_instrument_scan"].call_args.args[0]] == ids
+
+    def test_selected_subset_restores_persisted_order_and_exact_call_arguments(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ids = ["EQUITY:XIST:THYAO", "EQUITY:XNAS:MSFT", "EQUITY:XNYS:AAPL"]
+        _seed_watchlist(tmp_path, ids)
+        service = _make_fake_equity_service()
+        st = self._analysis_st()
+        st.multiselect.side_effect = lambda *a, **kw: [ids[2], ids[0]]
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go, env=_EQUITY_ENV, equity_service=service
+        )
+
+        from trade_tool.config import DEFAULT_LIMIT
+        from trade_tool.instruments import Timeframe
+        args = mocks["run_instrument_scan"].call_args.args
+        assert [i.canonical_id for i in args[0]] == [ids[0], ids[2]]
+        assert args[1:] == (Timeframe("1d"), DEFAULT_LIMIT, mocks["cfg"], service)
+        assert st.session_state["equity_analysis"]["canonical_ids"] == (
+            ids[0], ids[2]
+        )
+
+    def test_empty_scan_universe_disables_and_noops_without_fetch(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XNAS:AAPL"])
+        st = self._analysis_st()
+        st.multiselect.side_effect = lambda *a, **kw: []
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        run_call = next(
+            c for c in st.button.call_args_list
+            if c.kwargs.get("key") == "equity_run_analysis"
+        )
+        assert run_call.kwargs["disabled"] is True
+        mocks["run_instrument_scan"].assert_not_called()
+        assert "equity_analysis" not in st.session_state
+
+    def test_unresolvable_is_visible_but_not_selectable_or_rewritten(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        bad = "not a canonical id"
+        ids = ["EQUITY:XNAS:AAPL", bad, "EQUITY:XIST:THYAO"]
+        _seed_watchlist(tmp_path, ids)
+        before = _watchlist_file_text(tmp_path)
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        selector = next(
+            c for c in st.multiselect.call_args_list
+            if c.kwargs.get("key") == "equity_scan_universe_select"
+        )
+        assert selector.kwargs["options"] == [ids[0], ids[2]]
+        assert bad not in selector.kwargs["options"]
+        assert any(bad in c.args[0] for c in st.warning.call_args_list)
+        assert _watchlist_file_text(tmp_path) == before
+        mocks["run_instrument_scan"].assert_not_called()
+
+    def test_resolvable_out_of_scope_ids_stay_visible_but_never_scan(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        supported = "EQUITY:XNAS:AAPL"
+        out_of_scope = [
+            "CRYPTO:BINANCE:SPOT:BTC-USDT",
+            "ETF:XNAS:SPY",
+            "INDEX:XNAS:NDX",
+            "EQUITY:XLON:VOD",
+        ]
+        ids = [out_of_scope[0], supported, *out_of_scope[1:]]
+        _seed_watchlist(tmp_path, ids)
+        before = _watchlist_file_text(tmp_path)
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        selector = next(
+            c for c in st.multiselect.call_args_list
+            if c.kwargs.get("key") == "equity_scan_universe_select"
+        )
+        assert selector.kwargs["options"] == [supported]
+        assert selector.kwargs["default"] == [supported]
+        instruments = mocks["run_instrument_scan"].call_args.args[0]
+        assert [instrument.canonical_id for instrument in instruments] == [supported]
+
+        watchlist_table = next(
+            c.args[0] for c in st.dataframe.call_args_list
+            if isinstance(c.args[0], pd.DataFrame)
+            and "Status" in c.args[0].columns
+        )
+        assert list(watchlist_table["Canonical ID"]) == ids
+        assert list(watchlist_table["Status"]) == ["OK"] * len(ids)
+        assert _watchlist_file_text(tmp_path) == before
+
+    def test_selection_change_marks_prior_results_stale_without_refetch(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ids = ["EQUITY:XNAS:AAPL", "EQUITY:XIST:THYAO"]
+        _seed_watchlist(tmp_path, ids)
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.multiselect.side_effect = lambda *a, **kw: [ids[0]]
+        st.session_state["equity_analysis"] = {
+            "canonical_ids": tuple(ids),
+            "data": {ids[0]: _mock_df()},
+            "errors": {},
+            "resolve_errors": {},
+        }
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        mocks["run_instrument_scan"].assert_not_called()
+        assert any(
+            "prior results are stale" in c.args[0]
+            for c in st.info.call_args_list
+        )
+        assert not any(
+            isinstance(c.args[0], pd.DataFrame)
+            and "Latest Close" in c.args[0].columns
+            for c in st.dataframe.call_args_list
+        )
+
+    def test_watchlist_add_resets_selector_and_cached_analysis(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        _seed_watchlist(tmp_path, ["EQUITY:XIST:THYAO"])
+        result = _equity_search_result("AAPL", "XNAS")
+        st = _make_mock_streamlit_module()
+        _enable_real_cached_composition(st)
+        st.session_state["equity_search_results"] = [result]
+        st.session_state["equity_scan_universe_select"] = ["EQUITY:XIST:THYAO"]
+        st.session_state["equity_scan_universe_options"] = (
+            "EQUITY:XIST:THYAO",
+        )
+        st.session_state["equity_analysis"] = {"sentinel": True}
+        st.selectbox.side_effect = lambda *a, **kw: (
+            result.instrument.canonical_id
+            if kw.get("key") == "equity_add_select" else None
+        )
+        st.form_submit_button.side_effect = lambda *a, **kw: (
+            kw.get("key") == "equity_add_submit"
+        )
+        go = _make_mock_plotly_module()
+
+        _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        assert "equity_analysis" not in st.session_state
+        assert st.session_state["equity_scan_universe_options"] == (
+            "EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL",
+        )
+        selector = next(
+            c for c in st.multiselect.call_args_list
+            if c.kwargs.get("key") == "equity_scan_universe_select"
+        )
+        assert selector.kwargs["default"] == [
+            "EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL",
+        ]
+
+    def test_ordinary_rerun_reuses_scan_results_without_refetch(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        canonical_id = "EQUITY:XNAS:AAPL"
+        _seed_watchlist(tmp_path, [canonical_id])
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+        _, _, first = _run_with_mocks(
+            st, go, env=_EQUITY_ENV,
+            run_instrument_scan=({canonical_id: _mock_df()}, {}),
+        )
+        first["run_instrument_scan"].assert_called_once()
+
+        st.sidebar.selectbox.side_effect = ["1h", "BTC/USDT"]
+        st.button.side_effect = None
+        st.button.return_value = False
+        _, _, second = _run_with_mocks(st, go, env=_EQUITY_ENV)
+
+        second["run_instrument_scan"].assert_not_called()
+        assert st.session_state["equity_analysis"]["canonical_ids"] == (
+            canonical_id,
+        )
+
+    def test_scan_selection_is_session_only_and_provider_error_redacts_key(
+            self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        canonical_id = "EQUITY:XNAS:AAPL"
+        _seed_watchlist(tmp_path, [canonical_id])
+        before = _watchlist_file_text(tmp_path)
+        secret = "scan-secret-456"
+        st = self._analysis_st()
+        go = _make_mock_plotly_module()
+
+        _, _, mocks = _run_with_mocks(
+            st, go,
+            env={"TWELVE_DATA_API_KEY": secret},
+            run_instrument_scan=({}, {canonical_id: f"token={secret}"}),
+        )
+
+        mocks["run_instrument_scan"].assert_called_once()
+        assert _watchlist_file_text(tmp_path) == before
+        assert not (tmp_path / "trades.json").exists()
+        assert all(secret not in str(call) for call in st.mock_calls)
+
     def test_analysis_uses_timeframe_1d_default_limit_and_composed_service(
             self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -2202,7 +2434,7 @@ class TestEquityAnalysisBehavior:
 
         info_texts = [c[0][0] for c in st.info.call_args_list]
         assert any(
-            "Watchlist changed since the last daily analysis" in t
+            "Scan universe changed since the last daily analysis" in t
             for t in info_texts)
         for c in st.dataframe.call_args_list:
             arg = c[0][0]

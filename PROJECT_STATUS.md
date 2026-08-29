@@ -1,20 +1,21 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-28
-**Base commit:** `main` at `8e401cb` after PR #61 merged issue #60
-(repository-native continuous-planning hardening). Phase 2B1 (issue #42),
+**Dated:** 2026-08-29
+**Base commit:** `main` at `4c4d408` after PR #63 merged issue #62
+(direct searched-equity daily analysis). Phase 2B1 (issue #42),
 Phase 2B2 (issue #43), Phase 2B3 pipeline retry semantics (issue #48), Phase
 2B4 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue
 #50), and the issue #60 workflow checkpoint are merged. Phase 2A9A direct
-searched-equity analysis (issue #62) is implemented by the current
-`issue-62-searched-equity-analysis` branch.
+searched-equity analysis (issue #62) is merged; Phase 2A9B bounded Streamlit
+equity scan-universe selection (issue #64) is implemented by the current
+`issue-64-bounded-equity-scan-universe` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #62 baseline: focused Streamlit suite **124 tests
-  passing** and full offline/deterministic suite **1720 tests passing** in the
-  project-local venv. The preceding merged-main baseline was **1711 tests
+- Measured post-change issue #64 baseline: focused Streamlit suite **133 tests
+  passing** and full offline/deterministic suite **1729 tests passing** in the
+  project-local venv. The preceding merged-main baseline was **1720 tests
   passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
@@ -48,8 +49,13 @@ searched-equity analysis (issue #62) is implemented by the current
   * a **canonical-ID watchlist** persisted through `WatchlistStore`
     (`watchlist.json`, never `trades.json`, bounded at 100 entries, stored
     order preserved, corrupt files fail closed without rewrite);
-  * an explicit **Run daily analysis** action that resolves the ordered IDs
-    through `instrument_from_canonical_id` and scans them via
+  * an explicit, session-local **scan universe** containing only resolvable
+    EQUITY watchlist IDs on XIST/XNAS/XNYS, defaulting to all eligible IDs and
+    keeping same-symbol venues distinct. The selection is never persisted; changes
+    mark prior results stale without fetching, and watchlist mutations safely
+    reset the selector and cached watchlist analysis;
+  * an explicit **Run daily analysis** action that filters the selected exact
+    IDs back into persisted watchlist order and scans them via
     `run_instrument_scan` with `Timeframe("1d")`, the default history limit,
     and the current `StrategyConfig`. Summary table (canonical ID, symbol,
     venue, latest close, RSI, MACD, signal) plus a chart selection keyed by
@@ -161,6 +167,17 @@ searched-equity analysis (issue #62) is implemented by the current
   that cache and stale selector state; unrelated reruns do not refetch.
   Empty/corrupt watchlists do not block this path and are never repaired or
   rewritten by it. Same-symbol XNAS/XNYS results remain unambiguous.
+- Bounded Streamlit equity scan universe (Phase 2A9B, issue #64): the persisted
+  watchlist remains the ordered monitoring list, while a separate multiselect
+  chooses the bounded set for the next explicit request from resolvable exact
+  EQUITY canonical IDs on XIST/XNAS/XNYS only. It defaults to all eligible
+  entries, restores
+  persisted order before `run_instrument_scan`, disables an empty request,
+  never fetches on ordinary reruns or selection changes, and marks prior
+  results stale until an explicit rerun. Unresolvable entries remain visible
+  and untouched in `watchlist.json`; the selector and result cache are safely
+  reset after explicit watchlist mutation. The direct issue #62 path remains
+  independent.
 - 24/7 timing/freshness utilities: `trade_tool/market_data/timing.py`; conservative
   equity session metadata: `trade_tool/market_data/sessions.py`.
 - Twelve Data daily equity adapter: `trade_tool/market_data/providers/twelve_data.py`.
@@ -192,7 +209,8 @@ remains crypto-only and has no equity selection or scanning.
 - No authoritative equity holiday calendar, session-aware freshness, or gap derivation
   exists: `sessions.py` provides conservative weekday templates only, and
   `MarketDataService` enriches timing metadata for known 24/7 venues only.
-- The Streamlit equity section (2A8C plus direct lookup 2A9A) is analysis-only
+- The Streamlit equity section (2A8C plus direct lookup 2A9A and bounded scan
+  universe 2A9B) is analysis-only
   and daily-only: EQUITY
   asset class only; venues XIST/XNAS/XNYS only (as returned/supported by
   Twelve Data); `1d` end-of-day candles only; explicit `TWELVE_DATA_API_KEY`
@@ -201,7 +219,11 @@ remains crypto-only and has no equity selection or scanning.
   coverage. A searched result may be analyzed without persistence; watchlist
   state lives in `watchlist.json` (bounded at 100
   entries, stored order preserved; corrupt data fails closed without
-  rewrite; individually unresolvable IDs are reported and skipped).
+  rewrite; individually unresolvable IDs are reported and skipped). The scan
+  universe is session-only, defaults to all eligible XIST/XNAS/XNYS EQUITY
+  watchlist IDs, and is never written to `watchlist.json`, `trades.json`, or
+  another file. Resolvable out-of-scope asset classes or venues remain visible
+  in the persisted watchlist but are non-selectable and never scanned.
 - The CLI and the legacy crypto Streamlit panel still use the hard-coded
   crypto path (`run_scan` with `DEFAULT_ROUTE_POLICY`); equity
   search/watchlist/analysis are Streamlit-only at this checkpoint.
@@ -433,25 +455,27 @@ plus Phase 2B6 concurrent state safety, remain outstanding.
 Phase 2A is **in progress**, not complete. The roadmap sections still open:
 
 - Roadmap 2A3 remainder — dynamic instrument selection: search, user watchlists, scan
-  universes (the implemented 2A3A–D, 2A7A, 2A7B, 2A7C, and 2A8C slices cover
+  universes (the implemented 2A3A–D, 2A7A, 2A7B, 2A7C, 2A8C, and 2A9B slices cover
   routing/service/compatibility wiring, service-level search delegation, the
   watchlist persistence foundation, the canonical analysis scan foundation,
-  and the Streamlit equity slice. Scan-universe selection and any CLI-side
-  dynamic selection remain outstanding).
+  the Streamlit equity slice, and its bounded scan universe. CLI-side dynamic
+  selection remains outstanding).
 - Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (holiday
   calendar, half-days, extended sessions).
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
 - Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
-  beyond the Streamlit equity slice (2A8C/2A9A), especially bounded
-  scan-universe selection.
+  beyond the Streamlit equity slice (2A8C/2A9A/2A9B), especially CLI equity
+  search and single-instrument daily analysis.
 
 Phase 2A8B (deterministic application market-data composition, issue #33),
 Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
 issue #34), and Phase 2A9A (direct searched-equity daily analysis without
-watchlist persistence, issue #62) are implemented at this checkpoint.
-Bounded scan-universe selection is the next dependency-ready Phase 2A product
-slice; authoritative non-24/7 freshness and intraday equity data remain
+watchlist persistence, issue #62), and Phase 2A9B (bounded session-local
+Streamlit scan universe, issue #64) are implemented at this checkpoint.
+CLI equity search (Phase 2A10A, issue #65) is the next dependency-ready Phase
+2A product slice, followed by the separately bounded CLI single-equity daily
+analysis issue; authoritative non-24/7 freshness and intraday equity data remain
 blocked on separately approved calendar/provider capability decisions.
 Automation V2.2 hardening (issue #38, PR #39), and the
 documentation checkpoint (issue #40) are approved and implemented at this
