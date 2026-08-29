@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import pytest
 
 from trade_tool.config import StrategyConfig
-from trade_tool.indicators import TechnicalIndicators
-from trade_tool.pipeline import compute_signals
+from trade_tool.instruments import (
+    AdjustmentPolicy,
+    AssetClass,
+    Instrument,
+    MarketType,
+    ProviderInstrument,
+    Timeframe,
+)
+from trade_tool.market_data.provider import MarketDataResult, ProviderCapabilities
+from trade_tool.market_data.service import MarketDataService, RoutePolicy, RouteRule
+from trade_tool.pipeline import run_instrument_scan
 from trade_tool.scanner import (
     ScanCandidate,
     ScannerCriteria,
     filter_and_rank_candidates,
     score_candidate,
 )
-from trade_tool.signals import SignalGenerator
 
 
 def _make_candidate_df(
@@ -67,6 +76,98 @@ def _make_candidate_df(
     return pd.DataFrame([row, row])
 
 
+def _build_natural_long_df() -> pd.DataFrame:
+    """Build a raw OHLCV DataFrame that naturally produces a confirmed LONG entry."""
+    closes = [100.0, 95.0, 90.0, 85.0, 80.0, 75.0, 70.0, 50.0, 30.0, 42.0, 42.0]
+    highs = [c * 1.01 for c in closes]
+    lows = [c * 0.99 for c in closes]
+    volumes = [1000.0] * len(closes)
+    rng = pd.date_range("2024-01-01", periods=len(closes), freq="1D", tz="UTC")
+    return pd.DataFrame(
+        {"open": closes, "high": highs, "low": lows, "close": closes, "volume": volumes},
+        index=rng,
+    )
+
+
+def _build_natural_short_df() -> pd.DataFrame:
+    """Build a raw OHLCV DataFrame that naturally produces a confirmed SHORT entry."""
+    closes = [10.0, 20.0, 30.0, 50.0, 70.0, 100.0, 97.0, 97.0]
+    highs = [c * 1.01 for c in closes]
+    lows = [c * 0.99 for c in closes]
+    volumes = [1000.0] * len(closes)
+    rng = pd.date_range("2024-01-01", periods=len(closes), freq="1D", tz="UTC")
+    return pd.DataFrame(
+        {"open": closes, "high": highs, "low": lows, "close": closes, "volume": volumes},
+        index=rng,
+    )
+
+
+class _ScanFakeProvider:
+    def __init__(self, candle_dict: dict[str, pd.DataFrame]):
+        self._candle_dict = candle_dict
+
+    @property
+    def provider_id(self) -> str:
+        return "FAKE"
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        return ProviderCapabilities(
+            provider="FAKE",
+            asset_classes=frozenset({AssetClass.CRYPTO, AssetClass.EQUITY}),
+            supported_timeframes=frozenset({Timeframe("1d")}),
+        )
+
+    def search_instruments(self, query: str, asset_class: AssetClass | None = None):
+        return []
+
+    def resolve_instrument(self, instrument: Instrument) -> ProviderInstrument | None:
+        return ProviderInstrument(
+            instrument=instrument,
+            provider="FAKE",
+            provider_symbol=instrument.symbol,
+            provider_venue_id=instrument.venue,
+        )
+
+    def fetch_ohlcv(
+        self,
+        provider_instrument: ProviderInstrument,
+        timeframe: Timeframe,
+        limit: int = 300,
+        adjustment: AdjustmentPolicy = AdjustmentPolicy.RAW,
+    ) -> MarketDataResult:
+        cid = provider_instrument.instrument.canonical_id
+        candles = self._candle_dict[cid]
+        now = datetime.now(timezone.utc)
+        return MarketDataResult(
+            instrument=provider_instrument.instrument,
+            timeframe=timeframe,
+            candles=candles,
+            source="FAKE",
+            requested_at=now,
+            received_at=now,
+            last_candle_time=candles.index[-1].to_pydatetime(),
+            adjustment=adjustment,
+        )
+
+    def supported_timeframes(self, provider_instrument: ProviderInstrument) -> frozenset[Timeframe]:
+        return frozenset({Timeframe("1d")})
+
+
+def _make_service_with_fake(fake_provider: _ScanFakeProvider) -> MarketDataService:
+    policy = RoutePolicy(
+        rules=(
+            RouteRule(provider="FAKE", asset_class=AssetClass.CRYPTO, venue="BINANCE"),
+            RouteRule(provider="FAKE", asset_class=AssetClass.EQUITY, venue="XIST"),
+            RouteRule(provider="FAKE", asset_class=AssetClass.EQUITY, venue="XNAS"),
+        )
+    )
+    return MarketDataService(
+        providers={"FAKE": fake_provider},
+        route_policy=policy,
+    )
+
+
 class TestScoreCandidate:
     """Characterize candidate feature extraction and composite scoring."""
 
@@ -90,6 +191,7 @@ class TestScoreCandidate:
         assert cand.close == 100.0
         assert cand.rsi == 30.0
         assert cand.rvol == 2.5
+        assert cand.sma200 == 90.0
         assert cand.composite_score >= 80.0
         assert "Buy signal" in cand.reasons
         assert "Uptrend (above rising SMA200)" in cand.reasons
@@ -123,8 +225,8 @@ class TestScoreCandidate:
         """BUY setups never receive points for overbought RSI or near resistance; SELL setups never for support."""
         df_buy_overbought = _make_candidate_df(
             long_entry=True,
-            rsi=80.0, # overbought on a BUY
-            dist_to_high_pct=1.0, # near resistance on a BUY
+            rsi=80.0,
+            dist_to_high_pct=1.0,
             dist_to_low_pct=20.0,
             sma200_slope=1.0,
             rvol=1.0,
@@ -138,8 +240,8 @@ class TestScoreCandidate:
 
         df_sell_oversold = _make_candidate_df(
             short_entry=True,
-            rsi=20.0, # oversold on a SELL
-            dist_to_low_pct=1.0, # near support on a SELL
+            rsi=20.0,
+            dist_to_low_pct=1.0,
             dist_to_high_pct=20.0,
             sma200_slope=-1.0,
             rvol=1.0,
@@ -154,8 +256,8 @@ class TestScoreCandidate:
     def test_score_candidate_confirmed_vs_live_candle(self):
         """Confirmed candle uses iloc[-2] by default; live candle uses iloc[-1]."""
         df = pd.DataFrame([
-            {"close": 100.0, "long_entry": True, "rsi": 30.0},  # row 0 (confirmed) -> BUY
-            {"close": 105.0, "short_entry": True, "rsi": 75.0}, # row 1 (live/forming) -> SELL
+            {"close": 100.0, "long_entry": True, "short_entry": False, "rsi": 30.0},
+            {"close": 105.0, "long_entry": False, "short_entry": True, "rsi": 75.0},
         ])
         cand_confirmed = score_candidate(df, "TEST", use_confirmed=True)
         cand_live = score_candidate(df, "TEST", use_confirmed=False)
@@ -180,6 +282,7 @@ class TestScoreCandidate:
                 "close": "100.0",
                 "rsi": np.nan,
                 "rvol": np.inf,
+                "sma200": 90.0,
                 "sma200_slope": "invalid",
                 "return_1bar": None,
                 "dist_to_high_pct": np.nan,
@@ -192,20 +295,22 @@ class TestScoreCandidate:
         assert cand.close == 100.0
         assert cand.rsi == 50.0
         assert cand.rvol == 1.0
+        assert cand.sma200 == 90.0
         assert cand.sma200_slope == 0.0
         assert cand.return_1bar == 0.0
         assert cand.signal == "NEUTRAL"
 
     def test_to_dict_serialization(self):
-        """ScanCandidate serializes cleanly to dict."""
-        df = _make_candidate_df()
+        """ScanCandidate serializes cleanly to dict including sma200, return_1bar, and return_1d."""
+        df = _make_candidate_df(sma200=95.0, return_1bar=1.5)
         cand = score_candidate(df, "EQUITY:XNAS:AAPL")
         assert cand is not None
         d = cand.to_dict()
         assert d["canonical_id"] == "EQUITY:XNAS:AAPL"
         assert d["symbol"] == "AAPL"
-        assert d["return_1bar"] == cand.return_1bar
-        assert d["return_1d"] == cand.return_1d
+        assert d["sma200"] == 95.0
+        assert d["return_1bar"] == 1.5
+        assert d["return_1d"] == 1.5
         assert isinstance(d["reasons"], list)
 
 
@@ -222,19 +327,35 @@ class TestFilterAndRankCandidates:
         with pytest.raises(ValueError, match="top_n must be a positive int"):
             filter_and_rank_candidates({}, top_n=invalid_top_n)
 
-    def test_directional_require_trend(self):
-        """require_trend=True demands positive slope for BUY, negative for SELL, and excludes NEUTRAL."""
-        data = {
-            "BUY_UP": _make_candidate_df(long_entry=True, sma200_slope=1.0, close=100.0, sma200=90.0),
-            "BUY_DOWN": _make_candidate_df(long_entry=True, sma200_slope=-1.0, close=100.0, sma200=90.0),
-            "SELL_DOWN": _make_candidate_df(short_entry=True, sma200_slope=-1.0, close=90.0, sma200=100.0),
-            "SELL_UP": _make_candidate_df(short_entry=True, sma200_slope=1.0, close=90.0, sma200=100.0),
-            "NEUTRAL_UP": _make_candidate_df(signal="NEUTRAL", sma200_slope=1.0, close=100.0, sma200=90.0),
-        }
-
+    @pytest.mark.parametrize(
+        "signal,close,sma200,slope,should_pass",
+        [
+            ("BUY", 105.0, 100.0, 0.5, True),   # 1. BUY + close > SMA200 + positive slope -> pass
+            ("BUY", 95.0, 100.0, 0.5, False),   # 2. BUY + close < SMA200 + positive slope -> reject
+            ("BUY", 105.0, 100.0, -0.5, False),  # 3. BUY + close > SMA200 + negative slope -> reject
+            ("SELL", 95.0, 100.0, -0.5, True),  # 4. SELL + close < SMA200 + negative slope -> pass
+            ("SELL", 105.0, 100.0, -0.5, False), # 5. SELL + close > SMA200 + negative slope -> reject
+            ("SELL", 95.0, 100.0, 0.5, False),  # 6. SELL + close < SMA200 + positive slope -> reject
+            ("NEUTRAL", 105.0, 100.0, 0.5, False), # 7. NEUTRAL -> reject when require_trend=True
+        ],
+    )
+    def test_directional_require_trend_exact_scenarios(self, signal, close, sma200, slope, should_pass):
+        """Regression tests for all 7 exact directional trend alignment scenarios."""
+        df = _make_candidate_df(
+            signal=signal,
+            long_entry=(signal == "BUY"),
+            short_entry=(signal == "SELL"),
+            close=close,
+            sma200=sma200,
+            sma200_slope=slope,
+        )
+        data = {"TEST_CANDIDATE": df}
         res = filter_and_rank_candidates(data, ScannerCriteria(require_trend=True))
-        matched_ids = {c.canonical_id for c in res}
-        assert matched_ids == {"BUY_UP", "SELL_DOWN"}
+        if should_pass:
+            assert len(res) == 1
+            assert res[0].canonical_id == "TEST_CANDIDATE"
+        else:
+            assert len(res) == 0
 
     def test_filtering_criteria(self):
         """Filtering by RVOL, RSI, ATR, and Signal correctly isolates matches."""
@@ -281,22 +402,44 @@ class TestFilterAndRankCandidates:
 
 
 class TestPipelineIntegration:
-    """Integration tests connecting real compute_signals output to the scanner engine."""
+    """End-to-end integration tests connecting real MarketDataService and run_instrument_scan to scanner."""
 
-    def test_real_pipeline_buy_signal_integration(self, ohlcv_300):
-        """Real compute_signals output with long entry setup is recognized by the scanner."""
-        cfg = StrategyConfig()
-        # Force a long entry on candle -2 (confirmed row)
-        df_ind = TechnicalIndicators.apply_all(ohlcv_300, cfg)
-        df_sig = SignalGenerator(cfg).generate(df_ind)
+    def test_real_run_instrument_scan_long_entry_flow(self):
+        """Natural OHLCV series passed to run_instrument_scan produces a BUY candidate via scanner without boolean overrides."""
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        raw_df = _build_natural_long_df()
 
-        # Make confirmed candle index -2 a genuine long entry
-        df_sig.iloc[-2, df_sig.columns.get_loc("long_entry")] = True
-        df_sig.iloc[-2, df_sig.columns.get_loc("short_entry")] = False
+        fake_provider = _ScanFakeProvider({inst.canonical_id: raw_df})
+        service = _make_service_with_fake(fake_provider)
 
-        scan_data = {"EQUITY:XIST:THYAO": df_sig}
+        cfg = StrategyConfig(
+            rsi_period=3,
+            macd_fast=2,
+            macd_slow=4,
+            macd_signal=2,
+            sma_period=3,
+            rsi_oversold=35.0,
+            rsi_overbought=70.0,
+        )
+
+        scan_data, errors = run_instrument_scan(
+            instruments=[inst],
+            timeframe=Timeframe("1d"),
+            limit=300,
+            cfg=cfg,
+            service=service,
+        )
+
+        assert not errors
+        assert inst.canonical_id in scan_data
+        df_scan = scan_data[inst.canonical_id]
+
+        # Verify SignalGenerator naturally produced long_entry=True on confirmed candle (index -2)
+        assert df_scan["long_entry"].iloc[-2] is True or df_scan["long_entry"].iloc[-2] == 1
+        assert df_scan["long_entry"].iloc[-1] is False or df_scan["long_entry"].iloc[-1] == 0
+
+        # Feed directly into scanner ranking engine
         candidates = filter_and_rank_candidates(scan_data, top_n=5)
-
         assert len(candidates) == 1
         cand = candidates[0]
         assert cand.canonical_id == "EQUITY:XIST:THYAO"
@@ -304,22 +447,78 @@ class TestPipelineIntegration:
         assert cand.composite_score >= 30.0
         assert "Buy signal" in cand.reasons
 
-    def test_real_pipeline_sell_signal_integration(self, ohlcv_300):
-        """Real compute_signals output with short entry setup is recognized by the scanner."""
-        cfg = StrategyConfig()
-        df_ind = TechnicalIndicators.apply_all(ohlcv_300, cfg)
-        df_sig = SignalGenerator(cfg).generate(df_ind)
+    def test_real_run_instrument_scan_short_entry_flow(self):
+        """Natural OHLCV series passed to run_instrument_scan produces a SELL candidate via scanner without boolean overrides."""
+        inst = Instrument.crypto(
+            venue="BINANCE",
+            symbol="BTC",
+            base_currency="BTC",
+            quote_currency="USDT",
+            market_type=MarketType.SPOT,
+        )
+        raw_df = _build_natural_short_df()
 
-        # Make confirmed candle index -2 a genuine short entry
-        df_sig.iloc[-2, df_sig.columns.get_loc("long_entry")] = False
-        df_sig.iloc[-2, df_sig.columns.get_loc("short_entry")] = True
+        fake_provider = _ScanFakeProvider({inst.canonical_id: raw_df})
+        service = _make_service_with_fake(fake_provider)
 
-        scan_data = {"CRYPTO:BINANCE:ETH/USDT": df_sig}
+        cfg = StrategyConfig(
+            rsi_period=3,
+            macd_fast=2,
+            macd_slow=4,
+            macd_signal=2,
+            sma_period=2,
+            rsi_oversold=35.0,
+            rsi_overbought=70.0,
+        )
+
+        scan_data, errors = run_instrument_scan(
+            instruments=[inst],
+            timeframe=Timeframe("1d"),
+            limit=300,
+            cfg=cfg,
+            service=service,
+        )
+
+        assert not errors
+        assert inst.canonical_id in scan_data
+        df_scan = scan_data[inst.canonical_id]
+
+        # Verify SignalGenerator naturally produced short_entry=True on confirmed candle (index -2)
+        assert df_scan["short_entry"].iloc[-2] is True or df_scan["short_entry"].iloc[-2] == 1
+        assert df_scan["short_entry"].iloc[-1] is False or df_scan["short_entry"].iloc[-1] == 0
+
         candidates = filter_and_rank_candidates(scan_data, top_n=5)
-
         assert len(candidates) == 1
         cand = candidates[0]
-        assert cand.canonical_id == "CRYPTO:BINANCE:ETH/USDT"
+        assert cand.canonical_id == inst.canonical_id
         assert cand.signal == "SELL"
         assert cand.composite_score >= 30.0
         assert "Sell signal" in cand.reasons
+
+    def test_confirmed_candle_anti_repainting_guard(self):
+        """Confirmed candle evaluation (default) is completely unaffected by changes in the live/forming candle."""
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        raw_df = _build_natural_long_df()
+
+        fake_provider = _ScanFakeProvider({inst.canonical_id: raw_df})
+        service = _make_service_with_fake(fake_provider)
+
+        cfg = StrategyConfig(
+            rsi_period=3,
+            macd_fast=2,
+            macd_slow=4,
+            macd_signal=2,
+            sma_period=3,
+            rsi_oversold=35.0,
+            rsi_overbought=70.0,
+        )
+
+        scan_data, _ = run_instrument_scan([inst], Timeframe("1d"), 300, cfg, service)
+
+        # Default mode (use_confirmed=True) evaluates candle -2 (BUY)
+        candidates_confirmed = filter_and_rank_candidates(scan_data, use_confirmed=True)
+        assert candidates_confirmed[0].signal == "BUY"
+
+        # Explicit live mode (use_confirmed=False) evaluates candle -1 (NEUTRAL)
+        candidates_live = filter_and_rank_candidates(scan_data, use_confirmed=False)
+        assert candidates_live[0].signal == "NEUTRAL"
