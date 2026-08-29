@@ -751,11 +751,20 @@ _EQUITY_SELECT_WIDGET_KEYS = (
     "equity_chart_select",
 )
 
+_EQUITY_SCAN_UNIVERSE_WIDGET_KEY = "equity_scan_universe_select"
+_EQUITY_SCAN_UNIVERSE_OPTIONS_KEY = "equity_scan_universe_options"
+
 
 def _reset_equity_select_widgets(st) -> None:
     """Drop held selectbox state so the widgets re-initialize next rerun."""
     for key in _EQUITY_SELECT_WIDGET_KEYS:
         st.session_state.pop(key, None)
+
+
+def _reset_equity_scan_universe(st) -> None:
+    """Drop selector state after an explicit persisted-watchlist mutation."""
+    st.session_state.pop(_EQUITY_SCAN_UNIVERSE_WIDGET_KEY, None)
+    st.session_state.pop(_EQUITY_SCAN_UNIVERSE_OPTIONS_KEY, None)
 
 
 def _equity_instrument_label(canonical_id: str, instrument) -> str:
@@ -936,6 +945,7 @@ def _render_multi_market_section(st, go, cfg) -> None:
             try:
                 watchlist_ids = store.add(add_selection)
                 st.session_state.pop("equity_analysis", None)
+                _reset_equity_scan_universe(st)
                 _reset_equity_select_widgets(st)
                 st.success(f"Added {add_selection} to the watchlist.")
             except WatchlistStoreError as exc:
@@ -1058,6 +1068,7 @@ def _render_multi_market_section(st, go, cfg) -> None:
             try:
                 watchlist_ids = store.remove(remove_selection)
                 st.session_state.pop("equity_analysis", None)
+                _reset_equity_scan_universe(st)
                 _reset_equity_select_widgets(st)
                 st.success(f"Removed {remove_selection} from the watchlist.")
             except WatchlistStoreError as exc:
@@ -1065,43 +1076,77 @@ def _render_multi_market_section(st, go, cfg) -> None:
                     f"Could not remove {remove_selection} from the watchlist: {exc}"
                 )
 
+    # --- bounded session-local scan universe -----------------------------------
+    # The persisted watchlist answers "what I monitor".  This widget answers
+    # only "what this request analyzes" and is never written to either state
+    # file.  Options retain persisted watchlist order and exact canonical IDs.
+    scan_options = tuple(
+        canonical_id
+        for canonical_id in watchlist_ids
+        if (
+            canonical_id in resolved_by_id
+            and resolved_by_id[canonical_id].asset_class is AssetClass.EQUITY
+            and resolved_by_id[canonical_id].venue in {"XIST", "XNAS", "XNYS"}
+        )
+    )
+    previous_scan_options = st.session_state.get(
+        _EQUITY_SCAN_UNIVERSE_OPTIONS_KEY
+    )
+    if (previous_scan_options is not None
+            and tuple(previous_scan_options) != scan_options):
+        # A persisted watchlist change outside this widget can leave Streamlit
+        # holding a value that is no longer a valid option.  Re-initialize to
+        # the truthful default (all currently resolvable IDs).
+        st.session_state.pop(_EQUITY_SCAN_UNIVERSE_WIDGET_KEY, None)
+    st.session_state[_EQUITY_SCAN_UNIVERSE_OPTIONS_KEY] = scan_options
+
+    selected_scan_ids = st.multiselect(
+        "Scan universe (session only)",
+        options=list(scan_options),
+        default=list(scan_options),
+        format_func=lambda cid: _equity_instrument_label(
+            cid, resolved_by_id.get(cid)
+        ),
+        key=_EQUITY_SCAN_UNIVERSE_WIDGET_KEY,
+        help=("Choose which resolvable watchlist equities the next explicit "
+              "daily analysis will scan. This selection is not persisted."),
+    )
+    selected_scan_id_set = set(selected_scan_ids)
+    # Never trust widget return order: deterministically restore persisted
+    # watchlist order and discard values outside the current exact-ID options.
+    selected_scan_ids = tuple(
+        canonical_id
+        for canonical_id in scan_options
+        if canonical_id in selected_scan_id_set
+    )
+
     # --- explicit daily analysis ------------------------------------------------
     run_clicked = st.button(
         "▶️ Run daily analysis",
         key="equity_run_analysis",
-        disabled=(not watchlist_ids or watchlist_error is not None),
+        disabled=(not selected_scan_ids or watchlist_error is not None),
     )
 
-    if run_clicked:
-        instruments = []
-        resolve_errors: dict[str, str] = {}
-        for canonical_id in watchlist_ids:
-            try:
-                instruments.append(instrument_from_canonical_id(canonical_id))
-            except ValueError as exc:
-                # Per-item failure isolation: reported, never rewritten.
-                resolve_errors[canonical_id] = str(exc)
-        if instruments:
-            data, scan_errors = run_instrument_scan(
-                instruments, Timeframe("1d"), DEFAULT_LIMIT, cfg, service
-            )
-        else:
-            data, scan_errors = {}, {}
+    if run_clicked and selected_scan_ids:
+        instruments = [resolved_by_id[cid] for cid in selected_scan_ids]
+        data, scan_errors = run_instrument_scan(
+            instruments, Timeframe("1d"), DEFAULT_LIMIT, cfg, service
+        )
         st.session_state["equity_analysis"] = {
-            "canonical_ids": tuple(watchlist_ids),
+            "canonical_ids": selected_scan_ids,
             "data": data,
             "errors": scan_errors,
-            "resolve_errors": resolve_errors,
+            "resolve_errors": {},
         }
         _reset_equity_select_widgets(st)
 
     # --- analysis results (cached in session state; no auto-fetch on rerun) -----
     analysis = st.session_state.get("equity_analysis")
     if analysis is not None:
-        if tuple(watchlist_ids) != analysis["canonical_ids"]:
+        if selected_scan_ids != analysis["canonical_ids"]:
             st.info(
-                "Watchlist changed since the last daily analysis — run it again "
-                "for up-to-date results."
+                "Scan universe changed since the last daily analysis — prior "
+                "results are stale; run it again for up-to-date results."
             )
         elif analysis["data"] or analysis["errors"] or analysis["resolve_errors"]:
             data = analysis["data"]
@@ -1130,7 +1175,10 @@ def _render_multi_market_section(st, go, cfg) -> None:
                     f"⚠️ {len(failures)} instrument(s) failed this analysis"
                 ):
                     for canonical_id, msg in failures.items():
-                        st.caption(f"**{canonical_id}**: {msg}")
+                        sanitized_msg = _sanitize_equity_message(
+                            msg, twelve_data_api_key
+                        )
+                        st.caption(f"**{canonical_id}**: {sanitized_msg}")
 
             if data:
                 # Chart selection is keyed by canonical ID, so duplicate
