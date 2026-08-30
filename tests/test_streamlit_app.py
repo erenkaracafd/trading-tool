@@ -2687,6 +2687,28 @@ class TestStreamlitRiskManagementUI:
     def test_incomplete_valuation_renders_equity_and_daily_loss_as_na(self):
         st = _make_mock_streamlit_module()
         go = _make_mock_plotly_module()
+        position = MagicMock(
+            symbol="OUTSIDE/USDT",
+            position_side="LONG",
+            amount=1.0,
+            margin=100.0,
+            entry_price=100.0,
+            stop_loss_price=90.0,
+            take_profit_price=120.0,
+            risk_pct=1.0,
+            risk_decision="ALLOW",
+            entry_sentiment_score=None,
+            entry_time="2026-08-30T00:00:00+00:00",
+        )
+        executor = MagicMock()
+        executor.portfolio.active_positions = {"OUTSIDE/USDT": position}
+        executor.portfolio.cash = 900.0
+        executor.portfolio.side_of.return_value = None
+        executor.trade_log = []
+        executor.cfg = MagicMock()
+        analyzer = MagicMock()
+        st.session_state["executor"] = executor
+        st.session_state["sentiment_analyzer"] = analyzer
         state = MagicMock(
             valuation_complete=False,
             total_equity=5000.0,
@@ -2712,3 +2734,17 @@ class TestStreamlitRiskManagementUI:
                     metrics[call.args[0]] = call.args[1]
         assert metrics["Total Equity"] == "N/A"
         assert metrics["Daily Loss"] == "N/A"
+        assert metrics["Total Portfolio Value"] == "N/A"
+        assert metrics["Net P/L vs $1,000"] == "N/A"
+        executor.portfolio.total_value.assert_not_called()
+
+        position_tables = [
+            call.args[0]
+            for call in st.dataframe.call_args_list
+            if call.args
+            and isinstance(call.args[0], pd.DataFrame)
+            and "Current Price" in call.args[0].columns
+        ]
+        assert len(position_tables) == 1
+        assert position_tables[0].iloc[0]["Current Price"] == "N/A"
+        assert position_tables[0].iloc[0]["Unrealized P/L %"] == "N/A"
