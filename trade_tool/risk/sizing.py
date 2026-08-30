@@ -228,7 +228,27 @@ def calculate_risk_budget_sizing(
     required_margin = target_amount * entry_price
 
     # Determine allocation ceiling
-    allocation_cap = max_allocation if max_allocation is not None else cfg.max_allocation_per_trade
+    if max_allocation is not None:
+        if (
+            isinstance(max_allocation, bool)
+            or not isinstance(max_allocation, (int, float))
+            or not math.isfinite(max_allocation)
+            or max_allocation <= 0
+        ):
+            return PositionSizingResult(
+                decision=RiskDecision.BLOCK,
+                amount=0.0,
+                margin=0.0,
+                side=side,
+                stop_levels=None,
+                risk_amount=0.0,
+                risk_pct=0.0,
+                reasons=(RiskReason.BLOCK_INVALID_MAX_ALLOCATION.value,),
+            )
+        allocation_cap = max_allocation
+    else:
+        allocation_cap = cfg.max_allocation_per_trade
+
     cash_ceiling = cash if allocation_cap is None else min(cash, allocation_cap)
 
     if cash_ceiling <= 0:
@@ -242,6 +262,7 @@ def calculate_risk_budget_sizing(
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_INSUFFICIENT_CASH.value,),
         )
+
 
     if required_margin > cash_ceiling:
         # Scale down position to fit available cash / allocation cap

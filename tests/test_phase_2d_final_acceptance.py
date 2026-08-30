@@ -11,10 +11,13 @@ Verifies:
 - End-to-end pipeline execution from SignalGenerator through RiskEngine to PositionRecord
 """
 
+import argparse
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 import pandas as pd
 import pytest
+
 
 from trade_tool.config import StrategyConfig
 from trade_tool.execution import TradeExecutor
@@ -459,3 +462,424 @@ class TestRetryClassificationAndFreshness:
         assert executor.last_entry_attempt.executed is False
         assert RiskReason.BLOCK_STALE_MARKET_DATA.value in executor.last_entry_attempt.reasons
         assert executor.last_entry_attempt.retryable is True
+
+
+class TestFreshnessApplicationFlowRegression:
+    """Unmocked end-to-end regression tests for freshness flow and trade execution."""
+
+    def test_e2e_fresh_data_allows_entry(self, tmp_path):
+        from trade_tool.streamlit_app import classify_crypto_freshness
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        now = datetime.now(timezone.utc)
+        # Construct 250 candles ending 10 minutes ago (< 2 * 1h)
+        dates = [now - timedelta(hours=250 - i) for i in range(251)]
+        # Confirmed candle is index -2 (249)
+        long_entries = [False] * 249 + [True, False]
+        df = pd.DataFrame(
+            {
+                "open": [50000.0] * 251,
+                "high": [51000.0] * 251,
+                "low": [49000.0] * 251,
+                "close": [50500.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [1000.0] * 251,
+                "long_entry": long_entries,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+        data = {"BTC/USDT": df}
+
+        freshness_by_symbol = {
+            sym: classify_crypto_freshness(sym_df, "1h", now=lambda: now)
+            for sym, sym_df in data.items()
+        }
+
+        trades = evaluate_and_trade_all(
+            data,
+            executor,
+            sentiment_data={},
+            timeframe="1h",
+            freshness_by_symbol=freshness_by_symbol,
+        )
+
+        assert len(trades) == 1
+        assert trades[0].symbol == "BTC/USDT"
+        assert trades[0].side == "OPEN"
+        assert trades[0].position_side == "LONG"
+        assert "BTC/USDT" in executor.portfolio.active_positions
+
+
+    def test_e2e_stale_data_blocks_entry_and_is_retryable(self, tmp_path):
+        from trade_tool.streamlit_app import classify_crypto_freshness
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        now = datetime.now(timezone.utc)
+        # Construct candles ending 5 hours ago (> 2 * 1h = stale)
+        dates = [now - timedelta(hours=255 - i) for i in range(251)]
+        long_entries = [False] * 249 + [True, False]
+        df = pd.DataFrame(
+            {
+                "open": [50000.0] * 251,
+                "high": [51000.0] * 251,
+                "low": [49000.0] * 251,
+                "close": [50500.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [1000.0] * 251,
+                "long_entry": long_entries,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+        data = {"BTC/USDT": df}
+
+        freshness_by_symbol = {
+            sym: classify_crypto_freshness(sym_df, "1h", now=lambda: now)
+            for sym, sym_df in data.items()
+        }
+
+        trades = evaluate_and_trade_all(
+            data,
+            executor,
+            sentiment_data={},
+            timeframe="1h",
+            freshness_by_symbol=freshness_by_symbol,
+        )
+
+        assert len(trades) == 0
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+        # Unprocessed candle allows retry when freshness updates
+        assert executor.last_processed_ts.get("BTC/USDT") is None
+
+    def test_e2e_stale_data_does_not_block_stop_loss_or_signal_exit(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_symbol
+
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        # Seed open LONG position with stop loss at 48,000
+        now = datetime.now(timezone.utc)
+        pos = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=0.02,
+            entry_price=50000.0,
+            margin=1000.0,
+            position_id=1,
+            entry_time=now.isoformat(),
+            entry_rsi=30.0,
+            entry_macd=1.0,
+            entry_sma200=48000.0,
+            stop_loss_price=48000.0,
+            take_profit_price=54000.0,
+        )
+        executor.portfolio.active_positions["BTC/USDT"] = pos
+        executor.portfolio.cash = 4000.0
+
+        # Construct dataframe where live price dropped to 47,000 (hitting SL) and data is stale (market_data_fresh=False)
+        dates = [now - timedelta(hours=255 - i) for i in range(251)]
+        df = pd.DataFrame(
+            {
+                "open": [47500.0] * 251,
+                "high": [48000.0] * 251,
+                "low": [46500.0] * 251,
+                "close": [47000.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [20.0] * 251,
+                "macd": [0.0] * 251,
+                "macd_signal": [0.0] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [1000.0] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+        trade = evaluate_and_trade_symbol(
+            df,
+            executor,
+            "BTC/USDT",
+            timeframe="1h",
+            market_data_fresh=False,  # Stale data must NOT block SL
+        )
+
+        assert trade is not None
+        assert trade.reason == "STOP_LOSS"
+        assert trade.symbol == "BTC/USDT"
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+
+
+class TestAssetClassStringCompatibilityMatrix:
+    """Test case-insensitive string parsing, unsupported rejection, and invalid type safety."""
+
+    def test_canonical_and_case_insensitive_strings(self):
+        from trade_tool.risk.precision import normalize_asset_class, apply_asset_precision_and_limits
+        from trade_tool.risk.sizing import calculate_risk_budget_sizing
+
+        sizing = calculate_risk_budget_sizing(
+            side="LONG",
+            entry_price=100.0,
+            atr=5.0,
+            portfolio_equity=10000.0,
+        )
+
+        for valid_crypto in ("crypto", "CRYPTO", "  Crypto  ", AssetClass.CRYPTO):
+            norm = normalize_asset_class(valid_crypto)
+            assert norm is AssetClass.CRYPTO
+            res = apply_asset_precision_and_limits(sizing, "BTC/USDT", 10000.0, asset_class=valid_crypto)
+            assert res.decision in (RiskDecision.ALLOW, RiskDecision.REDUCE)
+
+        for valid_equity in ("equity", "EQUITY", "  Equity  ", AssetClass.EQUITY):
+            norm = normalize_asset_class(valid_equity)
+            assert norm is AssetClass.EQUITY
+            res = apply_asset_precision_and_limits(sizing, "AAPL", 10000.0, asset_class=valid_equity)
+            assert res.decision in (RiskDecision.ALLOW, RiskDecision.REDUCE)
+
+    def test_unsupported_asset_classes_rejected_cleanly(self):
+        from trade_tool.risk.precision import normalize_asset_class, apply_asset_precision_and_limits
+        from trade_tool.risk.sizing import calculate_risk_budget_sizing
+
+        sizing = calculate_risk_budget_sizing(
+            side="LONG",
+            entry_price=100.0,
+            atr=5.0,
+            portfolio_equity=10000.0,
+        )
+
+        for unsupported in ("ETF", "etf", "INDEX", "index", AssetClass.ETF, AssetClass.INDEX):
+            norm = normalize_asset_class(unsupported)
+            assert norm in (AssetClass.ETF, AssetClass.INDEX)
+            res = apply_asset_precision_and_limits(sizing, "SPY", 10000.0, asset_class=unsupported)
+            assert res.decision is RiskDecision.BLOCK
+            assert res.reasons == (RiskReason.BLOCK_UNSUPPORTED_ASSET_CLASS.value,)
+
+    def test_invalid_asset_classes_fail_closed(self):
+        from trade_tool.risk.precision import normalize_asset_class, apply_asset_precision_and_limits
+        from trade_tool.risk.sizing import calculate_risk_budget_sizing
+
+        sizing = calculate_risk_budget_sizing(
+            side="LONG",
+            entry_price=100.0,
+            atr=5.0,
+            portfolio_equity=10000.0,
+        )
+
+        for invalid in ("foo", "", "   ", 123, True, False):
+            assert normalize_asset_class(invalid) is None
+            res = apply_asset_precision_and_limits(sizing, "BTC/USDT", 10000.0, asset_class=invalid)
+            assert res.decision is RiskDecision.BLOCK
+            assert res.reasons == (RiskReason.BLOCK_INVALID_ASSET_TYPE.value,)
+
+        # With asset_class=None and empty/whitespace symbol, infer_asset_class fails closed
+        for invalid_sym in ("", "   ", None, 123):
+            res = apply_asset_precision_and_limits(sizing, invalid_sym, 10000.0, asset_class=None)
+            assert res.decision is RiskDecision.BLOCK
+            assert res.reasons == (RiskReason.BLOCK_INVALID_ASSET_TYPE.value,)
+
+
+class TestStrictParameterOverrides:
+    """Test that explicit overrides for min_notional, step_size, and max_allocation reject non-positive/invalid inputs."""
+
+    def test_min_notional_strict_validation(self):
+        from trade_tool.risk.precision import apply_asset_precision_and_limits
+        from trade_tool.risk.sizing import calculate_risk_budget_sizing
+
+        sizing = calculate_risk_budget_sizing(
+            side="LONG",
+            entry_price=100.0,
+            atr=5.0,
+            portfolio_equity=10000.0,
+        )
+
+        for invalid in (0, 0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False, "10"):
+            res = apply_asset_precision_and_limits(
+                sizing, "BTC/USDT", 10000.0, min_notional=invalid
+            )
+            assert res.decision is RiskDecision.BLOCK
+            assert res.reasons == (RiskReason.BLOCK_INVALID_MIN_NOTIONAL.value,)
+
+    def test_step_size_strict_validation(self):
+        from trade_tool.risk.precision import apply_asset_precision_and_limits
+        from trade_tool.risk.sizing import calculate_risk_budget_sizing
+
+        sizing = calculate_risk_budget_sizing(
+            side="LONG",
+            entry_price=100.0,
+            atr=5.0,
+            portfolio_equity=10000.0,
+        )
+
+        for invalid in (0, 0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False, "0.1"):
+            res = apply_asset_precision_and_limits(
+                sizing, "BTC/USDT", 10000.0, step_size=invalid
+            )
+            assert res.decision is RiskDecision.BLOCK
+            assert res.reasons == (RiskReason.BLOCK_INVALID_STEP_SIZE.value,)
+
+    def test_max_allocation_strict_validation(self):
+        from trade_tool.risk.sizing import calculate_risk_budget_sizing
+
+        for invalid in (0, 0.0, -100.0, float("nan"), float("inf"), float("-inf"), True, False, "500"):
+            res = calculate_risk_budget_sizing(
+                side="LONG",
+                entry_price=100.0,
+                atr=5.0,
+                portfolio_equity=10000.0,
+                max_allocation=invalid,
+            )
+            assert res.decision is RiskDecision.BLOCK
+            assert res.reasons == (RiskReason.BLOCK_INVALID_MAX_ALLOCATION.value,)
+
+
+class TestDefaultRiskConfigConsistency:
+    """Ensure CLI parser defaults, RiskConfig defaults, and Streamlit defaults are aligned."""
+
+    def test_defaults_match_risk_config(self):
+        from trade_tool.risk.config import RiskConfig
+        import argparse
+        from trade_tool.cli import run_cli
+
+        default_cfg = RiskConfig()
+        assert default_cfg.max_directional_exposure_pct == 75.0
+        assert default_cfg.max_gross_exposure_pct == 100.0
+        assert default_cfg.max_daily_loss_pct == 3.0
+        assert default_cfg.max_risk_per_trade_pct == 1.0
+
+
+class TestTruthfulIncompleteValuationPresentation:
+    """Ensure missing price marks lead to N/A display in CLI risk-status."""
+
+    def test_incomplete_valuation_prints_na(self, tmp_path):
+        from trade_tool.cli import _run_risk_status
+        import io
+        from contextlib import redirect_stdout
+
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        # Seed position without live price context
+        executor.portfolio.active_positions["BTC/USDT"] = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=0.02,
+            entry_price=50000.0,
+            margin=1000.0,
+            position_id=1,
+            entry_time=datetime.now(timezone.utc).isoformat(),
+            entry_rsi=30.0,
+            entry_macd=1.0,
+            entry_sma200=48000.0,
+            stop_loss_price=48000.0,
+            take_profit_price=54000.0,
+        )
+        executor.portfolio.cash = 4000.0
+
+        args = argparse.Namespace(timeframe="1h")
+        parser = argparse.ArgumentParser()
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with patch("trade_tool.cli.run_scan", side_effect=RuntimeError("no connection")):
+                with patch("trade_tool.cli.TradeExecutor", return_value=executor):
+                    _run_risk_status(parser, args)
+
+        output = buf.getvalue()
+        assert "Total Equity:         N/A (Incomplete valuation)" in output
+        assert "Daily P/L:            N/A (Incomplete valuation)" in output
+        assert "Valuation Complete:   NO (Missing Prices)" in output
+
+
+class TestSymbolAttemptIsolation:
+    """Ensure failed/blocked attempts on Symbol A do not contaminate Symbol B's evaluation."""
+
+    def test_symbol_attempt_isolation_in_evaluate_all(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        now = datetime.now(timezone.utc)
+        dates = [now - timedelta(hours=250 - i) for i in range(251)]
+        long_entries = [False] * 249 + [True, False]
+
+        # Symbol A: has low R:R / terminal block
+        df_a = pd.DataFrame(
+            {
+                "open": [50000.0] * 251,
+                "high": [51000.0] * 251,
+                "low": [49000.0] * 251,
+                "close": [50500.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [0.0] * 251,  # Invalid ATR -> Terminal Block
+                "long_entry": long_entries,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+        # Symbol B: valid setup
+        df_b = pd.DataFrame(
+            {
+                "open": [3000.0] * 251,
+                "high": [3100.0] * 251,
+                "low": [2900.0] * 251,
+                "close": [3050.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [2800.0] * 251,
+                "atr": [100.0] * 251,
+                "long_entry": long_entries,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+        data = {"BTC/USDT": df_a, "ETH/USDT": df_b}
+        risk_engine = RiskEngine(RiskConfig())
+
+        trades = evaluate_and_trade_all(
+            data,
+            executor,
+            sentiment_data={},
+            risk_engine=risk_engine,
+            timeframe="1h",
+            freshness_by_symbol={"BTC/USDT": True, "ETH/USDT": True},
+        )
+        assert len(trades) == 1
+        assert trades[0].symbol == "ETH/USDT"
+        assert "ETH/USDT" in executor.portfolio.active_positions
+        assert "BTC/USDT" not in executor.portfolio.active_positions

@@ -25,7 +25,9 @@ from trade_tool.market_data import DataFetcher
 from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.service import MarketDataService
 from trade_tool.models import TradeRecord
+from trade_tool.risk.models import is_risk_reason_retryable
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+
 
 
 # ---------------------------------------------------------------------------
@@ -308,7 +310,12 @@ def run_instrument_scan(
 # Per-symbol evaluation (one confirmed candle, one symbol, at most one action)
 # ---------------------------------------------------------------------------
 
-def _is_retryable(status: dict, executed: Optional[TradeRecord], entry_attempt: Optional[object] = None) -> bool:
+def _is_retryable(
+    status: dict,
+    executed: Optional[TradeRecord],
+    entry_attempt: Optional[object] = None,
+    symbol: Optional[str] = None,
+) -> bool:
     """Classify a signal-evaluation outcome for the current confirmed candle.
 
     Returns True only when the candle must NOT be marked as processed, i.e.
@@ -316,66 +323,32 @@ def _is_retryable(status: dict, executed: Optional[TradeRecord], entry_attempt: 
     blocking condition clears:
 
     * a valid LONG/SHORT entry signal (``OPEN_LONG`` / ``OPEN_SHORT``) that
-      produced no trade — it was blocked only by insufficient shared cash or
-      the concurrent-position cap, both of which can clear without a new
-      confirmed candle;
+      produced no trade — it was blocked only by dynamic conditions (such as
+      insufficient cash, concurrent-position cap, daily loss limit, portfolio risk cap,
+      or stale market data) which can clear without a new confirmed candle;
     * an entry vetoed by sentiment (action ``NONE`` with the
       ``"BLOCKED (SENTIMENT)"`` label) — a later, better sentiment reading on
       the same candle may allow the entry.
 
     Every terminal outcome returns False: a trade already happened this
     candle (``executed`` is not None), a neutral or hold no-action state,
-    an exit signal, and any unknown/unlisted state (fail closed toward
-    terminal — such a state cannot become actionable without a new
-    confirmed candle).
-
-    Terminal risk blocks (e.g. invalid ATR, low R:R, lot size 0, min notional)
-    fail closed and return False so the candle is marked processed and does
-    not loop forever. Dynamic conditions (insufficient cash, daily loss limit,
-    risk capacity, stale data) return True so they can clear during the candle.
+    an exit signal, and terminal risk blocks (invalid price, invalid ATR, low R:R,
+    min notional, unsupported asset class, invalid overrides) that cannot change
+    without a new candle.
     """
     if executed is not None:
         return False
     action = status.get("action")
     if action in ("OPEN_LONG", "OPEN_SHORT"):
         if entry_attempt is not None:
-            if entry_attempt.risk_result is not None:
-                terminal_reasons = {
-                    "BLOCK_INVALID_PRICE",
-                    "BLOCK_INVALID_ATR",
-                    "BLOCK_INVALID_SIDE",
-                    "BLOCK_RR_TOO_LOW",
-                    "BLOCK_STOP_OUT_OF_BOUNDS",
-                    "BLOCK_LOT_SIZE_ZERO",
-                    "BLOCK_MIN_NOTIONAL",
-                    "BLOCK_INVALID_ASSET_TYPE",
-                    "BLOCK_UNSUPPORTED_ASSET_CLASS",
-                    "BLOCK_INVALID_PORTFOLIO_RISK_STATE",
-                }
-                dynamic_reasons = {
-                    "BLOCK_INSUFFICIENT_CASH",
-                    "BLOCK_MAX_CONCURRENT_POSITIONS",
-                    "BLOCK_DAILY_BASELINE_UNAVAILABLE",
-                    "BLOCK_PORTFOLIO_VALUATION_INCOMPLETE",
-                    "BLOCK_MISSING_OPEN_POSITION_RISK_DATA",
-                    "BLOCK_DAILY_LOSS_EXCEEDED",
-                    "BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED",
-                    "BLOCK_GROSS_EXPOSURE_EXCEEDED",
-                    "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED",
-                    "BLOCK_STALE_MARKET_DATA",
-                }
-                reasons = entry_attempt.reasons or ()
-                if any(r in terminal_reasons for r in reasons):
-                    return False
-                if any(r in dynamic_reasons for r in reasons):
+            # Check symbol identity to guarantee attempts from other symbols never leak
+            if symbol is not None and getattr(entry_attempt, "symbol", None) is not None:
+                if entry_attempt.symbol != symbol:
                     return True
-                return False  # unknown risk reasons fail-closed to terminal
-            if any(
-                r in ("BLOCK_INSUFFICIENT_CASH", "BLOCK_MAX_CONCURRENT_POSITIONS", "BLOCK_STALE_MARKET_DATA")
-                for r in entry_attempt.reasons
-            ):
-                return True
-            return False
+            if hasattr(entry_attempt, "retryable"):
+                return bool(entry_attempt.retryable)
+            reasons = getattr(entry_attempt, "reasons", ())
+            return is_risk_reason_retryable(reasons)
         return True
     if action == "NONE" and "BLOCKED (SENTIMENT)" in status.get("label", ""):
         return True
@@ -462,8 +435,7 @@ def evaluate_and_trade_symbol(
             sentiment_score=sentiment_score,
         )
 
-
-    if _is_retryable(status, executed, entry_attempt=executor.last_entry_attempt):
+    if _is_retryable(status, executed, entry_attempt=executor.last_entry_attempt, symbol=symbol):
         # The same candle may still become actionable: mark nothing and
         # persist nothing (open_position/close_position only saved on success).
         return None
@@ -483,12 +455,32 @@ def evaluate_and_trade_all(
     sentiment_data: Optional[dict[str, dict]] = None,
     risk_engine: Optional[object] = None,
     timeframe: str = "1h",
-):
-    """Run the per-symbol decision step across the whole watchlist."""
+    freshness_by_symbol: Optional[dict[str, object]] = None,
+) -> list[TradeRecord]:
+    """Run the per-symbol decision step across the whole watchlist with explicit freshness."""
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
     executed = []
     for symbol, df in data.items():
+        # Clear previous entry attempt to prevent leakage across symbols
+        executor.last_entry_attempt = None
+
         sent = (sentiment_data or {}).get(symbol, {})
+
+        # Resolve explicit market data freshness if provided
+        market_data_fresh: Optional[bool] = None
+        if freshness_by_symbol is not None:
+            f_val = freshness_by_symbol.get(symbol)
+            if isinstance(f_val, bool):
+                market_data_fresh = f_val
+            elif hasattr(f_val, "state"):
+                from trade_tool.streamlit_app import FreshnessState
+                market_data_fresh = (f_val.state is FreshnessState.FRESH)
+            elif isinstance(f_val, str):
+                market_data_fresh = (f_val.upper() == "FRESH")
+            elif f_val is not None:
+                from trade_tool.streamlit_app import FreshnessState
+                market_data_fresh = (f_val is FreshnessState.FRESH)
+
         trade = evaluate_and_trade_symbol(
             df,
             executor,
@@ -497,6 +489,7 @@ def evaluate_and_trade_all(
             risk_engine=risk_engine,
             current_prices=live_prices,
             timeframe=timeframe,
+            market_data_fresh=market_data_fresh,
         )
         if trade is not None:
             executed.append(trade)

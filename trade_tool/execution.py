@@ -25,7 +25,9 @@ from trade_tool.risk.models import (
     OpenPositionRiskInput,
     RiskDecision,
     RiskReason,
+    is_risk_reason_retryable,
 )
+
 
 import numpy as np
 import pandas as pd
@@ -491,6 +493,7 @@ class TradeExecutor:
                     or sizing_result.amount <= 0
                     or sizing_result.margin <= 0
                 ):
+                    is_retry = is_risk_reason_retryable(sizing_result.reasons)
                     self.last_entry_attempt = EntryAttemptResult(
                         symbol=symbol,
                         side=side,
@@ -498,9 +501,10 @@ class TradeExecutor:
                         executed=False,
                         risk_result=sizing_result,
                         reasons=sizing_result.reasons,
-                        retryable=False,
+                        retryable=is_retry,
                     )
                     return None
+
 
                 margin = sizing_result.margin
                 coin_amount = sizing_result.amount

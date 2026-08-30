@@ -55,24 +55,33 @@ def quantize_amount_down(amount: float, step_size: float) -> float:
     return max(0.0, result)
 
 
+def normalize_asset_class(val: object) -> AssetClass | None:
+    """Normalize an AssetClass enum instance or case-insensitive string into canonical AssetClass."""
+    if isinstance(val, AssetClass):
+        return val
+    if isinstance(val, str):
+        clean = val.strip()
+        if not clean:
+            return None
+        if clean.upper() in AssetClass.__members__:
+            return AssetClass[clean.upper()]
+        try:
+            return AssetClass(clean.lower())
+        except ValueError:
+            return None
+    return None
+
+
 def apply_asset_precision_and_limits(
     candidate_sizing: PositionSizingResult,
     symbol: str,
     portfolio_equity: float,
-    asset_class: Optional[Union[AssetClass, str]] = None,
+    asset_class: Optional[AssetClass | str] = None,
     step_size: Optional[float] = None,
     min_notional: Optional[float] = None,
     config: Optional[RiskConfig] = None,
 ) -> PositionSizingResult:
-    """Apply asset-specific lot size, step size rounding, and minimum notional exchange filters.
-
-    - For Equities: enforces integer shares (step_size=1.0) and min notional.
-    - For Crypto: quantizes amount down to step size and enforces min notional (e.g. 10 USDT).
-    - If quantized amount is 0: emits BLOCK_LOT_SIZE_ZERO.
-    - If trade value is below min notional: emits BLOCK_MIN_NOTIONAL.
-    - If asset class is unsupported (e.g. ETF, INDEX): emits BLOCK_UNSUPPORTED_ASSET_CLASS.
-    - Recalculates margin, risk_amount, and risk_pct with strict consistency.
-    """
+    """Apply asset-specific step size quantization and minimum notional constraints."""
     if candidate_sizing.decision is RiskDecision.BLOCK or candidate_sizing.stop_levels is None:
         return candidate_sizing
 
@@ -92,11 +101,11 @@ def apply_asset_precision_and_limits(
                 stop_levels=candidate_sizing.stop_levels,
                 risk_amount=0.0,
                 risk_pct=0.0,
-                reasons=(RiskReason.BLOCK_INVALID_PORTFOLIO_RISK_STATE.value,),
+                reasons=(RiskReason.BLOCK_INVALID_STEP_SIZE.value,),
             )
 
     if min_notional is not None:
-        if isinstance(min_notional, bool) or not isinstance(min_notional, (int, float)) or not math.isfinite(min_notional) or min_notional < 0:
+        if isinstance(min_notional, bool) or not isinstance(min_notional, (int, float)) or not math.isfinite(min_notional) or min_notional <= 0:
             return PositionSizingResult(
                 decision=RiskDecision.BLOCK,
                 amount=0.0,
@@ -105,7 +114,7 @@ def apply_asset_precision_and_limits(
                 stop_levels=candidate_sizing.stop_levels,
                 risk_amount=0.0,
                 risk_pct=0.0,
-                reasons=(RiskReason.BLOCK_INVALID_PORTFOLIO_RISK_STATE.value,),
+                reasons=(RiskReason.BLOCK_INVALID_MIN_NOTIONAL.value,),
             )
 
     # Determine asset class
@@ -123,21 +132,19 @@ def apply_asset_precision_and_limits(
                 risk_pct=0.0,
                 reasons=(RiskReason.BLOCK_INVALID_ASSET_TYPE.value,),
             )
-    elif isinstance(asset_class, AssetClass):
-        ac = asset_class
-    elif isinstance(asset_class, str) and asset_class.upper() in AssetClass.__members__:
-        ac = AssetClass(asset_class.upper())
     else:
-        return PositionSizingResult(
-            decision=RiskDecision.BLOCK,
-            amount=0.0,
-            margin=0.0,
-            side=candidate_sizing.side,
-            stop_levels=candidate_sizing.stop_levels,
-            risk_amount=0.0,
-            risk_pct=0.0,
-            reasons=(RiskReason.BLOCK_INVALID_ASSET_TYPE.value,),
-        )
+        ac = normalize_asset_class(asset_class)
+        if ac is None:
+            return PositionSizingResult(
+                decision=RiskDecision.BLOCK,
+                amount=0.0,
+                margin=0.0,
+                side=candidate_sizing.side,
+                stop_levels=candidate_sizing.stop_levels,
+                risk_amount=0.0,
+                risk_pct=0.0,
+                reasons=(RiskReason.BLOCK_INVALID_ASSET_TYPE.value,),
+            )
 
     # Deterministically block unsupported asset classes for Phase 2D execution
     if ac not in (AssetClass.CRYPTO, AssetClass.EQUITY):
