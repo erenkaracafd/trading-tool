@@ -2,6 +2,7 @@
 
 from trade_tool.risk.config import RiskConfig
 from trade_tool.risk.models import (
+    OpenPositionRiskInput,
     PortfolioRiskState,
     PositionSizingResult,
     RiskDecision,
@@ -23,6 +24,7 @@ __all__ = [
     "RiskReason",
     "StopLevels",
     "PositionSizingResult",
+    "OpenPositionRiskInput",
     "PortfolioRiskState",
     "calculate_atr_stop_levels",
     "calculate_risk_budget_sizing",

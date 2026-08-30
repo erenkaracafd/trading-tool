@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
 
-@dataclass
+def _validate_positive_finite(name: str, val: object) -> None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+        raise ValueError(f"{name} must be a positive finite number, got {val!r}")
+
+
+def _validate_non_negative_finite(name: str, val: object) -> None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+        raise ValueError(f"{name} must be a non-negative finite number, got {val!r}")
+
+
+@dataclass(frozen=True)
 class RiskConfig:
-    """Configuration for deterministic risk budgeting and position sizing."""
+    """Immutable, strictly validated configuration for deterministic risk budgeting and position sizing."""
     # Trade-level risk parameters
     max_risk_per_trade_pct: float = 1.0       # Max portfolio equity risked on a single trade (%)
     atr_stop_multiplier: float = 2.0          # Multiplier on ATR to set stop-loss distance
@@ -23,3 +34,26 @@ class RiskConfig:
     max_portfolio_risk_pct: float = 6.0       # Maximum total open stop-loss risk (%) across all positions
     max_gross_exposure_pct: float = 100.0     # Maximum total open position margin as % of equity
     max_directional_exposure_pct: float = 75.0  # Maximum net Long or Short exposure as % of total equity
+
+    def __post_init__(self) -> None:
+        _validate_positive_finite("max_risk_per_trade_pct", self.max_risk_per_trade_pct)
+        _validate_positive_finite("atr_stop_multiplier", self.atr_stop_multiplier)
+        _validate_positive_finite("take_profit_risk_multiplier", self.take_profit_risk_multiplier)
+        _validate_positive_finite("min_stop_distance_pct", self.min_stop_distance_pct)
+        _validate_positive_finite("max_stop_distance_pct", self.max_stop_distance_pct)
+
+        if self.max_stop_distance_pct < self.min_stop_distance_pct:
+            raise ValueError(
+                f"max_stop_distance_pct ({self.max_stop_distance_pct}) cannot be less than "
+                f"min_stop_distance_pct ({self.min_stop_distance_pct})"
+            )
+
+        _validate_positive_finite("min_risk_reward_ratio", self.min_risk_reward_ratio)
+
+        if self.max_allocation_per_trade is not None:
+            _validate_positive_finite("max_allocation_per_trade", self.max_allocation_per_trade)
+
+        _validate_positive_finite("max_daily_loss_pct", self.max_daily_loss_pct)
+        _validate_positive_finite("max_portfolio_risk_pct", self.max_portfolio_risk_pct)
+        _validate_positive_finite("max_gross_exposure_pct", self.max_gross_exposure_pct)
+        _validate_positive_finite("max_directional_exposure_pct", self.max_directional_exposure_pct)

@@ -26,15 +26,17 @@ def calculate_atr_stop_levels(
     """
     if side not in VALID_SIDES:
         raise ValueError(f"Unknown position side: {side!r}. Must be one of {VALID_SIDES}.")
-    if entry_price <= 0 or not math.isfinite(entry_price):
-        raise ValueError(f"entry_price must be positive and finite, got {entry_price}")
-    if atr <= 0 or not math.isfinite(atr):
-        raise ValueError(f"atr must be positive and finite, got {atr}")
-    if atr_multiplier <= 0:
-        raise ValueError(f"atr_multiplier must be positive, got {atr_multiplier}")
-    if take_profit_multiplier <= 0:
-        raise ValueError(f"take_profit_multiplier must be positive, got {take_profit_multiplier}")
-    if min_stop_pct <= 0 or max_stop_pct < min_stop_pct:
+    if isinstance(entry_price, bool) or not isinstance(entry_price, (int, float)) or not math.isfinite(entry_price) or entry_price <= 0:
+        raise ValueError(f"entry_price must be a positive finite number, got {entry_price!r}")
+    if isinstance(atr, bool) or not isinstance(atr, (int, float)) or not math.isfinite(atr) or atr <= 0:
+        raise ValueError(f"atr must be a positive finite number, got {atr!r}")
+    if isinstance(atr_multiplier, bool) or not isinstance(atr_multiplier, (int, float)) or not math.isfinite(atr_multiplier) or atr_multiplier <= 0:
+        raise ValueError(f"atr_multiplier must be a positive finite number, got {atr_multiplier!r}")
+    if isinstance(take_profit_multiplier, bool) or not isinstance(take_profit_multiplier, (int, float)) or not math.isfinite(take_profit_multiplier) or take_profit_multiplier <= 0:
+        raise ValueError(f"take_profit_multiplier must be a positive finite number, got {take_profit_multiplier!r}")
+    if isinstance(min_stop_pct, bool) or not isinstance(min_stop_pct, (int, float)) or not math.isfinite(min_stop_pct) or min_stop_pct <= 0:
+        raise ValueError(f"min_stop_pct must be a positive finite number, got {min_stop_pct!r}")
+    if isinstance(max_stop_pct, bool) or not isinstance(max_stop_pct, (int, float)) or not math.isfinite(max_stop_pct) or max_stop_pct < min_stop_pct:
         raise ValueError(f"invalid stop pct bounds: min={min_stop_pct}, max={max_stop_pct}")
 
     raw_distance = atr * atr_multiplier
@@ -50,9 +52,13 @@ def calculate_atr_stop_levels(
     if side == "LONG":
         stop_loss_price = max(0.0, entry_price - stop_distance)
         take_profit_price = entry_price + take_profit_distance
+        if stop_loss_price > entry_price:
+            raise ValueError(f"Invalid LONG stop geometry: stop {stop_loss_price} > entry {entry_price}")
     else:  # SHORT
         stop_loss_price = entry_price + stop_distance
         take_profit_price = max(0.0, entry_price - take_profit_distance)
+        if stop_loss_price < entry_price:
+            raise ValueError(f"Invalid SHORT stop geometry: stop {stop_loss_price} < entry {entry_price}")
 
     risk_reward_ratio = (take_profit_distance / stop_distance) if stop_distance > 0 else 0.0
     stop_distance_pct = (stop_distance / entry_price) * 100.0
@@ -76,61 +82,99 @@ def calculate_risk_budget_sizing(
     side: str,
     entry_price: float,
     atr: float,
-    portfolio_cash: float,
+    portfolio_equity: float,
+    available_cash: Optional[float] = None,
     config: Optional[RiskConfig] = None,
     max_allocation: Optional[float] = None,
 ) -> PositionSizingResult:
     """Calculate volatility-adjusted position size based on portfolio risk budget.
 
-    Position size is sized so that exiting at the stop loss loses exactly
-    `max_risk_per_trade_pct` of portfolio equity. If the required margin exceeds
-    available cash (or an explicit allocation cap), position size is scaled down (REDUCE).
+    - Risk budget is calculated from total portfolio equity (`portfolio_equity * max_risk_per_trade_pct`).
+    - Position margin is separately constrained by available cash (`available_cash`) and optional allocation caps.
+    - If required margin exceeds available cash ceiling, position is scaled down (REDUCE).
     """
     cfg = config if config is not None else RiskConfig()
+    cash = available_cash if available_cash is not None else portfolio_equity
 
     # Fail-closed validations
-    if portfolio_cash <= 0 or not math.isfinite(portfolio_cash):
+    if side not in VALID_SIDES:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=str(side),
+            stop_levels=None,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_INVALID_SIDE.value,),
+        )
+
+    if (
+        isinstance(portfolio_equity, bool)
+        or not isinstance(portfolio_equity, (int, float))
+        or not math.isfinite(portfolio_equity)
+        or portfolio_equity <= 0
+    ):
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=side,
             stop_levels=None,
             risk_amount=0.0,
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_INSUFFICIENT_CASH.value,),
         )
 
-    if entry_price <= 0 or not math.isfinite(entry_price):
+    if (
+        isinstance(cash, bool)
+        or not isinstance(cash, (int, float))
+        or not math.isfinite(cash)
+        or cash <= 0
+    ):
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=side,
+            stop_levels=None,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_INSUFFICIENT_CASH.value,),
+        )
+
+    if (
+        isinstance(entry_price, bool)
+        or not isinstance(entry_price, (int, float))
+        or not math.isfinite(entry_price)
+        or entry_price <= 0
+    ):
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=side,
             stop_levels=None,
             risk_amount=0.0,
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_INVALID_PRICE.value,),
         )
 
-    if atr <= 0 or not math.isfinite(atr):
+    if (
+        isinstance(atr, bool)
+        or not isinstance(atr, (int, float))
+        or not math.isfinite(atr)
+        or atr <= 0
+    ):
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=side,
             stop_levels=None,
             risk_amount=0.0,
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_INVALID_ATR.value,),
-        )
-
-    if side not in VALID_SIDES:
-        return PositionSizingResult(
-            decision=RiskDecision.BLOCK,
-            amount=0.0,
-            margin=0.0,
-            stop_levels=None,
-            risk_amount=0.0,
-            risk_pct=0.0,
-            reasons=(RiskReason.BLOCK_INVALID_SIDE.value,),
         )
 
     try:
@@ -148,6 +192,7 @@ def calculate_risk_budget_sizing(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=side,
             stop_levels=None,
             risk_amount=0.0,
             risk_pct=0.0,
@@ -159,14 +204,15 @@ def calculate_risk_budget_sizing(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=side,
             stop_levels=stop_levels,
             risk_amount=0.0,
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_RR_TOO_LOW.value,),
         )
 
-    # Risk budget = portfolio_cash * (risk_pct / 100)
-    risk_budget = portfolio_cash * (cfg.max_risk_per_trade_pct / 100.0)
+    # Risk budget = portfolio_equity * (max_risk_per_trade_pct / 100)
+    risk_budget = portfolio_equity * (cfg.max_risk_per_trade_pct / 100.0)
 
     # Position amount = risk_budget / stop_distance
     target_amount = risk_budget / stop_levels.stop_distance
@@ -174,13 +220,14 @@ def calculate_risk_budget_sizing(
 
     # Determine allocation ceiling
     allocation_cap = max_allocation if max_allocation is not None else cfg.max_allocation_per_trade
-    cash_ceiling = portfolio_cash if allocation_cap is None else min(portfolio_cash, allocation_cap)
+    cash_ceiling = cash if allocation_cap is None else min(cash, allocation_cap)
 
     if cash_ceiling <= 0:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=side,
             stop_levels=stop_levels,
             risk_amount=0.0,
             risk_pct=0.0,
@@ -192,17 +239,18 @@ def calculate_risk_budget_sizing(
         adjusted_amount = cash_ceiling / entry_price
         adjusted_margin = cash_ceiling
         adjusted_risk_amount = adjusted_amount * stop_levels.stop_distance
-        adjusted_risk_pct = (adjusted_risk_amount / portfolio_cash) * 100.0
-        
+        adjusted_risk_pct = (adjusted_risk_amount / portfolio_equity) * 100.0
+
         reason = (
             RiskReason.REDUCED_BY_MAX_ALLOCATION.value
-            if (allocation_cap is not None and allocation_cap < portfolio_cash and required_margin > allocation_cap)
+            if (allocation_cap is not None and allocation_cap < cash and required_margin > allocation_cap)
             else RiskReason.REDUCED_BY_AVAILABLE_CASH.value
         )
         return PositionSizingResult(
             decision=RiskDecision.REDUCE,
             amount=adjusted_amount,
             margin=adjusted_margin,
+            side=side,
             stop_levels=stop_levels,
             risk_amount=adjusted_risk_amount,
             risk_pct=adjusted_risk_pct,
@@ -213,6 +261,7 @@ def calculate_risk_budget_sizing(
         decision=RiskDecision.ALLOW,
         amount=target_amount,
         margin=required_margin,
+        side=side,
         stop_levels=stop_levels,
         risk_amount=risk_budget,
         risk_pct=cfg.max_risk_per_trade_pct,

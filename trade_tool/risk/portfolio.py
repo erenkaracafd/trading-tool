@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Optional, Union
 
+from trade_tool.config import VALID_SIDES
 from trade_tool.models import Portfolio, TradeRecord
 from trade_tool.risk.config import RiskConfig
 from trade_tool.risk.models import (
+    OpenPositionRiskInput,
     PortfolioRiskState,
     PositionSizingResult,
     RiskDecision,
@@ -18,74 +20,132 @@ from trade_tool.risk.models import (
 def evaluate_portfolio_risk_state(
     portfolio: Portfolio,
     current_prices: Optional[dict[str, float]] = None,
-    closed_trades_today: Optional[list[TradeRecord]] = None,
+    open_positions_risk: Optional[Union[dict[str, OpenPositionRiskInput], list[OpenPositionRiskInput], tuple[OpenPositionRiskInput, ...]]] = None,
     starting_day_equity: Optional[float] = None,
-    default_stop_loss_pct: float = 2.0,
+    net_external_cashflow_today: float = 0.0,
+    closed_trades_today: Optional[list[TradeRecord]] = None,
 ) -> PortfolioRiskState:
     """Evaluate consolidated portfolio risk, mark-to-market equity, and exposure metrics.
 
     Calculates:
-    - Mark-to-market total equity = cash + open_margin + unrealized_pnl
-    - Open stop-loss risk across active positions
-    - Today's cumulative realized + unrealized PnL and daily loss percentage
+    - Mark-to-market total equity strictly matching Portfolio.total_value() accounting semantics
+    - Valuation completeness across active positions (missing/invalid prices marked fail-closed)
+    - Exact open stop-loss risk from OpenPositionRiskInput (missing metadata marked fail-closed)
+    - True daily loss percentage from start-of-day equity delta without double-counting closed trades
     - Directional (Long vs Short) and Gross exposures
     """
     prices = current_prices or {}
     closed_trades = closed_trades_today or []
 
+    # 1. Valuation and Current Marks completeness check
+    missing_price_symbols: list[str] = []
+    for sym in portfolio.active_positions:
+        if sym not in prices:
+            missing_price_symbols.append(sym)
+            continue
+        p = prices[sym]
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) or p <= 0:
+            missing_price_symbols.append(sym)
+
+    valuation_complete = len(missing_price_symbols) == 0
+
+    # 2. Total Equity Calculation (single source of truth with Portfolio.total_value)
+    if valuation_complete:
+        total_equity = float(portfolio.total_value(prices))
+    else:
+        # Fallback valuation using entry prices when marks are incomplete (marked incomplete)
+        entry_prices = {sym: float(pos.entry_price) for sym, pos in portfolio.active_positions.items()}
+        total_equity = float(portfolio.total_value(entry_prices))
+
     portfolio_cash = float(portfolio.cash)
     open_margin = 0.0
     long_exposure = 0.0
     short_exposure = 0.0
-    daily_unrealized_pnl = 0.0
-    open_risk_amount = 0.0
+    current_unrealized_pnl = 0.0
 
-    for symbol, pos in portfolio.active_positions.items():
+    for sym, pos in portfolio.active_positions.items():
         margin = float(pos.margin)
         open_margin += margin
-        price = prices.get(symbol, float(pos.entry_price))
+        price = prices.get(sym, float(pos.entry_price))
 
         if pos.position_side == "LONG":
             pos_pnl = float(pos.amount) * (price - float(pos.entry_price))
             long_exposure += margin
-        else:  # SHORT
+        elif pos.position_side == "SHORT":
             pos_pnl = float(pos.amount) * (float(pos.entry_price) - price)
             short_exposure += margin
+        else:
+            raise ValueError(f"Invalid position_side {pos.position_side!r} for active position {sym}")
 
-        daily_unrealized_pnl += pos_pnl
-        # Stop-loss risk estimation for active position
-        pos_risk = margin * (default_stop_loss_pct / 100.0)
-        open_risk_amount += pos_risk
+        current_unrealized_pnl += pos_pnl
 
     gross_exposure = long_exposure + short_exposure
     net_exposure = abs(long_exposure - short_exposure)
 
-    # Realized PnL from trades closed today
+    # 3. Exact Open Position Risk Calculation
+    risk_map: dict[str, OpenPositionRiskInput] = {}
+    if isinstance(open_positions_risk, dict):
+        risk_map = open_positions_risk
+    elif isinstance(open_positions_risk, (list, tuple)):
+        risk_map = {r.symbol: r for r in open_positions_risk}
+
+    open_risk_amount = 0.0
+    missing_risk_symbols: list[str] = []
+
+    for sym, pos in portfolio.active_positions.items():
+        if sym not in risk_map:
+            missing_risk_symbols.append(sym)
+            continue
+        risk_in = risk_map[sym]
+        sl = risk_in.stop_loss_price
+        if isinstance(sl, bool) or not isinstance(sl, (int, float)) or not math.isfinite(sl) or sl <= 0:
+            missing_risk_symbols.append(sym)
+            continue
+
+        # Downside risk from entry baseline
+        if pos.position_side == "LONG":
+            # If stop >= entry, downside risk from entry is 0 (trailing stop in profit)
+            pos_risk = max(0.0, float(pos.entry_price) - float(sl)) * float(pos.amount)
+        elif pos.position_side == "SHORT":
+            # If stop <= entry, downside risk from entry is 0
+            pos_risk = max(0.0, float(sl) - float(pos.entry_price)) * float(pos.amount)
+        else:
+            missing_risk_symbols.append(sym)
+            continue
+
+        open_risk_amount += pos_risk
+
+    open_risk_complete = len(missing_risk_symbols) == 0
+    open_risk_pct = (open_risk_amount / total_equity) * 100.0 if total_equity > 0 else 0.0
+
+    # 4. True Daily Loss Calculation (Start-of-Day Equity Delta)
+    if (
+        starting_day_equity is None
+        or isinstance(starting_day_equity, bool)
+        or not isinstance(starting_day_equity, (int, float))
+        or not math.isfinite(starting_day_equity)
+        or starting_day_equity <= 0
+    ):
+        daily_loss_available = False
+        daily_pnl = None
+        daily_loss_pct = 0.0
+    else:
+        daily_loss_available = True
+        flow = (
+            float(net_external_cashflow_today)
+            if (isinstance(net_external_cashflow_today, (int, float)) and math.isfinite(net_external_cashflow_today))
+            else 0.0
+        )
+        daily_pnl = total_equity - float(starting_day_equity) - flow
+        daily_loss_pct = (abs(daily_pnl) / float(starting_day_equity)) * 100.0 if daily_pnl < 0 else 0.0
+
+    # Realized PnL from trades closed today (reporting breakdown only)
     daily_realized_pnl = 0.0
     for t in closed_trades:
         if getattr(t, "side", None) == "CLOSE":
-            if hasattr(t, "pnl") and t.pnl is not None:
-                daily_realized_pnl += float(t.pnl)
-            elif getattr(t, "pnl_pct", None) is not None and getattr(t, "entry_price", None) is not None:
+            if getattr(t, "pnl_pct", None) is not None and getattr(t, "entry_price", None) is not None:
                 pos_margin = float(t.amount) * float(t.entry_price)
                 daily_realized_pnl += (float(t.pnl_pct) / 100.0) * pos_margin
-
-    total_equity = portfolio_cash + open_margin + daily_unrealized_pnl
-    daily_total_pnl = daily_realized_pnl + daily_unrealized_pnl
-
-    # Baseline reference for calculating daily loss percentage
-    if starting_day_equity is not None and starting_day_equity > 0:
-        base_equity = starting_day_equity
-    else:
-        inferred_start = total_equity - daily_total_pnl
-        base_equity = inferred_start if inferred_start > 0 else max(1.0, total_equity)
-
-    if daily_total_pnl < 0:
-        daily_loss_pct = (abs(daily_total_pnl) / base_equity) * 100.0
-    else:
-        daily_loss_pct = 0.0
-
-    open_risk_pct = (open_risk_amount / total_equity) * 100.0 if total_equity > 0 else 0.0
 
     return PortfolioRiskState(
         portfolio_cash=portfolio_cash,
@@ -93,10 +153,15 @@ def evaluate_portfolio_risk_state(
         open_margin=open_margin,
         open_risk_amount=open_risk_amount,
         open_risk_pct=open_risk_pct,
-        daily_realized_pnl=daily_realized_pnl,
-        daily_unrealized_pnl=daily_unrealized_pnl,
-        daily_total_pnl=daily_total_pnl,
+        open_risk_complete=open_risk_complete,
+        missing_risk_symbols=tuple(missing_risk_symbols),
+        valuation_complete=valuation_complete,
+        missing_price_symbols=tuple(missing_price_symbols),
+        daily_loss_available=daily_loss_available,
+        daily_pnl=daily_pnl,
         daily_loss_pct=daily_loss_pct,
+        daily_realized_pnl=daily_realized_pnl,
+        current_unrealized_pnl=current_unrealized_pnl,
         long_exposure=long_exposure,
         short_exposure=short_exposure,
         gross_exposure=gross_exposure,
@@ -108,22 +173,53 @@ def evaluate_portfolio_risk_state(
 def validate_new_position_risk(
     candidate_sizing: PositionSizingResult,
     symbol: str,
-    side: str,
     portfolio_state: PortfolioRiskState,
     config: Optional[RiskConfig] = None,
+    side: Optional[str] = None,
 ) -> PositionSizingResult:
     """Validate and potentially scale down a candidate trade against portfolio risk limits.
 
-    Enforces:
-    1. Daily Loss Limit (Kill switch): blocks entries if daily loss exceeds threshold.
-    2. Gross Exposure Cap: scales down or blocks if gross exposure would exceed limit.
-    3. Portfolio Open Risk Cap: scales down or blocks if total stop-loss risk would exceed cap.
-    4. Directional Exposure Limit: blocks entries that create unbalanced Long or Short concentration.
+    Constraint evaluation order:
+    1. Authoritative side validation (mismatch -> BLOCK)
+    2. Prior block propagation
+    3. Portfolio valuation completeness (missing/invalid prices -> BLOCK)
+    4. Start-of-day baseline availability (unavailable -> BLOCK)
+    5. Daily Loss Limit Kill Switch (daily loss exceeded -> BLOCK)
+    6. Active position risk completeness (missing stop metadata -> BLOCK)
+    7. Gross Exposure Cap (exceeded -> REDUCE or BLOCK)
+    8. Portfolio Open Risk Cap (exceeded -> REDUCE or BLOCK)
+    9. Directional Exposure Limit (exceeded -> BLOCK)
     """
-    if candidate_sizing.decision is RiskDecision.BLOCK:
-        return candidate_sizing
+    cand_side = candidate_sizing.side
 
-    if candidate_sizing.stop_levels is None:
+    # 1. Authoritative side validation
+    if cand_side not in VALID_SIDES:
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=str(cand_side),
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_INVALID_SIDE.value,),
+        )
+
+    if side is not None:
+        if side not in VALID_SIDES or side != cand_side:
+            return PositionSizingResult(
+                decision=RiskDecision.BLOCK,
+                amount=0.0,
+                margin=0.0,
+                side=cand_side,
+                stop_levels=candidate_sizing.stop_levels,
+                risk_amount=0.0,
+                risk_pct=0.0,
+                reasons=(RiskReason.BLOCK_SIDE_MISMATCH.value,),
+            )
+
+    # 2. Prior block propagation
+    if candidate_sizing.decision is RiskDecision.BLOCK or candidate_sizing.stop_levels is None:
         return candidate_sizing
 
     cfg = config or RiskConfig()
@@ -131,25 +227,65 @@ def validate_new_position_risk(
     stop_distance = candidate_sizing.stop_levels.stop_distance
     current_reasons = list(candidate_sizing.reasons)
 
-    # 1. Daily Loss Limit Kill Switch
+    # 3. Portfolio Valuation Completeness Check
+    if not portfolio_state.valuation_complete:
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=cand_side,
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_PORTFOLIO_VALUATION_INCOMPLETE.value,),
+        )
+
+    # 4. Daily Loss Baseline Availability Check
+    if not portfolio_state.daily_loss_available:
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=cand_side,
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_DAILY_BASELINE_UNAVAILABLE.value,),
+        )
+
+    # 5. Daily Loss Limit Kill Switch
     if portfolio_state.daily_loss_pct >= cfg.max_daily_loss_pct:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=cand_side,
             stop_levels=candidate_sizing.stop_levels,
             risk_amount=0.0,
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,),
         )
 
-    # Working values that may be scaled down by subsequent constraints
+    # 6. Active Position Open Risk Completeness Check
+    if not portfolio_state.open_risk_complete:
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=cand_side,
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_MISSING_OPEN_POSITION_RISK_DATA.value,),
+        )
+
+    # Multi-cap scaling tracking
     current_amount = candidate_sizing.amount
     current_margin = candidate_sizing.margin
     current_risk_amount = candidate_sizing.risk_amount
     current_decision = candidate_sizing.decision
 
-    # 2. Gross Exposure Cap
+    # 7. Gross Exposure Cap
     max_gross_allowed = portfolio_state.total_equity * (cfg.max_gross_exposure_pct / 100.0)
     available_gross = max(0.0, max_gross_allowed - portfolio_state.gross_exposure)
 
@@ -159,6 +295,7 @@ def validate_new_position_risk(
                 decision=RiskDecision.BLOCK,
                 amount=0.0,
                 margin=0.0,
+                side=cand_side,
                 stop_levels=candidate_sizing.stop_levels,
                 risk_amount=0.0,
                 risk_pct=0.0,
@@ -171,7 +308,7 @@ def validate_new_position_risk(
         current_decision = RiskDecision.REDUCE
         current_reasons = [RiskReason.REDUCED_BY_EXPOSURE_CAP.value]
 
-    # 3. Portfolio Open Risk Cap
+    # 8. Portfolio Open Risk Cap
     max_risk_allowed = portfolio_state.total_equity * (cfg.max_portfolio_risk_pct / 100.0)
     available_risk = max(0.0, max_risk_allowed - portfolio_state.open_risk_amount)
 
@@ -181,6 +318,7 @@ def validate_new_position_risk(
                 decision=RiskDecision.BLOCK,
                 amount=0.0,
                 margin=0.0,
+                side=cand_side,
                 stop_levels=candidate_sizing.stop_levels,
                 risk_amount=0.0,
                 risk_pct=0.0,
@@ -193,9 +331,9 @@ def validate_new_position_risk(
         current_decision = RiskDecision.REDUCE
         current_reasons = [RiskReason.REDUCED_BY_PORTFOLIO_RISK_CAP.value]
 
-    # 4. Directional Exposure Limit
-    proposed_long = portfolio_state.long_exposure + (current_margin if side == "LONG" else 0.0)
-    proposed_short = portfolio_state.short_exposure + (current_margin if side == "SHORT" else 0.0)
+    # 9. Directional Exposure Limit
+    proposed_long = portfolio_state.long_exposure + (current_margin if cand_side == "LONG" else 0.0)
+    proposed_short = portfolio_state.short_exposure + (current_margin if cand_side == "SHORT" else 0.0)
     proposed_net = abs(proposed_long - proposed_short)
     max_directional_allowed = portfolio_state.total_equity * (cfg.max_directional_exposure_pct / 100.0)
 
@@ -204,6 +342,7 @@ def validate_new_position_risk(
             decision=RiskDecision.BLOCK,
             amount=0.0,
             margin=0.0,
+            side=cand_side,
             stop_levels=candidate_sizing.stop_levels,
             risk_amount=0.0,
             risk_pct=0.0,
@@ -216,6 +355,7 @@ def validate_new_position_risk(
         decision=current_decision,
         amount=current_amount,
         margin=current_margin,
+        side=cand_side,
         stop_levels=candidate_sizing.stop_levels,
         risk_amount=current_risk_amount,
         risk_pct=risk_pct,
