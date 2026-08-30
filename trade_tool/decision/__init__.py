@@ -9,7 +9,9 @@ from trade_tool.decision.models import (
     CandidateType,
     DecisionCandidate,
     DecisionOutcome,
+    DecisionPlan,
     DecisionRecord,
+    PlannedDecision,
 )
 
 __all__ = [
@@ -17,5 +19,7 @@ __all__ = [
     "DecisionCandidate",
     "DecisionEngine",
     "DecisionOutcome",
+    "DecisionPlan",
     "DecisionRecord",
+    "PlannedDecision",
 ]
