@@ -315,15 +315,30 @@ class TradeExecutor:
             return ((entry_price - current_price) / entry_price) * 100.0
         raise ValueError(f"Unknown position side: {side!r}. Must be one of {VALID_SIDES}.")
 
-    def open_position(self, symbol: str, side: str, price: float, row: pd.Series,
-                       note: str = "", sentiment_score: Optional[float] = None) -> Optional[TradeRecord]:
-        """Open a new fixed-margin LONG or SHORT position for `symbol`.
+    def open_position(
+        self,
+        symbol: str,
+        side: str,
+        price: float,
+        row: pd.Series,
+        note: str = "",
+        sentiment_score: Optional[float] = None,
+        risk_engine: Optional[object] = None,
+        starting_day_equity: Optional[float] = None,
+        current_prices: Optional[dict[str, float]] = None,
+        open_positions_risk: Optional[object] = None,
+        net_external_cashflow_today: float = 0.0,
+    ) -> Optional[TradeRecord]:
+        """Open a new LONG or SHORT position for `symbol`.
+
+        If `risk_engine` is provided, sizing and validation are computed
+        via deterministic risk controls. If `risk_engine` is None, legacy
+        fixed-margin allocation (`cfg.allocation_per_trade`) is used.
 
         Skips (returns None) if: `side` is invalid, the symbol already has an
         open position (either direction — hedge mode is disabled, so a symbol
         can never be simultaneously long and short), the concurrent-position
-        cap is reached, or there isn't enough shared cash for the fixed
-        margin allocation.
+        cap is reached, there isn't enough shared cash, or risk controls block.
         """
         if side not in VALID_SIDES:
             raise ValueError(f"Unknown position side: {side!r}. Must be one of {VALID_SIDES}.")
@@ -336,11 +351,46 @@ class TradeExecutor:
                 return None  # one position per symbol max, regardless of direction
             if len(self.portfolio.active_positions) >= self.cfg.max_concurrent_positions:
                 return None
-            if self.portfolio.cash < self.cfg.allocation_per_trade:
-                return None
 
-            margin = self.cfg.allocation_per_trade
-            coin_amount = margin / price
+            stop_loss_price: Optional[float] = None
+            take_profit_price: Optional[float] = None
+            risk_pct: Optional[float] = None
+            risk_decision: Optional[str] = None
+
+            if risk_engine is not None:
+                atr_val = row.get("atr")
+                if atr_val is None or (isinstance(atr_val, float) and np.isnan(atr_val)):
+                    atr_val = row.get("atr_14")
+                atr = float(atr_val) if atr_val is not None and not (isinstance(atr_val, float) and np.isnan(atr_val)) else 0.0
+
+                sizing_result = risk_engine.evaluate_entry(
+                    symbol=symbol,
+                    side=side,
+                    entry_price=price,
+                    atr=atr,
+                    portfolio=self.portfolio,
+                    current_prices=current_prices,
+                    open_positions_risk=open_positions_risk,
+                    starting_day_equity=starting_day_equity,
+                    net_external_cashflow_today=net_external_cashflow_today,
+                )
+
+                if sizing_result.decision.value == "BLOCK" or sizing_result.amount <= 0 or sizing_result.margin <= 0:
+                    return None
+
+                margin = sizing_result.margin
+                coin_amount = sizing_result.amount
+                if sizing_result.stop_levels is not None:
+                    stop_loss_price = sizing_result.stop_levels.stop_loss_price
+                    take_profit_price = sizing_result.stop_levels.take_profit_price
+                risk_pct = sizing_result.risk_pct
+                risk_decision = sizing_result.decision.value
+            else:
+                if self.portfolio.cash < self.cfg.allocation_per_trade:
+                    return None
+                margin = self.cfg.allocation_per_trade
+                coin_amount = margin / price
+
             ind = self._snapshot_indicators(row)
             position_id = self.next_position_id
             self.next_position_id += 1
@@ -359,6 +409,10 @@ class TradeExecutor:
                 entry_macd=ind["macd"],
                 entry_sma200=ind["sma200"],
                 entry_sentiment_score=sentiment_score,
+                stop_loss_price=stop_loss_price,
+                take_profit_price=take_profit_price,
+                risk_pct=risk_pct,
+                risk_decision=risk_decision,
             )
 
             trade = TradeRecord(
@@ -374,6 +428,10 @@ class TradeExecutor:
                 timestamp=now_iso,
                 note=note,
                 sentiment_score=sentiment_score,
+                stop_loss_price=stop_loss_price,
+                take_profit_price=take_profit_price,
+                risk_pct=risk_pct,
+                risk_decision=risk_decision,
                 **ind,
             )
             self.trade_log.append(trade)
@@ -422,6 +480,10 @@ class TradeExecutor:
                 pnl_pct=pnl_pct,
                 sentiment_score=sentiment_score,
                 note=note,
+                stop_loss_price=position.stop_loss_price,
+                take_profit_price=position.take_profit_price,
+                risk_pct=position.risk_pct,
+                risk_decision=position.risk_decision,
                 **ind,
             )
             self.trade_log.append(trade)
@@ -432,22 +494,8 @@ class TradeExecutor:
 
     def check_stop_loss_take_profit(self, symbol: str, current_price: float, row: pd.Series) -> Optional[TradeRecord]:
         """Independently monitor ONE symbol's open position (LONG or SHORT)
-        against SL/TP, using the latest polled price.
-
-        For a LONG:  loss when price falls, so SL triggers on a price drop and
-                      TP triggers on a price rise (relative to entry).
-        For a SHORT: loss when price rises, so SL triggers on a price rise and
-                      TP triggers on a price drop (relative to entry) — this
-                      falls directly out of using the same direction-aware
-                      `_position_pnl_pct` for both sides.
-
-        Sentiment is intentionally NOT consulted here: it is only a filter on
-        new entries, never an override of an active risk-management exit.
-
-        Note: this intentionally uses the LIVE (possibly still-forming) price,
-        not the closed-candle price, because risk-management exits should react
-        as fast as the data feed allows — unlike new entries/exits from the
-        strategy signals, which must wait for candle confirmation.
+        against dynamic SL/TP price levels (or fallback percentage), using the
+        latest polled price.
         """
         position = self.portfolio.active_positions.get(symbol)
         if position is None:
@@ -455,6 +503,36 @@ class TradeExecutor:
 
         pnl_pct = self._position_pnl_pct(position.position_side, position.entry_price, current_price)
 
+        # 1. Check dynamic ATR price levels if recorded on position
+        if position.stop_loss_price is not None:
+            if position.position_side == "LONG" and current_price <= position.stop_loss_price:
+                return self.close_position(
+                    symbol, current_price, row,
+                    note=f"Dynamic Stop-Loss triggered at price {current_price:.2f} (SL: {position.stop_loss_price:.2f}, PnL: {pnl_pct:.2f}%)",
+                    reason="STOP_LOSS",
+                )
+            elif position.position_side == "SHORT" and current_price >= position.stop_loss_price:
+                return self.close_position(
+                    symbol, current_price, row,
+                    note=f"Dynamic Stop-Loss triggered at price {current_price:.2f} (SL: {position.stop_loss_price:.2f}, PnL: {pnl_pct:.2f}%)",
+                    reason="STOP_LOSS",
+                )
+
+        if position.take_profit_price is not None:
+            if position.position_side == "LONG" and current_price >= position.take_profit_price:
+                return self.close_position(
+                    symbol, current_price, row,
+                    note=f"Dynamic Take-Profit triggered at price {current_price:.2f} (TP: {position.take_profit_price:.2f}, PnL: {pnl_pct:.2f}%)",
+                    reason="TAKE_PROFIT",
+                )
+            elif position.position_side == "SHORT" and current_price <= position.take_profit_price:
+                return self.close_position(
+                    symbol, current_price, row,
+                    note=f"Dynamic Take-Profit triggered at price {current_price:.2f} (TP: {position.take_profit_price:.2f}, PnL: {pnl_pct:.2f}%)",
+                    reason="TAKE_PROFIT",
+                )
+
+        # 2. Fallback to percentage-based stop/take-profit
         if pnl_pct <= -abs(self.cfg.stop_loss_pct):
             return self.close_position(symbol, current_price, row,
                                         note=f"Auto Stop-Loss triggered at {pnl_pct:.2f}%", reason="STOP_LOSS")

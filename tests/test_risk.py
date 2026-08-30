@@ -823,3 +823,70 @@ class TestPrecisionAndLotSizing:
         assert res.amount == 0.0
         assert res.margin == 0.0
         assert res.reasons == (RiskReason.BLOCK_MIN_NOTIONAL.value,)
+
+
+class TestRiskEngine:
+    """Unit tests for the integrated RiskEngine orchestrator (Phase 2D4)."""
+
+    def test_evaluate_entry_standard_allow(self):
+        from trade_tool.risk.engine import RiskEngine
+
+        engine = RiskEngine()
+        port = Portfolio(cash=10000.0, active_positions={})
+        res = engine.evaluate_entry(
+            symbol="BTC/USDT",
+            side="LONG",
+            entry_price=50000.0,
+            atr=1000.0,
+            portfolio=port,
+            starting_day_equity=10000.0,
+        )
+
+        assert res.decision is RiskDecision.ALLOW
+        assert res.side == "LONG"
+        assert res.stop_levels is not None
+        assert res.stop_levels.stop_loss_price == 48000.0
+        assert res.stop_levels.take_profit_price == 54000.0
+        assert res.amount > 0
+        assert res.margin > 0
+        assert res.risk_pct <= 1.0
+
+    def test_evaluate_entry_equity_integer_shares_quantization(self):
+        from trade_tool.risk.engine import RiskEngine
+
+        engine = RiskEngine()
+        port = Portfolio(cash=10000.0, active_positions={})
+        res = engine.evaluate_entry(
+            symbol="AAPL",
+            side="LONG",
+            entry_price=150.0,
+            atr=3.0,
+            portfolio=port,
+            starting_day_equity=10000.0,
+        )
+
+        # 1% risk on 10,000 = 100 risk. Stop dist = 6.0 (2*ATR) -> amount = 16.666 -> floored to 16.0
+        assert res.decision is RiskDecision.REDUCE
+        assert res.amount == 16.0
+        assert res.margin == 2400.0
+        assert res.risk_amount == 96.0  # 16 * 6.0
+        assert res.risk_pct == 0.96
+
+    def test_evaluate_entry_blocks_when_daily_loss_limit_exceeded(self):
+        from trade_tool.risk.engine import RiskEngine
+
+        engine = RiskEngine(RiskConfig(max_daily_loss_pct=3.0))
+        # Start day at 10,000, current cash is 9,600 (loss = 400 = 4% > 3%)
+        port = Portfolio(cash=9600.0, active_positions={})
+        res = engine.evaluate_entry(
+            symbol="BTC/USDT",
+            side="LONG",
+            entry_price=50000.0,
+            atr=1000.0,
+            portfolio=port,
+            starting_day_equity=10000.0,
+        )
+
+        assert res.decision is RiskDecision.BLOCK
+        assert res.amount == 0.0
+        assert res.reasons == (RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,)

@@ -31,6 +31,10 @@ class TradeRecord:
     pnl_pct: Optional[float] = None       # only populated on CLOSE trades
     sentiment_score: Optional[float] = None  # combined sentiment at time of trade, if available
     note: str = ""
+    stop_loss_price: Optional[float] = None  # dynamic stop loss price set at entry
+    take_profit_price: Optional[float] = None  # dynamic take profit price set at entry
+    risk_pct: Optional[float] = None  # portfolio risk percentage risked on trade
+    risk_decision: Optional[str] = None  # ALLOW, REDUCE
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -64,6 +68,10 @@ class TradeRecord:
             pnl_pct=d.get("pnl_pct"),
             sentiment_score=d.get("sentiment_score"),
             note=d.get("note", ""),
+            stop_loss_price=d.get("stop_loss_price"),
+            take_profit_price=d.get("take_profit_price"),
+            risk_pct=d.get("risk_pct"),
+            risk_decision=d.get("risk_decision"),
         )
 
 
@@ -81,6 +89,10 @@ class PositionRecord:
     entry_macd: float
     entry_sma200: float
     entry_sentiment_score: Optional[float] = None  # combined sentiment at entry, if available
+    stop_loss_price: Optional[float] = None  # dynamic stop loss price set at entry
+    take_profit_price: Optional[float] = None  # dynamic take profit price set at entry
+    risk_pct: Optional[float] = None  # portfolio risk percentage risked on trade
+    risk_decision: Optional[str] = None  # ALLOW, REDUCE
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -110,6 +122,10 @@ class PositionRecord:
             entry_macd=d.get("entry_macd", 0.0),
             entry_sma200=d.get("entry_sma200", entry_price),
             entry_sentiment_score=d.get("entry_sentiment_score"),
+            stop_loss_price=d.get("stop_loss_price"),
+            take_profit_price=d.get("take_profit_price"),
+            risk_pct=d.get("risk_pct"),
+            risk_decision=d.get("risk_decision"),
         )
 
 
