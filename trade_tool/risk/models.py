@@ -10,6 +10,12 @@ from typing import Optional
 from trade_tool.config import VALID_SIDES
 
 
+class AssetClass(str, Enum):
+    """Supported asset classes for risk rules and precision constraints."""
+    CRYPTO = "CRYPTO"
+    EQUITY = "EQUITY"
+
+
 class RiskDecision(str, Enum):
     """Decision emitted by the deterministic risk engine."""
     ALLOW = "ALLOW"
@@ -24,6 +30,7 @@ class RiskReason(str, Enum):
     REDUCED_BY_MAX_ALLOCATION = "REDUCED_BY_MAX_ALLOCATION"
     REDUCED_BY_PORTFOLIO_RISK_CAP = "REDUCED_BY_PORTFOLIO_RISK_CAP"
     REDUCED_BY_EXPOSURE_CAP = "REDUCED_BY_EXPOSURE_CAP"
+    REDUCED_BY_STEP_SIZE_ROUNDING = "REDUCED_BY_STEP_SIZE_ROUNDING"
     BLOCK_INSUFFICIENT_CASH = "BLOCK_INSUFFICIENT_CASH"
     BLOCK_INVALID_PRICE = "BLOCK_INVALID_PRICE"
     BLOCK_INVALID_ATR = "BLOCK_INVALID_ATR"
@@ -39,6 +46,9 @@ class RiskReason(str, Enum):
     BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED = "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED"
     BLOCK_SIDE_MISMATCH = "BLOCK_SIDE_MISMATCH"
     BLOCK_INVALID_PORTFOLIO_RISK_STATE = "BLOCK_INVALID_PORTFOLIO_RISK_STATE"
+    BLOCK_MIN_NOTIONAL = "BLOCK_MIN_NOTIONAL"
+    BLOCK_LOT_SIZE_ZERO = "BLOCK_LOT_SIZE_ZERO"
+    BLOCK_INVALID_ASSET_TYPE = "BLOCK_INVALID_ASSET_TYPE"
 
 
 @dataclass(frozen=True)
@@ -168,12 +178,17 @@ class PortfolioRiskState:
             ("open_risk_amount", self.open_risk_amount),
             ("open_risk_pct", self.open_risk_pct),
             ("daily_loss_pct", self.daily_loss_pct),
-            ("daily_realized_pnl", self.daily_realized_pnl),
-            ("current_unrealized_pnl", self.current_unrealized_pnl),
             ("long_exposure", self.long_exposure),
             ("short_exposure", self.short_exposure),
             ("gross_exposure", self.gross_exposure),
             ("net_exposure", self.net_exposure),
+        ]:
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+                raise ValueError(f"{name} must be a non-negative finite number, got {val!r}")
+
+        for name, val in [
+            ("daily_realized_pnl", self.daily_realized_pnl),
+            ("current_unrealized_pnl", self.current_unrealized_pnl),
         ]:
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                 raise ValueError(f"{name} must be a finite number, got {val!r}")

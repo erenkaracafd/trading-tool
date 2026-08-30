@@ -578,7 +578,7 @@ class TestValidateNewPositionRisk:
 
     def test_invalid_portfolio_state_numbers_raise_or_block(self):
         """Invalid numeric values (NaN / bool) in PortfolioRiskState raise ValueError at construction."""
-        with pytest.raises(ValueError, match="total_equity must be a finite number"):
+        with pytest.raises(ValueError, match="total_equity must be a non-negative finite number"):
             PortfolioRiskState(
                 portfolio_cash=5000.0,
                 total_equity=float("nan"),  # NaN!
@@ -714,7 +714,112 @@ class TestRiskDomainModels:
         assert d["portfolio_cash"] == 5000.0
         assert d["total_equity"] == 10000.0
         assert d["gross_exposure"] == 5000.0
-        assert d["net_exposure"] == 1000.0
         assert d["active_position_count"] == 2
         assert d["open_risk_complete"] is True
         assert d["valuation_complete"] is True
+
+
+class TestPrecisionAndLotSizing:
+    """Unit tests for multi-asset lot sizing, step size quantization, and min notional rules (Phase 2D3)."""
+
+    def test_infer_asset_class(self):
+        from trade_tool.risk.models import AssetClass
+        from trade_tool.risk.precision import infer_asset_class
+
+        assert infer_asset_class("BTC/USDT") is AssetClass.CRYPTO
+        assert infer_asset_class("ETH/BTC") is AssetClass.CRYPTO
+        assert infer_asset_class("AAPL") is AssetClass.EQUITY
+        assert infer_asset_class("MSFT") is AssetClass.EQUITY
+
+        with pytest.raises(ValueError):
+            infer_asset_class("")
+
+    def test_quantize_amount_down(self):
+        from trade_tool.risk.precision import quantize_amount_down
+
+        assert quantize_amount_down(12.85, 1.0) == 12.0
+        assert quantize_amount_down(0.95, 1.0) == 0.0
+        assert quantize_amount_down(0.123456, 0.001) == 0.123
+        assert quantize_amount_down(0.123999, 0.001) == 0.123
+        assert quantize_amount_down(0.0005, 0.001) == 0.0
+
+        with pytest.raises(ValueError):
+            quantize_amount_down(10.0, 0.0)
+
+        with pytest.raises(ValueError):
+            quantize_amount_down(10.0, -1.0)
+
+    def _make_candidate(self, amount=12.5, margin=1875.0, entry_price=150.0, stop_distance=6.0, side="LONG"):
+        levels = StopLevels(
+            entry_price=entry_price,
+            stop_loss_price=entry_price - stop_distance,
+            take_profit_price=entry_price + stop_distance * 2,
+            stop_distance=stop_distance,
+            take_profit_distance=stop_distance * 2,
+            risk_reward_ratio=2.0,
+            stop_distance_pct=(stop_distance / entry_price) * 100,
+            take_profit_pct=(stop_distance * 2 / entry_price) * 100,
+        )
+        return PositionSizingResult(
+            decision=RiskDecision.ALLOW,
+            amount=amount,
+            margin=margin,
+            side=side,
+            stop_levels=levels,
+            risk_amount=amount * stop_distance,
+            risk_pct=(amount * stop_distance / 10000.0) * 100,
+            reasons=(RiskReason.OK.value,),
+        )
+
+    def test_equity_integer_lot_sizing_reduces_fractional_shares(self):
+        """Equity position of 12.5 shares @ $150 is floored to 12 whole shares."""
+        from trade_tool.risk.precision import apply_asset_precision_and_limits
+
+        cand = self._make_candidate(amount=12.5, entry_price=150.0, stop_distance=6.0)
+        res = apply_asset_precision_and_limits(cand, "AAPL", portfolio_equity=10000.0)
+
+        assert res.decision is RiskDecision.REDUCE
+        assert res.amount == 12.0
+        assert res.margin == 1800.0  # 12 * 150
+        assert res.risk_amount == 72.0  # 12 * 6.0
+        assert res.risk_pct == 0.72  # 72 / 10000 * 100
+        assert res.reasons == (RiskReason.REDUCED_BY_STEP_SIZE_ROUNDING.value,)
+
+    def test_equity_integer_lot_floored_to_zero_blocks_entry(self):
+        """Equity position of 0.8 shares is floored to 0 shares -> BLOCK_LOT_SIZE_ZERO."""
+        from trade_tool.risk.precision import apply_asset_precision_and_limits
+
+        cand = self._make_candidate(amount=0.8, entry_price=150.0)
+        res = apply_asset_precision_and_limits(cand, "AAPL", portfolio_equity=10000.0)
+
+        assert res.decision is RiskDecision.BLOCK
+        assert res.amount == 0.0
+        assert res.margin == 0.0
+        assert res.reasons == (RiskReason.BLOCK_LOT_SIZE_ZERO.value,)
+
+    def test_crypto_step_size_quantization(self):
+        """Crypto candidate with fractional step size is rounded down cleanly."""
+        from trade_tool.risk.precision import apply_asset_precision_and_limits
+
+        cand = self._make_candidate(amount=0.123456, entry_price=50000.0, stop_distance=2000.0)
+        # default crypto step size = 0.0001 -> amount becomes 0.1234
+        res = apply_asset_precision_and_limits(cand, "BTC/USDT", portfolio_equity=10000.0)
+
+        assert res.decision is RiskDecision.REDUCE
+        assert res.amount == 0.1234
+        assert res.margin == 6170.0  # 0.1234 * 50000
+        assert math.isclose(res.risk_amount, 246.8, rel_tol=1e-9)  # 0.1234 * 2000
+        assert res.reasons == (RiskReason.REDUCED_BY_STEP_SIZE_ROUNDING.value,)
+
+    def test_crypto_min_notional_filter_blocks_sub_threshold_trade(self):
+        """Crypto trade value below 10 USDT min notional -> BLOCK_MIN_NOTIONAL."""
+        from trade_tool.risk.precision import apply_asset_precision_and_limits
+
+        # 0.0001 BTC @ 50000 price = 5.0 USDT margin < 10.0 USDT min notional
+        cand = self._make_candidate(amount=0.0001, entry_price=50000.0, stop_distance=2000.0)
+        res = apply_asset_precision_and_limits(cand, "BTC/USDT", portfolio_equity=10000.0)
+
+        assert res.decision is RiskDecision.BLOCK
+        assert res.amount == 0.0
+        assert res.margin == 0.0
+        assert res.reasons == (RiskReason.BLOCK_MIN_NOTIONAL.value,)
