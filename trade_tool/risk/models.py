@@ -8,12 +8,7 @@ from enum import Enum
 from typing import Optional
 
 from trade_tool.config import VALID_SIDES
-
-
-class AssetClass(str, Enum):
-    """Supported asset classes for risk rules and precision constraints."""
-    CRYPTO = "CRYPTO"
-    EQUITY = "EQUITY"
+from trade_tool.instruments import AssetClass
 
 
 class RiskDecision(str, Enum):
@@ -49,6 +44,8 @@ class RiskReason(str, Enum):
     BLOCK_MIN_NOTIONAL = "BLOCK_MIN_NOTIONAL"
     BLOCK_LOT_SIZE_ZERO = "BLOCK_LOT_SIZE_ZERO"
     BLOCK_INVALID_ASSET_TYPE = "BLOCK_INVALID_ASSET_TYPE"
+    BLOCK_UNSUPPORTED_ASSET_CLASS = "BLOCK_UNSUPPORTED_ASSET_CLASS"
+    BLOCK_STALE_MARKET_DATA = "BLOCK_STALE_MARKET_DATA"
 
 
 @dataclass(frozen=True)

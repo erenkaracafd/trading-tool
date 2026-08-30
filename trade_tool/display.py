@@ -53,16 +53,31 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
           f"{len(executor.portfolio.active_positions)}/{executor.cfg.max_concurrent_positions}   "
           f"Total value: ${total_value:,.2f}   Net P/L: {net_pnl_pct:+.2f}%")
     if executor.portfolio.active_positions:
-        open_risk_val = sum(
-            max(0.0, pos.amount * (pos.entry_price - (pos.stop_loss_price or pos.entry_price * 0.98)))
-            if pos.position_side == "LONG"
-            else max(0.0, pos.amount * ((pos.stop_loss_price or pos.entry_price * 1.02) - pos.entry_price))
-            for pos in executor.portfolio.active_positions.values()
+        all_stops_present = all(
+            pos.stop_loss_price is not None for pos in executor.portfolio.active_positions.values()
         )
+        if all_stops_present:
+            open_risk_val = sum(
+                max(0.0, pos.amount * (pos.entry_price - pos.stop_loss_price))
+                if pos.position_side == "LONG"
+                else max(0.0, pos.amount * (pos.stop_loss_price - pos.entry_price))
+                for pos in executor.portfolio.active_positions.values()
+            )
+            risk_val_str = f"${open_risk_val:,.2f}"
+            risk_pct_str = f"{(open_risk_val / max(total_value, 1e-9)) * 100.0:.2f}%"
+        else:
+            risk_val_str = "N/A (Missing stop metadata)"
+            risk_pct_str = "N/A"
         gross_margin = sum(p.margin for p in executor.portfolio.active_positions.values())
-        print(f"Open Stop Risk: ${open_risk_val:,.2f} ({(open_risk_val / max(total_value, 1e-9)) * 100.0:.2f}%)   "
+        print(f"Open Stop Risk: {risk_val_str} ({risk_pct_str})   "
               f"Gross Exposure: ${gross_margin:,.2f} ({(gross_margin / max(total_value, 1e-9)) * 100.0:.1f}%)")
+    last_attempt = getattr(executor, "last_entry_attempt", None)
+    from trade_tool.models import EntryAttemptResult
+    if isinstance(last_attempt, EntryAttemptResult) and not last_attempt.executed:
+        reasons_str = ", ".join(last_attempt.reasons) if last_attempt.reasons else "NONE"
+        print(f"Last Entry Blocked: {last_attempt.symbol} ({last_attempt.side}) -> {reasons_str}")
     print("=" * 112)
+
 
 
 def print_eod_report_to_console(executor: TradeExecutor, data: dict[str, pd.DataFrame], cfg: StrategyConfig) -> None:

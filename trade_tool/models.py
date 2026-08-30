@@ -8,6 +8,7 @@ and no persistence.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import math
 from typing import Optional
 
 
@@ -164,3 +165,58 @@ class Portfolio:
 
     def total_value(self, live_prices: dict[str, float]) -> float:
         return self.cash + self.positions_market_value(live_prices)
+
+
+@dataclass(frozen=True)
+class EntryAttemptResult:
+    """Explicit outcome of an entry attempt (success or risk/capacity block)."""
+    symbol: str
+    side: str
+    action: str
+    executed: bool
+    trade: Optional[TradeRecord] = None
+    risk_result: Optional[object] = None
+    retryable: bool = False
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass
+class RiskRuntimeState:
+    """Persisted daily risk runtime baseline for daily-loss kill switch and accounting."""
+    utc_day: Optional[str] = None
+    starting_day_equity: Optional[float] = None
+    baseline_captured_at: Optional[str] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "utc_day": self.utc_day,
+            "starting_day_equity": self.starting_day_equity,
+            "baseline_captured_at": self.baseline_captured_at,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> RiskRuntimeState:
+        if not isinstance(d, dict):
+            return cls()
+        utc_day = d.get("utc_day")
+        if utc_day is not None and not isinstance(utc_day, str):
+            utc_day = None
+        starting_day_equity = d.get("starting_day_equity")
+        if starting_day_equity is not None:
+            if (
+                isinstance(starting_day_equity, bool)
+                or not isinstance(starting_day_equity, (int, float))
+                or not math.isfinite(starting_day_equity)
+                or starting_day_equity <= 0
+            ):
+                starting_day_equity = None
+            else:
+                starting_day_equity = float(starting_day_equity)
+        baseline_captured_at = d.get("baseline_captured_at")
+        if baseline_captured_at is not None and not isinstance(baseline_captured_at, str):
+            baseline_captured_at = None
+        return cls(
+            utc_day=utc_day,
+            starting_day_equity=starting_day_equity,
+            baseline_captured_at=baseline_captured_at,
+        )

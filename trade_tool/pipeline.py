@@ -308,7 +308,7 @@ def run_instrument_scan(
 # Per-symbol evaluation (one confirmed candle, one symbol, at most one action)
 # ---------------------------------------------------------------------------
 
-def _is_retryable(status: dict, executed: Optional[TradeRecord]) -> bool:
+def _is_retryable(status: dict, executed: Optional[TradeRecord], entry_attempt: Optional[object] = None) -> bool:
     """Classify a signal-evaluation outcome for the current confirmed candle.
 
     Returns True only when the candle must NOT be marked as processed, i.e.
@@ -329,15 +329,53 @@ def _is_retryable(status: dict, executed: Optional[TradeRecord]) -> bool:
     terminal — such a state cannot become actionable without a new
     confirmed candle).
 
-    The sentiment-threshold arithmetic itself lives in
-    ``SignalGenerator.evaluate``; this helper only classifies from the
-    returned ``status`` dict and the ``executed`` trade record, so the
-    trading rules are never duplicated here.
+    Terminal risk blocks (e.g. invalid ATR, low R:R, lot size 0, min notional)
+    fail closed and return False so the candle is marked processed and does
+    not loop forever. Dynamic conditions (insufficient cash, daily loss limit,
+    risk capacity, stale data) return True so they can clear during the candle.
     """
     if executed is not None:
         return False
     action = status.get("action")
     if action in ("OPEN_LONG", "OPEN_SHORT"):
+        if entry_attempt is not None:
+            if entry_attempt.risk_result is not None:
+                terminal_reasons = {
+                    "BLOCK_INVALID_PRICE",
+                    "BLOCK_INVALID_ATR",
+                    "BLOCK_INVALID_SIDE",
+                    "BLOCK_RR_TOO_LOW",
+                    "BLOCK_STOP_OUT_OF_BOUNDS",
+                    "BLOCK_LOT_SIZE_ZERO",
+                    "BLOCK_MIN_NOTIONAL",
+                    "BLOCK_INVALID_ASSET_TYPE",
+                    "BLOCK_UNSUPPORTED_ASSET_CLASS",
+                    "BLOCK_INVALID_PORTFOLIO_RISK_STATE",
+                }
+                dynamic_reasons = {
+                    "BLOCK_INSUFFICIENT_CASH",
+                    "BLOCK_MAX_CONCURRENT_POSITIONS",
+                    "BLOCK_DAILY_BASELINE_UNAVAILABLE",
+                    "BLOCK_PORTFOLIO_VALUATION_INCOMPLETE",
+                    "BLOCK_MISSING_OPEN_POSITION_RISK_DATA",
+                    "BLOCK_DAILY_LOSS_EXCEEDED",
+                    "BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED",
+                    "BLOCK_GROSS_EXPOSURE_EXCEEDED",
+                    "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED",
+                    "BLOCK_STALE_MARKET_DATA",
+                }
+                reasons = entry_attempt.reasons or ()
+                if any(r in terminal_reasons for r in reasons):
+                    return False
+                if any(r in dynamic_reasons for r in reasons):
+                    return True
+                return False  # unknown risk reasons fail-closed to terminal
+            if any(
+                r in ("BLOCK_INSUFFICIENT_CASH", "BLOCK_MAX_CONCURRENT_POSITIONS", "BLOCK_STALE_MARKET_DATA")
+                for r in entry_attempt.reasons
+            ):
+                return True
+            return False
         return True
     if action == "NONE" and "BLOCKED (SENTIMENT)" in status.get("label", ""):
         return True
@@ -350,6 +388,10 @@ def evaluate_and_trade_symbol(
     symbol: str,
     sentiment_score: Optional[float] = None,
     risk_engine: Optional[object] = None,
+    current_prices: Optional[dict[str, float]] = None,
+    asset_class: Optional[AssetClass] = None,
+    timeframe: str = "1h",
+    market_data_fresh: Optional[bool] = None,
 ) -> Optional[TradeRecord]:
     """Single decision step for ONE symbol, called once per polling cycle. No-repaint safe.
 
@@ -365,8 +407,8 @@ def evaluate_and_trade_symbol(
 
     Terminal outcomes mark the confirmed candle in ``last_processed_ts`` and
     persist it. Retryable outcomes (sentiment veto, or an entry blocked only
-    by insufficient shared cash / the concurrent-position cap) do NOT mark
-    the candle, so the same closed candle can be retried once the blocking
+    by insufficient shared cash / the concurrent-position cap / dynamic risk limits)
+    do NOT mark the candle, so the same closed candle can be retried once the blocking
     condition clears; a successful retry is then deduplicated by the
     existing per-candle check.
     """
@@ -397,17 +439,21 @@ def evaluate_and_trade_symbol(
 
     executed = None
     close_price = float(confirmed_row["close"])
+    active_freshness = True if market_data_fresh is None else bool(market_data_fresh)
+
     if status["action"] == "OPEN_LONG":
         executed = executor.open_position(
             symbol, "LONG", close_price, confirmed_row,
             note="Strategy signal (closed candle)", sentiment_score=sentiment_score,
-            risk_engine=risk_engine,
+            risk_engine=risk_engine, current_prices=current_prices,
+            asset_class=asset_class, market_data_fresh=active_freshness,
         )
     elif status["action"] == "OPEN_SHORT":
         executed = executor.open_position(
             symbol, "SHORT", close_price, confirmed_row,
             note="Strategy signal (closed candle)", sentiment_score=sentiment_score,
-            risk_engine=risk_engine,
+            risk_engine=risk_engine, current_prices=current_prices,
+            asset_class=asset_class, market_data_fresh=active_freshness,
         )
     elif status["action"] in ("CLOSE_LONG", "CLOSE_SHORT"):
         executed = executor.close_position(
@@ -416,7 +462,8 @@ def evaluate_and_trade_symbol(
             sentiment_score=sentiment_score,
         )
 
-    if _is_retryable(status, executed):
+
+    if _is_retryable(status, executed, entry_attempt=executor.last_entry_attempt):
         # The same candle may still become actionable: mark nothing and
         # persist nothing (open_position/close_position only saved on success).
         return None
@@ -435,8 +482,10 @@ def evaluate_and_trade_all(
     executor: TradeExecutor,
     sentiment_data: Optional[dict[str, dict]] = None,
     risk_engine: Optional[object] = None,
+    timeframe: str = "1h",
 ):
     """Run the per-symbol decision step across the whole watchlist."""
+    live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
     executed = []
     for symbol, df in data.items():
         sent = (sentiment_data or {}).get(symbol, {})
@@ -446,7 +495,11 @@ def evaluate_and_trade_all(
             symbol,
             sentiment_score=sent.get("sentiment_score"),
             risk_engine=risk_engine,
+            current_prices=live_prices,
+            timeframe=timeframe,
         )
         if trade is not None:
             executed.append(trade)
+            # Update live price map with latest trades if relevant
+            live_prices[symbol] = float(get_live_row(df)["close"])
     return executed

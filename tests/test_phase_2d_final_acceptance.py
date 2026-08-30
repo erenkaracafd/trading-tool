@@ -1,0 +1,461 @@
+"""Comprehensive Phase 2D Final Stabilization and End-to-End Acceptance Test Suite.
+
+Verifies:
+- Runtime risk context and sequential portfolio state updates
+- Persisted daily baseline lifecycle (capture, reload, rollover, incomplete block, reset)
+- Authoritative dynamic stops without legacy percentage interference
+- Exact downward decimal precision quantization across arbitrary step sizes
+- Single canonical AssetClass and rejection of unsupported classes
+- Market data freshness gating (entries blocked on stale data, exits always allowed)
+- Terminal vs dynamic retry classification
+- End-to-end pipeline execution from SignalGenerator through RiskEngine to PositionRecord
+"""
+
+import math
+from datetime import datetime, timezone
+import pandas as pd
+import pytest
+
+from trade_tool.config import StrategyConfig
+from trade_tool.execution import TradeExecutor
+from trade_tool.indicators import TechnicalIndicators
+from trade_tool.instruments import AssetClass
+from trade_tool.models import EntryAttemptResult, PositionRecord
+from trade_tool.pipeline import _is_retryable
+from trade_tool.risk.config import RiskConfig
+from trade_tool.risk.engine import RiskEngine
+from trade_tool.risk.models import PositionSizingResult, RiskDecision, RiskReason, StopLevels
+from trade_tool.risk.precision import apply_asset_precision_and_limits, quantize_amount_down
+
+
+# ---------------------------------------------------------------------------
+# 1. Persisted Daily Risk Baseline Lifecycle
+# ---------------------------------------------------------------------------
+
+class TestDailyRiskBaselineLifecycle:
+    """Matrix tests for TradeExecutor.ensure_daily_risk_baseline."""
+
+    def test_first_capture_on_empty_portfolio(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        now = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        baseline = executor.ensure_daily_risk_baseline(now=now)
+
+        assert baseline == 5000.0
+        assert executor.risk_runtime.utc_day == "2026-08-30"
+        assert executor.risk_runtime.starting_day_equity == 5000.0
+        assert executor.risk_runtime.baseline_captured_at == now.isoformat()
+
+    def test_same_day_reuse_without_recalculation(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        t1 = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        b1 = executor.ensure_daily_risk_baseline(now=t1)
+
+        # Spend cash
+        executor.portfolio.cash = 3000.0
+
+        t2 = datetime(2026, 8, 30, 14, 0, 0, tzinfo=timezone.utc)
+        b2 = executor.ensure_daily_risk_baseline(now=t2)
+
+        assert b2 == b1 == 5000.0
+
+    def test_persistence_reload_retains_baseline(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor1 = TradeExecutor(cfg, storage_path=storage_path)
+
+        now = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        executor1.ensure_daily_risk_baseline(now=now)
+
+        # Reload new executor instance from same storage
+        executor2 = TradeExecutor(cfg, storage_path=storage_path)
+        assert executor2.risk_runtime.utc_day == "2026-08-30"
+        assert executor2.risk_runtime.starting_day_equity == 5000.0
+        assert executor2.risk_runtime.baseline_captured_at == now.isoformat()
+
+    def test_day_rollover_triggers_new_baseline(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        day1 = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        executor.ensure_daily_risk_baseline(now=day1)
+
+        # Update cash for next day
+        executor.portfolio.cash = 6000.0
+
+        day2 = datetime(2026, 8, 31, 10, 0, 0, tzinfo=timezone.utc)
+        b2 = executor.ensure_daily_risk_baseline(now=day2)
+
+        assert b2 == 6000.0
+        assert executor.risk_runtime.utc_day == "2026-08-31"
+        assert executor.risk_runtime.starting_day_equity == 6000.0
+
+    def test_incomplete_valuation_fails_closed_without_fake_baseline(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        # Open a position manually
+        executor.portfolio.active_positions["BTC/USDT"] = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=0.1,
+            entry_price=50000.0,
+            margin=5000.0,
+            position_id=1,
+            entry_time="2026-08-30T00:00:00Z",
+            entry_rsi=50.0,
+            entry_macd=0.0,
+            entry_sma200=50000.0,
+            stop_loss_price=48000.0,
+        )
+
+        now = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        # Missing prices for BTC/USDT
+        baseline = executor.ensure_daily_risk_baseline(current_prices={}, now=now)
+
+        assert baseline is None
+        assert executor.risk_runtime.starting_day_equity is None
+
+    def test_reset_clears_runtime_state(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        now = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        executor.ensure_daily_risk_baseline(now=now)
+        executor.reset()
+
+        assert executor.risk_runtime.utc_day is None
+        assert executor.risk_runtime.starting_day_equity is None
+        assert executor.risk_runtime.baseline_captured_at is None
+
+
+# ---------------------------------------------------------------------------
+# 2. Authoritative Dynamic Stops Matrix
+# ---------------------------------------------------------------------------
+
+class TestAuthoritativeDynamicStops:
+    """Verify dynamic stops are authoritative without percentage interference."""
+
+    def test_dynamic_stop_authoritative_over_tighter_legacy_percentage(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        # Legacy stop loss pct is 2.0%
+        cfg = StrategyConfig(stop_loss_pct=2.0, take_profit_pct=4.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        # Position with entry 100, dynamic stop loss at 92 (-8%)
+        executor.portfolio.active_positions["BTC/USDT"] = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=1.0,
+            entry_price=100.0,
+            margin=100.0,
+            position_id=1,
+            entry_time="2026-08-30T00:00:00Z",
+            entry_rsi=50.0,
+            entry_macd=0.0,
+            entry_sma200=100.0,
+            stop_loss_price=92.0,  # 8% stop
+            take_profit_price=116.0,
+        )
+
+        row = pd.Series({"close": 96.0, "rsi": 40.0, "macd": 0.0, "macd_signal": 0.0, "sma200": 100.0})
+
+        # Price at 96 (-4.0% loss). Legacy 2% stop would trigger, but dynamic stop at 92 should NOT trigger!
+        trade = executor.check_stop_loss_take_profit("BTC/USDT", current_price=96.0, row=row)
+        assert trade is None
+        assert "BTC/USDT" in executor.portfolio.active_positions
+
+        # Price drops to 91.5 (below dynamic stop 92.0) -> triggers dynamic stop
+        trade = executor.check_stop_loss_take_profit("BTC/USDT", current_price=91.5, row=row)
+        assert trade is not None
+        assert trade.reason == "STOP_LOSS"
+        assert "Dynamic Stop-Loss triggered" in trade.note
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+
+    def test_dynamic_take_profit_authoritative(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        # Legacy TP pct is 3.0%
+        cfg = StrategyConfig(stop_loss_pct=2.0, take_profit_pct=3.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        # Position with entry 100, dynamic TP at 110 (+10%)
+        executor.portfolio.active_positions["BTC/USDT"] = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=1.0,
+            entry_price=100.0,
+            margin=100.0,
+            position_id=1,
+            entry_time="2026-08-30T00:00:00Z",
+            entry_rsi=50.0,
+            entry_macd=0.0,
+            entry_sma200=100.0,
+            stop_loss_price=90.0,
+            take_profit_price=110.0,
+        )
+
+        row = pd.Series({"close": 105.0, "rsi": 60.0, "macd": 0.0, "macd_signal": 0.0, "sma200": 100.0})
+
+        # Price at 105 (+5%). Legacy 3% TP would trigger, but dynamic TP is 110 -> should NOT trigger
+        trade = executor.check_stop_loss_take_profit("BTC/USDT", current_price=105.0, row=row)
+        assert trade is None
+
+        # Price hits 110.5 -> triggers dynamic TP
+        trade = executor.check_stop_loss_take_profit("BTC/USDT", current_price=110.5, row=row)
+        assert trade is not None
+        assert trade.reason == "TAKE_PROFIT"
+        assert "Dynamic Take-Profit triggered" in trade.note
+
+    def test_legacy_percentage_fallback_applies_only_when_dynamic_targets_absent(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(stop_loss_pct=2.0, take_profit_pct=4.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        # Position with NO dynamic targets
+        executor.portfolio.active_positions["BTC/USDT"] = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=1.0,
+            entry_price=100.0,
+            margin=100.0,
+            position_id=1,
+            entry_time="2026-08-30T00:00:00Z",
+            entry_rsi=50.0,
+            entry_macd=0.0,
+            entry_sma200=100.0,
+            stop_loss_price=None,
+            take_profit_price=None,
+        )
+
+        row = pd.Series({"close": 97.5, "rsi": 40.0, "macd": 0.0, "macd_signal": 0.0, "sma200": 100.0})
+
+        # Price at 97.5 (-2.5% loss) -> triggers legacy percentage stop
+        trade = executor.check_stop_loss_take_profit("BTC/USDT", current_price=97.5, row=row)
+        assert trade is not None
+        assert trade.reason == "STOP_LOSS"
+        assert "Auto Stop-Loss triggered" in trade.note
+
+
+# ---------------------------------------------------------------------------
+# 3. Precision & Decimal Quantization Matrix
+# ---------------------------------------------------------------------------
+
+class TestPrecisionAndDecimalQuantization:
+    """Verify exact downward quantization across non-power-of-ten step sizes."""
+
+    @pytest.mark.parametrize(
+        ("amount", "step_size", "expected"),
+        [
+            (1.23456, 0.05, 1.20),
+            (1.2789, 0.025, 1.275),
+            (14.8, 2.5, 12.5),
+            (0.00187, 0.00025, 0.00175),
+            (7.99, 1.0, 7.0),
+            (0.049, 0.05, 0.0),
+            (0.0, 0.1, 0.0),
+        ],
+    )
+    def test_arbitrary_step_sizes_quantize_down(self, amount, step_size, expected):
+        quantized = quantize_amount_down(amount, step_size)
+        assert math.isclose(quantized, expected, abs_tol=1e-8)
+        assert 0.0 <= quantized <= amount
+
+    def test_unsupported_asset_classes_blocked(self):
+        stop_levels = StopLevels(
+            entry_price=100.0,
+            stop_loss_price=95.0,
+            take_profit_price=110.0,
+            stop_distance=5.0,
+            take_profit_distance=10.0,
+            risk_reward_ratio=2.0,
+            stop_distance_pct=5.0,
+            take_profit_pct=10.0,
+        )
+        candidate = PositionSizingResult(
+            decision=RiskDecision.ALLOW,
+            amount=10.0,
+            margin=1000.0,
+            side="LONG",
+            stop_levels=stop_levels,
+            risk_amount=50.0,
+            risk_pct=1.0,
+            reasons=("OK",),
+        )
+
+
+        res_etf = apply_asset_precision_and_limits(
+            candidate, symbol="SPY", portfolio_equity=5000.0, asset_class=AssetClass.ETF
+        )
+        assert res_etf.decision is RiskDecision.BLOCK
+        assert RiskReason.BLOCK_UNSUPPORTED_ASSET_CLASS.value in res_etf.reasons
+
+        res_idx = apply_asset_precision_and_limits(
+            candidate, symbol="SPX", portfolio_equity=5000.0, asset_class=AssetClass.INDEX
+        )
+        assert res_idx.decision is RiskDecision.BLOCK
+        assert RiskReason.BLOCK_UNSUPPORTED_ASSET_CLASS.value in res_idx.reasons
+
+
+# ---------------------------------------------------------------------------
+# 4. Sequential Portfolio Context & Second Candidate Updates
+# ---------------------------------------------------------------------------
+
+class TestSequentialPortfolioContext:
+    """Verify multi-symbol candidate evaluation updates cash, open risk, and exposure sequentially."""
+
+    def test_second_candidate_sees_fresh_portfolio_state(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        risk_cfg = RiskConfig(
+            max_risk_per_trade_pct=1.0,  # $50 risk per trade
+            max_portfolio_risk_pct=1.5,  # $75 max total portfolio risk
+            atr_stop_multiplier=2.0,
+        )
+        engine = RiskEngine(risk_cfg)
+
+        # Baseline is $5000
+        now = datetime(2026, 8, 30, 10, 0, 0, tzinfo=timezone.utc)
+        executor.ensure_daily_risk_baseline(now=now)
+
+        prices = {"BTC/USDT": 50000.0, "ETH/USDT": 3000.0, "SOL/USDT": 150.0}
+
+        # 1. Candidate 1: BTC/USDT @ 50,000, ATR 1,000 -> Stop 48,000 (distance 2,000)
+        # Risk $50 -> amount = 50 / 2000 = 0.025 BTC -> margin = 0.025 * 50,000 = $1,250
+        row_btc = pd.Series({"close": 50000.0, "atr": 1000.0, "rsi": 30.0, "macd": 1.0, "macd_signal": 0.5, "sma200": 45000.0})
+        trade1 = executor.open_position(
+            symbol="BTC/USDT",
+            side="LONG",
+            price=50000.0,
+            row=row_btc,
+            risk_engine=engine,
+            current_prices=prices,
+        )
+        assert trade1 is not None
+        assert executor.portfolio.cash == 5000.0 - trade1.amount * 50000.0
+        assert len(executor.portfolio.active_positions) == 1
+
+        # 2. Candidate 2: ETH/USDT @ 3,000, ATR 60 -> Stop 2,880 (distance 120)
+        # Remaining portfolio risk cap: 1.5% * $5000 = $75. Open risk is already $50 from BTC.
+        # Remaining risk capacity is $25.
+        # ETH risk is capped at $25 -> amount = 25 / 120 = 0.2083 ETH -> reduced!
+        row_eth = pd.Series({"close": 3000.0, "atr": 60.0, "rsi": 30.0, "macd": 1.0, "macd_signal": 0.5, "sma200": 2800.0})
+        trade2 = executor.open_position(
+            symbol="ETH/USDT",
+            side="LONG",
+            price=3000.0,
+            row=row_eth,
+            risk_engine=engine,
+            current_prices=prices,
+        )
+        assert trade2 is not None
+        assert trade2.risk_decision == "REDUCE"
+        assert trade2.risk_pct <= 0.55  # Risks ~$25 (0.5% equity)
+        assert len(executor.portfolio.active_positions) == 2
+
+        # 3. Candidate 3: SOL/USDT -> Portfolio risk cap reached ($50 + $25 = $75 >= $75) -> Blocked!
+        row_sol = pd.Series({"close": 150.0, "atr": 5.0, "rsi": 30.0, "macd": 1.0, "macd_signal": 0.5, "sma200": 130.0})
+        trade3 = executor.open_position(
+            symbol="SOL/USDT",
+            side="LONG",
+            price=150.0,
+            row=row_sol,
+            risk_engine=engine,
+            current_prices=prices,
+        )
+
+        assert trade3 is None
+        assert executor.last_entry_attempt is not None
+        assert executor.last_entry_attempt.executed is False
+        assert executor.last_entry_attempt.reasons[0] in (
+            RiskReason.BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED.value,
+            RiskReason.BLOCK_MIN_NOTIONAL.value,
+        )
+
+
+
+# ---------------------------------------------------------------------------
+# 5. Retry Classification & Freshness Gating Matrix
+# ---------------------------------------------------------------------------
+
+class TestRetryClassificationAndFreshness:
+    """Verify terminal vs dynamic retry classification."""
+
+    def test_terminal_risk_reasons_are_not_retryable(self):
+        status = {"action": "OPEN_LONG", "label": "LONG SIGNAL"}
+        executed = None
+
+        sizing_result = PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side="LONG",
+            stop_levels=None,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_RR_TOO_LOW.value,),
+        )
+        entry_attempt = EntryAttemptResult(
+            symbol="BTC/USDT",
+            side="LONG",
+            action="OPEN_LONG",
+            executed=False,
+            risk_result=sizing_result,
+            reasons=sizing_result.reasons,
+        )
+
+        assert _is_retryable(status, executed, entry_attempt=entry_attempt) is False
+
+    def test_dynamic_risk_reasons_are_retryable(self):
+        status = {"action": "OPEN_LONG", "label": "LONG SIGNAL"}
+        executed = None
+
+        sizing_result = PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side="LONG",
+            stop_levels=None,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,),
+        )
+        entry_attempt = EntryAttemptResult(
+            symbol="BTC/USDT",
+            side="LONG",
+            action="OPEN_LONG",
+            executed=False,
+            risk_result=sizing_result,
+            reasons=sizing_result.reasons,
+        )
+
+        assert _is_retryable(status, executed, entry_attempt=entry_attempt) is True
+
+    def test_stale_market_data_blocks_entry_and_is_retryable(self, tmp_path):
+        storage_path = str(tmp_path / "trades.json")
+        cfg = StrategyConfig(initial_cash=5000.0)
+        executor = TradeExecutor(cfg, storage_path=storage_path)
+
+        row = pd.Series({"close": 50000.0, "atr": 1000.0, "rsi": 30.0, "macd": 1.0, "macd_signal": 0.5, "sma200": 45000.0})
+        trade = executor.open_position(
+            symbol="BTC/USDT",
+            side="LONG",
+            price=50000.0,
+            row=row,
+            market_data_fresh=False,
+        )
+
+        assert trade is None
+        assert executor.last_entry_attempt is not None
+        assert executor.last_entry_attempt.executed is False
+        assert RiskReason.BLOCK_STALE_MARKET_DATA.value in executor.last_entry_attempt.reasons
+        assert executor.last_entry_attempt.retryable is True

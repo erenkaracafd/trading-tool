@@ -307,6 +307,22 @@ def run_streamlit_app() -> None:
     risk_max_portfolio_risk_pct = st.sidebar.number_input(
         "Max Open Stop Risk (% Equity)", min_value=1.0, max_value=50.0, value=6.0, step=0.5
     )
+    risk_max_gross_exposure_pct = st.sidebar.number_input(
+        "Max Gross Exposure (% Equity)", min_value=10.0, max_value=200.0, value=100.0, step=10.0
+    )
+    risk_max_directional_exposure_pct = st.sidebar.number_input(
+        "Max Directional Exposure (% Equity)", min_value=10.0, max_value=200.0, value=100.0, step=10.0
+    )
+
+    alloc = getattr(cfg, "allocation_per_trade", None)
+    max_alloc = (
+        float(alloc)
+        if isinstance(alloc, (int, float))
+        and not isinstance(alloc, bool)
+        and math.isfinite(alloc)
+        and alloc > 0
+        else None
+    )
 
     from trade_tool.risk.config import RiskConfig
     from trade_tool.risk.engine import RiskEngine
@@ -319,8 +335,12 @@ def run_streamlit_app() -> None:
         take_profit_risk_multiplier=risk_tp_multiplier,
         max_daily_loss_pct=risk_max_daily_loss_pct,
         max_portfolio_risk_pct=risk_max_portfolio_risk_pct,
+        max_gross_exposure_pct=risk_max_gross_exposure_pct,
+        max_directional_exposure_pct=risk_max_directional_exposure_pct,
+        max_allocation_per_trade=max_alloc,
     )
     risk_engine = RiskEngine(risk_cfg)
+
 
     st.sidebar.markdown("---")
     st.sidebar.subheader("Sentiment Filter")
@@ -410,7 +430,7 @@ def run_streamlit_app() -> None:
     sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
 
     # Evaluate SL/TP + confirmed-candle signal exactly once per data refresh, for every symbol.
-    evaluate_and_trade_all(data, executor, sentiment_data, risk_engine=risk_engine)
+    evaluate_and_trade_all(data, executor, sentiment_data, risk_engine=risk_engine, timeframe=timeframe)
     print_radar_summary(data, errors, executor, sentiment_data, fng)  # also log to terminal
 
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
@@ -436,25 +456,37 @@ def run_streamlit_app() -> None:
     mcol4.metric("Active Positions", f"{len(executor.portfolio.active_positions)} / {cfg.max_concurrent_positions}")
 
     # --- Portfolio Risk State -------------------------------------------------
-    risk_inputs = {
-        sym: OpenPositionRiskInput(
-            symbol=pos.symbol,
-            side=pos.position_side,
-            stop_loss_price=pos.stop_loss_price or (pos.entry_price * 0.98 if pos.position_side == "LONG" else pos.entry_price * 1.02),
-        )
-        for sym, pos in executor.portfolio.active_positions.items()
-    }
+    missing_stops = any(
+        pos.stop_loss_price is None for pos in executor.portfolio.active_positions.values()
+    )
+    if missing_stops:
+        risk_inputs = None
+    else:
+        risk_inputs = {
+            sym: OpenPositionRiskInput(
+                symbol=pos.symbol,
+                side=pos.position_side,
+                stop_loss_price=pos.stop_loss_price,
+            )
+            for sym, pos in executor.portfolio.active_positions.items()
+        }
     p_risk_state = evaluate_portfolio_risk_state(
         portfolio=executor.portfolio,
         current_prices=live_prices,
         open_positions_risk=risk_inputs,
+        starting_day_equity=executor.risk_runtime.starting_day_equity,
     )
     with st.expander("🛡️ Portfolio Risk & Exposure State", expanded=True):
         rcol1, rcol2, rcol3, rcol4 = st.columns(4)
         rcol1.metric("Total Equity", f"${p_risk_state.total_equity:,.2f}")
+        open_risk_str = f"${p_risk_state.open_risk_amount:,.2f}" if p_risk_state.open_risk_complete and p_risk_state.open_risk_amount is not None else "N/A"
+        open_risk_delta = f"{p_risk_state.open_risk_pct:.2f}%" if p_risk_state.open_risk_complete else None
+        rcol2.metric("Open Stop Risk", open_risk_str, delta=open_risk_delta)
         daily_pnl_delta = f"${p_risk_state.daily_pnl:+,.2f}" if p_risk_state.daily_pnl is not None else None
-        rcol3.metric("Daily Loss", f"{p_risk_state.daily_loss_pct:.2f}%", delta=daily_pnl_delta)
+        daily_loss_str = f"{p_risk_state.daily_loss_pct:.2f}%" if p_risk_state.daily_pnl is not None else "N/A"
+        rcol3.metric("Daily Loss", daily_loss_str, delta=daily_pnl_delta)
         rcol4.metric("Gross Exposure", f"${p_risk_state.gross_exposure:,.2f}", delta=f"Net ${p_risk_state.net_exposure:,.2f}")
+
 
     # --- Live Radar Scanner Table --------------------------------------------
     st.subheader("📡 Live Radar Scanner")
