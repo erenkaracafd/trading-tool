@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `6ed677b` after PR #103 merged issue #102
-(Phase 2D3 multi-asset precision & lot sizing). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `40604a0` after PR #105 merged issue #104
+(Phase 2D4 risk engine orchestrator & execution integration). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -15,17 +15,17 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
 hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issues #96, #98, #100), and Phase 2D3 multi-asset precision (issue #102) are merged.
-Phase 2D4 risk engine orchestrator & execution integration (issue #104) is implemented by the current `issue-104-phase-2d4-risk-engine-execution-integration` branch.
+portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), and Phase 2D4 risk engine orchestrator (issue #104) are merged.
+Phase 2D5 CLI and Streamlit risk management UI & configuration controls (issue #106) is implemented by the current `issue-106-phase-2d5-risk-ui-and-cli-controls` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #104 baseline: focused risk suite **115 tests
+- Measured post-change issue #106 baseline: focused risk suite **115 tests
   passing**, focused execution suite **37 tests passing**, focused scanner suite **34 tests passing**, focused CLI suite
-  **160 tests passing**, focused Streamlit suite **139 tests passing**, and full
-  offline/deterministic suite **2034 tests passing** in the project-local venv.
-  The preceding merged-main baseline was **2028 tests passing**.
+  **167 tests passing**, focused Streamlit suite **135 tests passing**, and full
+  offline/deterministic suite **2037 tests passing** in the project-local venv.
+  The preceding merged-main baseline was **2034 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.

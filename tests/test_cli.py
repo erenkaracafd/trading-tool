@@ -2302,7 +2302,6 @@ class TestUnifiedDailyScan:
         with patch.object(
             sys, "argv", ["app.py", "--unified-daily-scan", "--symbols", "BTC/USDT"]
         ):
-            with patch("trade_tool.cli.build_application_market_data_service"):
                 with patch(
                     "trade_tool.cli.run_instrument_scan",
                     return_value=({"CRYPTO:BINANCE:SPOT:BTC-USDT": df_btc}, {}),
@@ -2312,3 +2311,49 @@ class TestUnifiedDailyScan:
 
         out = capsys.readouterr().out
         assert "No candidates met ranking criteria." in out
+
+
+class TestCliRiskStatus:
+    """Unit tests for CLI --risk-status action and risk parameter parsing (Phase 2D5)."""
+
+    def test_cli_risk_status_prints_portfolio_metrics(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        with patch.object(sys, "argv", ["app.py", "--risk-status"]):
+            run_cli()
+
+        out = capsys.readouterr().out
+        assert "PORTFOLIO RISK & EXPOSURE STATE" in out
+        assert "Total Equity:" in out
+        assert "Available Cash:" in out
+        assert "Gross Exposure:" in out
+        assert "Open Stop Risk:" in out
+
+    def test_cli_risk_arguments_configured_in_execution_loop(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        mocks = _mock_all_dependencies()
+
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "app.py",
+                "--risk-max-per-trade-pct", "2.5",
+                "--risk-max-daily-loss-pct", "5.0",
+                "--risk-atr-multiplier", "3.0",
+                "--risk-tp-multiplier", "3.0",
+            ],
+        ):
+            with patch("trade_tool.cli.run_scan", mocks["run_scan"]):
+                with patch("trade_tool.cli.gather_sentiment", mocks["gather_sentiment"]):
+                    with patch("trade_tool.cli.evaluate_and_trade_all", mocks["evaluate_and_trade_all"]) as mock_eval:
+                        with patch("trade_tool.cli.print_radar_summary", mocks["print_radar_summary"]):
+                            run_cli()
+
+        assert mock_eval.called
+        # Verify risk_engine argument was passed to evaluate_and_trade_all
+        risk_engine = mock_eval.call_args.kwargs.get("risk_engine")
+        assert risk_engine is not None
+        assert risk_engine.config.max_risk_per_trade_pct == 2.5
+        assert risk_engine.config.max_daily_loss_pct == 5.0
+        assert risk_engine.config.atr_stop_multiplier == 3.0
+        assert risk_engine.config.take_profit_risk_multiplier == 3.0

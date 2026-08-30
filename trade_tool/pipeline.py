@@ -344,8 +344,13 @@ def _is_retryable(status: dict, executed: Optional[TradeRecord]) -> bool:
     return False
 
 
-def evaluate_and_trade_symbol(df, executor: TradeExecutor, symbol: str,
-                               sentiment_score: Optional[float] = None):
+def evaluate_and_trade_symbol(
+    df: pd.DataFrame,
+    executor: TradeExecutor,
+    symbol: str,
+    sentiment_score: Optional[float] = None,
+    risk_engine: Optional[object] = None,
+) -> Optional[TradeRecord]:
     """Single decision step for ONE symbol, called once per polling cycle. No-repaint safe.
 
     1. Stop-Loss / Take-Profit are checked first, against the live price
@@ -393,15 +398,23 @@ def evaluate_and_trade_symbol(df, executor: TradeExecutor, symbol: str,
     executed = None
     close_price = float(confirmed_row["close"])
     if status["action"] == "OPEN_LONG":
-        executed = executor.open_position(symbol, "LONG", close_price, confirmed_row,
-                                           note="Strategy signal (closed candle)", sentiment_score=sentiment_score)
+        executed = executor.open_position(
+            symbol, "LONG", close_price, confirmed_row,
+            note="Strategy signal (closed candle)", sentiment_score=sentiment_score,
+            risk_engine=risk_engine,
+        )
     elif status["action"] == "OPEN_SHORT":
-        executed = executor.open_position(symbol, "SHORT", close_price, confirmed_row,
-                                           note="Strategy signal (closed candle)", sentiment_score=sentiment_score)
+        executed = executor.open_position(
+            symbol, "SHORT", close_price, confirmed_row,
+            note="Strategy signal (closed candle)", sentiment_score=sentiment_score,
+            risk_engine=risk_engine,
+        )
     elif status["action"] in ("CLOSE_LONG", "CLOSE_SHORT"):
-        executed = executor.close_position(symbol, close_price, confirmed_row,
-                                            note="Strategy signal (closed candle)", reason="SIGNAL",
-                                            sentiment_score=sentiment_score)
+        executed = executor.close_position(
+            symbol, close_price, confirmed_row,
+            note="Strategy signal (closed candle)", reason="SIGNAL",
+            sentiment_score=sentiment_score,
+        )
 
     if _is_retryable(status, executed):
         # The same candle may still become actionable: mark nothing and
@@ -417,13 +430,23 @@ def evaluate_and_trade_symbol(df, executor: TradeExecutor, symbol: str,
 # Full-watchlist evaluation
 # ---------------------------------------------------------------------------
 
-def evaluate_and_trade_all(data, executor: TradeExecutor,
-                            sentiment_data: Optional[dict[str, dict]] = None):
+def evaluate_and_trade_all(
+    data,
+    executor: TradeExecutor,
+    sentiment_data: Optional[dict[str, dict]] = None,
+    risk_engine: Optional[object] = None,
+):
     """Run the per-symbol decision step across the whole watchlist."""
     executed = []
     for symbol, df in data.items():
         sent = (sentiment_data or {}).get(symbol, {})
-        trade = evaluate_and_trade_symbol(df, executor, symbol, sentiment_score=sent.get("sentiment_score"))
+        trade = evaluate_and_trade_symbol(
+            df,
+            executor,
+            symbol,
+            sentiment_score=sent.get("sentiment_score"),
+            risk_engine=risk_engine,
+        )
         if trade is not None:
             executed.append(trade)
     return executed

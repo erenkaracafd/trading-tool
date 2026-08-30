@@ -291,6 +291,38 @@ def run_streamlit_app() -> None:
                                                          value=cfg.allocation_per_trade, step=10.0)
 
     st.sidebar.markdown("---")
+    st.sidebar.subheader("🛡️ Risk Engine (Phase 2D)")
+    risk_max_per_trade_pct = st.sidebar.number_input(
+        "Max Risk per Trade (% Equity)", min_value=0.1, max_value=20.0, value=1.0, step=0.1
+    )
+    risk_atr_multiplier = st.sidebar.number_input(
+        "ATR Stop Multiplier", min_value=0.5, max_value=10.0, value=2.0, step=0.1
+    )
+    risk_tp_multiplier = st.sidebar.number_input(
+        "Take-Profit Multiplier (x Risk)", min_value=1.0, max_value=10.0, value=2.0, step=0.1
+    )
+    risk_max_daily_loss_pct = st.sidebar.number_input(
+        "Max Daily Loss (% Equity)", min_value=0.5, max_value=50.0, value=3.0, step=0.5
+    )
+    risk_max_portfolio_risk_pct = st.sidebar.number_input(
+        "Max Open Stop Risk (% Equity)", min_value=1.0, max_value=50.0, value=6.0, step=0.5
+    )
+
+    from trade_tool.risk.config import RiskConfig
+    from trade_tool.risk.engine import RiskEngine
+    from trade_tool.risk.models import OpenPositionRiskInput
+    from trade_tool.risk.portfolio import evaluate_portfolio_risk_state
+
+    risk_cfg = RiskConfig(
+        max_risk_per_trade_pct=risk_max_per_trade_pct,
+        atr_stop_multiplier=risk_atr_multiplier,
+        take_profit_risk_multiplier=risk_tp_multiplier,
+        max_daily_loss_pct=risk_max_daily_loss_pct,
+        max_portfolio_risk_pct=risk_max_portfolio_risk_pct,
+    )
+    risk_engine = RiskEngine(risk_cfg)
+
+    st.sidebar.markdown("---")
     st.sidebar.subheader("Sentiment Filter")
     cfg.enable_sentiment_filter = st.sidebar.checkbox("Enable sentiment veto on entries", value=cfg.enable_sentiment_filter)
     cfg.sentiment_reject_threshold = st.sidebar.slider("Sentiment reject threshold (|score|)", min_value=0.0, max_value=1.0,
@@ -378,7 +410,7 @@ def run_streamlit_app() -> None:
     sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
 
     # Evaluate SL/TP + confirmed-candle signal exactly once per data refresh, for every symbol.
-    evaluate_and_trade_all(data, executor, sentiment_data)
+    evaluate_and_trade_all(data, executor, sentiment_data, risk_engine=risk_engine)
     print_radar_summary(data, errors, executor, sentiment_data, fng)  # also log to terminal
 
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
@@ -402,6 +434,27 @@ def run_streamlit_app() -> None:
     mcol2.metric("Net P/L vs $1,000", f"{net_pnl_pct:+.2f}%")
     mcol3.metric("Remaining Cash", f"${executor.portfolio.cash:,.2f}")
     mcol4.metric("Active Positions", f"{len(executor.portfolio.active_positions)} / {cfg.max_concurrent_positions}")
+
+    # --- Portfolio Risk State -------------------------------------------------
+    risk_inputs = {
+        sym: OpenPositionRiskInput(
+            symbol=pos.symbol,
+            side=pos.position_side,
+            stop_loss_price=pos.stop_loss_price or (pos.entry_price * 0.98 if pos.position_side == "LONG" else pos.entry_price * 1.02),
+        )
+        for sym, pos in executor.portfolio.active_positions.items()
+    }
+    p_risk_state = evaluate_portfolio_risk_state(
+        portfolio=executor.portfolio,
+        current_prices=live_prices,
+        open_positions_risk=risk_inputs,
+    )
+    with st.expander("🛡️ Portfolio Risk & Exposure State", expanded=True):
+        rcol1, rcol2, rcol3, rcol4 = st.columns(4)
+        rcol1.metric("Total Equity", f"${p_risk_state.total_equity:,.2f}")
+        daily_pnl_delta = f"${p_risk_state.daily_pnl:+,.2f}" if p_risk_state.daily_pnl is not None else None
+        rcol3.metric("Daily Loss", f"{p_risk_state.daily_loss_pct:.2f}%", delta=daily_pnl_delta)
+        rcol4.metric("Gross Exposure", f"${p_risk_state.gross_exposure:,.2f}", delta=f"Net ${p_risk_state.net_exposure:,.2f}")
 
     # --- Live Radar Scanner Table --------------------------------------------
     st.subheader("📡 Live Radar Scanner")
@@ -479,6 +532,9 @@ def run_streamlit_app() -> None:
         for symbol, pos in executor.portfolio.active_positions.items():
             current_price = live_prices.get(symbol, pos.entry_price)
             unrealized_pct = TradeExecutor._position_pnl_pct(pos.position_side, pos.entry_price, current_price)
+            sl_str = f"${pos.stop_loss_price:,.2f}" if pos.stop_loss_price else "—"
+            tp_str = f"${pos.take_profit_price:,.2f}" if pos.take_profit_price else "—"
+            risk_str = f"{pos.risk_pct:.2f}%" if pos.risk_pct is not None else "—"
             pos_rows.append({
                 "Symbol": symbol,
                 "Side": pos.position_side,
@@ -486,6 +542,10 @@ def run_streamlit_app() -> None:
                 "Margin ($)": round(pos.margin, 2),
                 "Entry Price": round(pos.entry_price, 2),
                 "Current Price": round(current_price, 2),
+                "Stop Loss": sl_str,
+                "Take Profit": tp_str,
+                "Risk %": risk_str,
+                "Decision": pos.risk_decision or "ALLOW",
                 "Unrealized P/L %": round(unrealized_pct, 2),
                 "Entry Sentiment": (f"{pos.entry_sentiment_score:+.2f}" if pos.entry_sentiment_score is not None else "n/a"),
                 "Entry Time": pos.entry_time,
