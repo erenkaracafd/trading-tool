@@ -49,7 +49,7 @@ class DecisionCandidate:
     confirmed_ts: str
     score: float = 0.0
     sentiment_score: Optional[float] = None
-    market_data_fresh: bool = True
+    market_data_fresh: Optional[bool] = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -65,8 +65,9 @@ class DecisionCandidate:
             raise ValueError(f"confirmed_ts must be a non-empty string, got {self.confirmed_ts!r}")
         if not isinstance(self.score, (int, float)) or isinstance(self.score, bool):
             raise ValueError(f"score must be a finite float, got {self.score!r}")
-        if not isinstance(self.market_data_fresh, bool):
-            raise ValueError(f"market_data_fresh must be a bool, got {self.market_data_fresh!r}")
+        if self.market_data_fresh is not None and not isinstance(self.market_data_fresh, bool):
+            raise ValueError(f"market_data_fresh must be a bool or None, got {self.market_data_fresh!r}")
+
 
     def to_dict(self) -> dict[str, Any]:
         return {

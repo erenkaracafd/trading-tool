@@ -228,6 +228,7 @@ class TestDecisionAllocation:
             signal_price=50000.0,
             confirmed_ts="2026-08-30T12:00:00Z",
             score=95.0,
+            market_data_fresh=True,
             metadata={"atr": 1000.0},
         )
         cand_low = DecisionCandidate(
@@ -237,6 +238,7 @@ class TestDecisionAllocation:
             signal_price=3000.0,
             confirmed_ts="2026-08-30T12:00:00Z",
             score=85.0,
+            market_data_fresh=True,
             metadata={"atr": 60.0},
         )
 
@@ -247,8 +249,10 @@ class TestDecisionAllocation:
             signal_price=150.0,
             confirmed_ts="2026-08-30T12:00:00Z",
             score=70.0,
+            market_data_fresh=True,
             metadata={"atr": 0.0},  # Invalid ATR -> BLOCK_INVALID_ATR
         )
+
 
         plan = DecisionEngine.plan_decisions(
             [cand_low, cand_high, cand_terminal],
