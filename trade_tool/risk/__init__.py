@@ -1,6 +1,7 @@
 """Trade Tool — Deterministic Risk Engine (Phase 2D)."""
 
 from trade_tool.risk.config import RiskConfig
+from trade_tool.risk.engine import RiskEngine
 from trade_tool.risk.models import (
     AssetClass,
     OpenPositionRiskInput,
@@ -33,6 +34,7 @@ __all__ = [
     "PositionSizingResult",
     "OpenPositionRiskInput",
     "PortfolioRiskState",
+    "RiskEngine",
     "calculate_atr_stop_levels",
     "calculate_risk_budget_sizing",
     "evaluate_portfolio_risk_state",

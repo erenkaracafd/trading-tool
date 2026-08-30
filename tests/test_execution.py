@@ -314,3 +314,68 @@ class TestTradeRecordPopulation:
         row = _make_row(close=110.0)
         executor.close_position("BTC/USDT", 110.0, row)
         assert os.path.exists(temp_storage)
+
+
+class TestRiskEngineExecutionIntegration:
+    """Unit tests for TradeExecutor integration with RiskEngine (Phase 2D4)."""
+
+    def test_open_position_with_risk_engine_sets_dynamic_sl_tp(self, executor):
+        from trade_tool.risk.engine import RiskEngine
+
+        engine = RiskEngine()
+        row = _make_row(close=50000.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=48000.0, atr=1000.0)
+        trade = executor.open_position(
+            symbol="BTC/USDT",
+            side="LONG",
+            price=50000.0,
+            row=row,
+            risk_engine=engine,
+            starting_day_equity=executor.portfolio.cash,
+        )
+
+        assert trade is not None
+        assert trade.stop_loss_price == 48000.0
+        assert trade.take_profit_price == 54000.0
+        assert trade.risk_decision == "ALLOW"
+        assert trade.risk_pct is not None
+
+        pos = executor.portfolio.active_positions["BTC/USDT"]
+        assert pos.stop_loss_price == 48000.0
+        assert pos.take_profit_price == 54000.0
+        assert pos.risk_decision == "ALLOW"
+
+    def test_check_dynamic_stop_loss_triggers_on_price(self, executor):
+        from trade_tool.risk.engine import RiskEngine
+
+        engine = RiskEngine()
+        row = _make_row(close=50000.0, atr=1000.0)
+        executor.open_position("BTC/USDT", "LONG", 50000.0, row, risk_engine=engine, starting_day_equity=executor.portfolio.cash)
+
+        # SL was set at 48,000. Price drops to 47,500
+        poll_row = _make_row(close=47500.0)
+        close_trade = executor.check_stop_loss_take_profit("BTC/USDT", 47500.0, poll_row)
+
+        assert close_trade is not None
+        assert close_trade.reason == "STOP_LOSS"
+        assert "Dynamic Stop-Loss" in close_trade.note
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+
+    def test_open_position_blocked_by_risk_engine_returns_none(self, executor):
+        from trade_tool.risk.config import RiskConfig
+        from trade_tool.risk.engine import RiskEngine
+
+        # RiskConfig requiring max 3% daily loss, but start day equity indicates 5% loss
+        engine = RiskEngine(RiskConfig(max_daily_loss_pct=3.0))
+        # starting_day_equity 10,000 while portfolio.cash is 1000 -> 90% loss -> BLOCKS
+        row = _make_row(close=50000.0, atr=1000.0)
+        trade = executor.open_position(
+            symbol="BTC/USDT",
+            side="LONG",
+            price=50000.0,
+            row=row,
+            risk_engine=engine,
+            starting_day_equity=10000.0,  # 90% loss!
+        )
+
+        assert trade is None
+        assert "BTC/USDT" not in executor.portfolio.active_positions

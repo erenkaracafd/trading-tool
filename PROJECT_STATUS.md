@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `6afa266` after PR #101 merged issue #100
-(Phase 2D2 final integrity). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `6ed677b` after PR #103 merged issue #102
+(Phase 2D3 multi-asset precision & lot sizing). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -15,17 +15,17 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
 hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issues #96, #98, #100) are merged.
-Phase 2D3 multi-asset precision & lot sizing (issue #102) is implemented by the current `issue-102-phase-2d3-precision-and-lot-sizing` branch.
+portfolio constraints (issues #96, #98, #100), and Phase 2D3 multi-asset precision (issue #102) are merged.
+Phase 2D4 risk engine orchestrator & execution integration (issue #104) is implemented by the current `issue-104-phase-2d4-risk-engine-execution-integration` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #102 baseline: focused risk suite **112 tests
-  passing**, focused scanner suite **34 tests passing**, focused CLI suite
+- Measured post-change issue #104 baseline: focused risk suite **115 tests
+  passing**, focused execution suite **37 tests passing**, focused scanner suite **34 tests passing**, focused CLI suite
   **160 tests passing**, focused Streamlit suite **139 tests passing**, and full
-  offline/deterministic suite **2028 tests passing** in the project-local venv.
-  The preceding merged-main baseline was **2022 tests passing**.
+  offline/deterministic suite **2034 tests passing** in the project-local venv.
+  The preceding merged-main baseline was **2028 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -721,6 +721,22 @@ Scope is **asset-specific lot sizing, integer shares for equities, step size qua
   * `apply_asset_precision_and_limits(...)`: Enforces whole shares for equities (`step_size=1.0`), step size quantization for crypto, and minimum notional thresholds ($10.0$ USDT for crypto), recalculating margin and risk metrics consistently.
 - Measured post-change baseline: focused risk suite **112 tests passing**, focused scanner suite **34 tests passing**,
   focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **2028 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
+
+## Phase 2D4 — Risk Engine Orchestrator & Execution Integration (issue #104)
+
+Implemented on the `issue-104-phase-2d4-risk-engine-execution-integration` branch (issue #104).
+Scope is **unified risk evaluation orchestrator, TradeExecutor gating, dynamic stop/take-profit tracking, and legacy data model tolerance** (ARCHITECTURE.md §19):
+
+- `trade_tool/risk/engine.py`:
+  * Created `RiskEngine`: orchestrates mark-to-market portfolio state evaluation, equity-based ATR risk budgeting, portfolio constraint validation, and multi-asset precision filtering in a single deterministic method `evaluate_entry(...)`.
+- `trade_tool/models.py`:
+  * Added optional dynamic risk fields (`stop_loss_price`, `take_profit_price`, `risk_pct`, `risk_decision`) to `PositionRecord` and `TradeRecord` with tolerant loaders.
+- `trade_tool/execution.py`:
+  * Updated `TradeExecutor.open_position(...)` to accept an optional `RiskEngine` instance and evaluate deterministic risk controls prior to opening positions.
+  * Updated `TradeExecutor.check_stop_loss_take_profit(...)` to prioritize recorded dynamic ATR price stops/take-profit targets before percentage-based fallback.
+- Measured post-change baseline: focused risk suite **115 tests passing**, focused execution suite **37 tests passing**, focused scanner suite **34 tests passing**,
+  focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **2034 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).

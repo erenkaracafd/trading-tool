@@ -28,6 +28,7 @@ from trade_tool.risk import (  # noqa: F401
     PositionSizingResult,
     RiskConfig,
     RiskDecision,
+    RiskEngine,
     RiskReason,
     StopLevels,
     apply_asset_precision_and_limits,
