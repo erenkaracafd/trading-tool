@@ -374,7 +374,7 @@ class TestSessionStateAndConfigSync:
         existing_analyzer = MagicMock()
 
         st = _make_mock_streamlit_module()
-        st.sidebar.number_input.side_effect = [2.5, 6.0, 3, 300.0, 1.0, 2.0, 2.0, 3.0, 6.0]
+        st.sidebar.number_input.side_effect = [2.5, 6.0, 3, 300.0, 1.0, 2.0, 2.0, 3.0, 6.0, 100.0, 100.0]
         st.sidebar.slider.return_value = 0.35
         st.sidebar.checkbox.side_effect = [False, True]
         st.session_state["executor"] = existing_executor

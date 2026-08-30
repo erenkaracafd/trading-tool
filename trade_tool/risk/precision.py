@@ -1,8 +1,9 @@
-"""Trade Tool — Multi-asset precision, lot sizing, and minimum notional rules (Phase 2D3)."""
+"""Trade Tool — Multi-asset precision, lot sizing, and minimum notional rules (Phase 2D3/Phase 2D final)."""
 
 from __future__ import annotations
 
 import math
+from decimal import Decimal, ROUND_DOWN
 from typing import Optional, Union
 
 from trade_tool.risk.config import RiskConfig
@@ -15,7 +16,10 @@ from trade_tool.risk.models import (
 
 
 def infer_asset_class(symbol: str) -> AssetClass:
-    """Infer AssetClass from symbol canonical representation (e.g. BTC/USDT -> CRYPTO, AAPL -> EQUITY)."""
+    """Infer AssetClass from symbol representation (compatibility helper).
+
+    Canonical contracts should pass explicit AssetClass whenever available.
+    """
     if not isinstance(symbol, str) or not symbol.strip():
         raise ValueError(f"symbol must be a non-empty string, got {symbol!r}")
     if "/" in symbol:
@@ -24,16 +28,31 @@ def infer_asset_class(symbol: str) -> AssetClass:
 
 
 def quantize_amount_down(amount: float, step_size: float) -> float:
-    """Quantize an amount downward to the nearest multiple of step_size."""
+    """Quantize an amount downward to the nearest exact multiple of step_size.
+
+    Guarantees:
+    - 0 <= quantized <= amount (never rounds up)
+    - Output is an exact non-negative multiple of step_size
+    - Supports arbitrary positive step sizes (e.g. 0.05, 0.025, 0.5, 2.5, 0.00025, 1.0)
+    """
     if isinstance(step_size, bool) or not isinstance(step_size, (int, float)) or not math.isfinite(step_size) or step_size <= 0:
         raise ValueError(f"step_size must be a positive finite number, got {step_size!r}")
     if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0:
         return 0.0
 
-    steps = math.floor(amount / step_size + 1e-12)
-    # Determine precision from step_size string representation to avoid float inaccuracies
-    precision = max(0, min(10, int(round(-math.log10(step_size))))) if step_size < 1.0 else 0
-    return round(steps * step_size, precision)
+    d_amount = Decimal(str(amount))
+    d_step = Decimal(str(step_size))
+    # Number of whole steps without upward rounding
+    steps = (d_amount / d_step).to_integral_value(rounding=ROUND_DOWN)
+    if steps <= Decimal(0):
+        return 0.0
+
+    quantized_decimal = steps * d_step
+    result = float(quantized_decimal)
+    if result > amount:
+        # Extra safety clamp in case of floating edge artifacts
+        result = float((steps - Decimal(1)) * d_step) if steps > Decimal(1) else 0.0
+    return max(0.0, result)
 
 
 def apply_asset_precision_and_limits(
@@ -51,6 +70,7 @@ def apply_asset_precision_and_limits(
     - For Crypto: quantizes amount down to step size and enforces min notional (e.g. 10 USDT).
     - If quantized amount is 0: emits BLOCK_LOT_SIZE_ZERO.
     - If trade value is below min notional: emits BLOCK_MIN_NOTIONAL.
+    - If asset class is unsupported (e.g. ETF, INDEX): emits BLOCK_UNSUPPORTED_ASSET_CLASS.
     - Recalculates margin, risk_amount, and risk_pct with strict consistency.
     """
     if candidate_sizing.decision is RiskDecision.BLOCK or candidate_sizing.stop_levels is None:
@@ -61,11 +81,38 @@ def apply_asset_precision_and_limits(
     if isinstance(portfolio_equity, bool) or not isinstance(portfolio_equity, (int, float)) or not math.isfinite(portfolio_equity) or portfolio_equity <= 0:
         raise ValueError(f"portfolio_equity must be a positive finite number, got {portfolio_equity!r}")
 
+    # Validate explicit overrides if supplied
+    if step_size is not None:
+        if isinstance(step_size, bool) or not isinstance(step_size, (int, float)) or not math.isfinite(step_size) or step_size <= 0:
+            return PositionSizingResult(
+                decision=RiskDecision.BLOCK,
+                amount=0.0,
+                margin=0.0,
+                side=candidate_sizing.side,
+                stop_levels=candidate_sizing.stop_levels,
+                risk_amount=0.0,
+                risk_pct=0.0,
+                reasons=(RiskReason.BLOCK_INVALID_PORTFOLIO_RISK_STATE.value,),
+            )
+
+    if min_notional is not None:
+        if isinstance(min_notional, bool) or not isinstance(min_notional, (int, float)) or not math.isfinite(min_notional) or min_notional < 0:
+            return PositionSizingResult(
+                decision=RiskDecision.BLOCK,
+                amount=0.0,
+                margin=0.0,
+                side=candidate_sizing.side,
+                stop_levels=candidate_sizing.stop_levels,
+                risk_amount=0.0,
+                risk_pct=0.0,
+                reasons=(RiskReason.BLOCK_INVALID_PORTFOLIO_RISK_STATE.value,),
+            )
+
     # Determine asset class
     if asset_class is None:
         try:
             ac = infer_asset_class(symbol)
-        except ValueError as exc:
+        except ValueError:
             return PositionSizingResult(
                 decision=RiskDecision.BLOCK,
                 amount=0.0,
@@ -90,6 +137,19 @@ def apply_asset_precision_and_limits(
             risk_amount=0.0,
             risk_pct=0.0,
             reasons=(RiskReason.BLOCK_INVALID_ASSET_TYPE.value,),
+        )
+
+    # Deterministically block unsupported asset classes for Phase 2D execution
+    if ac not in (AssetClass.CRYPTO, AssetClass.EQUITY):
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=candidate_sizing.side,
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_UNSUPPORTED_ASSET_CLASS.value,),
         )
 
     # Determine step size and min notional
@@ -160,4 +220,3 @@ def apply_asset_precision_and_limits(
         risk_pct=quantized_risk_pct,
         reasons=reasons,
     )
-

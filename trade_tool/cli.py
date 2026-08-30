@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import time
 
@@ -542,23 +543,31 @@ def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) 
     if open_syms:
         try:
             data, _ = run_scan(open_syms, DEFAULT_TIMEFRAME, 5, cfg, service=service)
-            live_prices = {s: float(get_live_row(df)["close"]) for s, df in data.items()}
+            for s, df in data.items():
+                row = get_live_row(df)
+                if row is not None and "close" in row:
+                    live_prices[s] = float(row["close"])
         except Exception:
-            live_prices = {s: p.entry_price for s, p in executor.portfolio.active_positions.items()}
+            live_prices = {}
 
-    risk_inputs = {
-        sym: OpenPositionRiskInput(
-            symbol=pos.symbol,
-            side=pos.position_side,
-            stop_loss_price=pos.stop_loss_price or (pos.entry_price * 0.98 if pos.position_side == "LONG" else pos.entry_price * 1.02),
-        )
-        for sym, pos in executor.portfolio.active_positions.items()
-    }
+    missing_stops = any(pos.stop_loss_price is None for pos in executor.portfolio.active_positions.values())
+    if missing_stops:
+        risk_inputs = None
+    else:
+        risk_inputs = {
+            sym: OpenPositionRiskInput(
+                symbol=pos.symbol,
+                side=pos.position_side,
+                stop_loss_price=pos.stop_loss_price,
+            )
+            for sym, pos in executor.portfolio.active_positions.items()
+        }
 
     state = evaluate_portfolio_risk_state(
         portfolio=executor.portfolio,
         current_prices=live_prices if live_prices else None,
         open_positions_risk=risk_inputs,
+        starting_day_equity=executor.risk_runtime.starting_day_equity,
     )
 
     print("=" * 60)
@@ -569,7 +578,10 @@ def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) 
     print(f"Open Positions:       {state.active_position_count}")
     print(f"Gross Exposure:       ${state.gross_exposure:,.2f} ({(state.gross_exposure / max(state.total_equity, 1e-9)) * 100.0:.1f}%)")
     print(f"Net Exposure:         ${state.net_exposure:,.2f}")
-    print(f"Open Stop Risk:       ${state.open_risk_amount:,.2f} ({state.open_risk_pct:.2f}%)")
+    if state.open_risk_complete and state.open_risk_amount is not None:
+        print(f"Open Stop Risk:       ${state.open_risk_amount:,.2f} ({state.open_risk_pct:.2f}%)")
+    else:
+        print("Open Stop Risk:       N/A (Missing stop metadata)")
     daily_pnl_str = f"${state.daily_pnl:,.2f}" if state.daily_pnl is not None else "N/A (No start-of-day baseline)"
     print(f"Daily P/L:            {daily_pnl_str} ({state.daily_loss_pct:.2f}% loss)")
     print(f"Valuation Complete:   {'YES' if state.valuation_complete else 'NO (Missing Prices)'}")
@@ -631,6 +643,18 @@ def run_cli() -> None:
         type=float,
         default=6.0,
         help="Maximum total portfolio open stop risk (default 6.0%%)",
+    )
+    parser.add_argument(
+        "--risk-max-gross-exposure-pct",
+        type=float,
+        default=100.0,
+        help="Maximum total portfolio gross exposure percentage (default 100.0%%)",
+    )
+    parser.add_argument(
+        "--risk-max-directional-exposure-pct",
+        type=float,
+        default=100.0,
+        help="Maximum net directional exposure percentage (default 100.0%%)",
     )
     parser.add_argument(
         "--equity-search",
@@ -707,14 +731,28 @@ def run_cli() -> None:
     executor = TradeExecutor(cfg, storage_path=STORAGE_PATH, live=False)
     analyzer = SentimentAnalyzer(cfg)
 
+    alloc = getattr(cfg, "allocation_per_trade", None)
+    max_alloc = (
+        float(alloc)
+        if isinstance(alloc, (int, float))
+        and not isinstance(alloc, bool)
+        and math.isfinite(alloc)
+        and alloc > 0
+        else None
+    )
+
     risk_cfg = RiskConfig(
         max_risk_per_trade_pct=args.risk_max_per_trade_pct,
         max_daily_loss_pct=args.risk_max_daily_loss_pct,
         atr_stop_multiplier=args.risk_atr_multiplier,
         take_profit_risk_multiplier=args.risk_tp_multiplier,
         max_portfolio_risk_pct=args.risk_max_portfolio_risk_pct,
+        max_gross_exposure_pct=args.risk_max_gross_exposure_pct,
+        max_directional_exposure_pct=args.risk_max_directional_exposure_pct,
+        max_allocation_per_trade=max_alloc,
     )
     risk_engine = RiskEngine(risk_cfg)
+
 
     if args.reset:
         executor.reset()
@@ -744,11 +782,23 @@ def run_cli() -> None:
 
     while True:
         try:
-            data, errors = run_scan(args.symbols, args.timeframe, args.limit,
+            # Union requested symbols and open positions for complete monitoring
+            active_syms = list(executor.portfolio.active_positions.keys())
+            scan_universe = list(dict.fromkeys(list(args.symbols) + active_syms))
+            data, errors = run_scan(scan_universe, args.timeframe, args.limit,
                                     cfg, service=service)
             sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
-            evaluate_and_trade_all(data, executor, sentiment_data, risk_engine=risk_engine)
-            print_radar_summary(data, errors, executor, sentiment_data, fng)
+            evaluate_and_trade_all(
+                data,
+                executor,
+                sentiment_data,
+                risk_engine=risk_engine,
+                timeframe=args.timeframe,
+            )
+            # Display requested symbols radar
+            display_data = {s: data[s] for s in args.symbols if s in data}
+            display_errors = {s: errors[s] for s in args.symbols if s in errors}
+            print_radar_summary(display_data, display_errors, executor, sentiment_data, fng)
         except Exception as e:  # noqa: BLE001 - keep the unattended loop alive
             print(f"ERROR during scan cycle: {e}")
 
