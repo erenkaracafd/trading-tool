@@ -1,0 +1,184 @@
+"""Domain models and enumerations for the Deterministic Decision Engine (Phase 2E).
+
+Provides immutable data structures representing evaluated candidates,
+ranking metrics, and audit-ready decision records.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Mapping, Optional
+
+from trade_tool.risk.models import PositionSizingResult
+
+
+class CandidateType(str, Enum):
+    """Categorization of actionable market opportunities in priority order."""
+
+    DYNAMIC_STOP = "DYNAMIC_STOP"
+    EXIT_SIGNAL = "EXIT_SIGNAL"
+    ENTRY_LONG = "ENTRY_LONG"
+    ENTRY_SHORT = "ENTRY_SHORT"
+
+
+class DecisionOutcome(str, Enum):
+    """Authoritative outcome classification for a evaluated decision candidate."""
+
+    EXECUTED = "EXECUTED"
+    BLOCKED_RISK = "BLOCKED_RISK"
+    BLOCKED_PORTFOLIO = "BLOCKED_PORTFOLIO"
+    BLOCKED_SENTIMENT = "BLOCKED_SENTIMENT"
+    BLOCKED_STALE = "BLOCKED_STALE"
+    SKIPPED_CAPACITY = "SKIPPED_CAPACITY"
+    NO_ACTION = "NO_ACTION"
+
+
+@dataclass(frozen=True)
+class DecisionCandidate:
+    """Immutable representation of an actionable market opportunity.
+
+    Extracted purely from market data and signals across the universe
+    prior to any portfolio mutation or trade execution.
+    """
+
+    symbol: str
+    candidate_type: CandidateType
+    action: str
+    signal_price: float
+    confirmed_ts: str
+    score: float = 0.0
+    sentiment_score: Optional[float] = None
+    market_data_fresh: bool = True
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
+            raise ValueError(f"symbol must be a non-empty string, got {self.symbol!r}")
+        if not isinstance(self.candidate_type, CandidateType):
+            raise ValueError(f"candidate_type must be a CandidateType enum, got {self.candidate_type!r}")
+        if not isinstance(self.action, str) or not self.action.strip():
+            raise ValueError(f"action must be a non-empty string, got {self.action!r}")
+        if not isinstance(self.signal_price, (int, float)) or isinstance(self.signal_price, bool) or self.signal_price <= 0:
+            raise ValueError(f"signal_price must be a positive finite number, got {self.signal_price!r}")
+        if not isinstance(self.confirmed_ts, str) or not self.confirmed_ts.strip():
+            raise ValueError(f"confirmed_ts must be a non-empty string, got {self.confirmed_ts!r}")
+        if not isinstance(self.score, (int, float)) or isinstance(self.score, bool):
+            raise ValueError(f"score must be a finite float, got {self.score!r}")
+        if not isinstance(self.market_data_fresh, bool):
+            raise ValueError(f"market_data_fresh must be a bool, got {self.market_data_fresh!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "candidate_type": self.candidate_type.value,
+            "action": self.action,
+            "signal_price": self.signal_price,
+            "confirmed_ts": self.confirmed_ts,
+            "score": float(self.score),
+            "sentiment_score": self.sentiment_score,
+            "market_data_fresh": self.market_data_fresh,
+            "metadata": dict(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> DecisionCandidate:
+        candidate_type_raw = d.get("candidate_type")
+        candidate_type = (
+            candidate_type_raw
+            if isinstance(candidate_type_raw, CandidateType)
+            else CandidateType(str(candidate_type_raw))
+        )
+        return cls(
+            symbol=str(d["symbol"]),
+            candidate_type=candidate_type,
+            action=str(d["action"]),
+            signal_price=float(d["signal_price"]),
+            confirmed_ts=str(d["confirmed_ts"]),
+            score=float(d.get("score", 0.0)),
+            sentiment_score=float(d["sentiment_score"]) if d.get("sentiment_score") is not None else None,
+            market_data_fresh=bool(d.get("market_data_fresh", True)),
+            metadata=dict(d.get("metadata", {})),
+        )
+
+
+@dataclass(frozen=True)
+class DecisionRecord:
+    """Immutable audit record representing the final deterministic decision."""
+
+    decision_id: str
+    timestamp: str
+    symbol: str
+    action: str
+    candidate_type: CandidateType
+    outcome: DecisionOutcome
+    reasons: tuple[str, ...] = ()
+    trade_id: Optional[int] = None
+    position_id: Optional[int] = None
+    risk_result: Optional[PositionSizingResult] = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.decision_id, str) or not self.decision_id.strip():
+            raise ValueError(f"decision_id must be a non-empty string, got {self.decision_id!r}")
+        if not isinstance(self.timestamp, str) or not self.timestamp.strip():
+            raise ValueError(f"timestamp must be a non-empty string, got {self.timestamp!r}")
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
+            raise ValueError(f"symbol must be a non-empty string, got {self.symbol!r}")
+        if not isinstance(self.action, str) or not self.action.strip():
+            raise ValueError(f"action must be a non-empty string, got {self.action!r}")
+        if not isinstance(self.candidate_type, CandidateType):
+            raise ValueError(f"candidate_type must be a CandidateType enum, got {self.candidate_type!r}")
+        if not isinstance(self.outcome, DecisionOutcome):
+            raise ValueError(f"outcome must be a DecisionOutcome enum, got {self.outcome!r}")
+        if not isinstance(self.reasons, tuple):
+            object.__setattr__(self, "reasons", tuple(self.reasons))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "decision_id": self.decision_id,
+            "timestamp": self.timestamp,
+            "symbol": self.symbol,
+            "action": self.action,
+            "candidate_type": self.candidate_type.value,
+            "outcome": self.outcome.value,
+            "reasons": list(self.reasons),
+            "trade_id": self.trade_id,
+            "position_id": self.position_id,
+            "risk_result": self.risk_result.to_dict() if self.risk_result is not None else None,
+            "metadata": dict(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> DecisionRecord:
+        candidate_type_raw = d.get("candidate_type")
+        candidate_type = (
+            candidate_type_raw
+            if isinstance(candidate_type_raw, CandidateType)
+            else CandidateType(str(candidate_type_raw))
+        )
+        outcome_raw = d.get("outcome")
+        outcome = (
+            outcome_raw
+            if isinstance(outcome_raw, DecisionOutcome)
+            else DecisionOutcome(str(outcome_raw))
+        )
+        risk_result_dict = d.get("risk_result")
+        risk_result = (
+            PositionSizingResult.from_dict(risk_result_dict)
+            if risk_result_dict is not None
+            else None
+        )
+        return cls(
+            decision_id=str(d["decision_id"]),
+            timestamp=str(d["timestamp"]),
+            symbol=str(d["symbol"]),
+            action=str(d["action"]),
+            candidate_type=candidate_type,
+            outcome=outcome,
+            reasons=tuple(str(r) for r in d.get("reasons", ())),
+            trade_id=int(d["trade_id"]) if d.get("trade_id") is not None else None,
+            position_id=int(d["position_id"]) if d.get("position_id") is not None else None,
+            risk_result=risk_result,
+            metadata=dict(d.get("metadata", {})),
+        )
