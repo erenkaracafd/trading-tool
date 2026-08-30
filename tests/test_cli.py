@@ -2357,3 +2357,56 @@ class TestCliRiskStatus:
         assert risk_engine.config.max_daily_loss_pct == 5.0
         assert risk_engine.config.atr_stop_multiplier == 3.0
         assert risk_engine.config.take_profit_risk_multiplier == 3.0
+
+    def test_cli_no_risk_overrides_match_risk_config_defaults(
+        self, tmp_path, monkeypatch
+    ):
+        from trade_tool.risk.config import RiskConfig
+
+        monkeypatch.chdir(tmp_path)
+        mocks = _mock_all_dependencies()
+        with patch.object(sys, "argv", ["app.py"]), \
+             patch("trade_tool.cli.run_scan", mocks["run_scan"]), \
+             patch("trade_tool.cli.gather_sentiment", mocks["gather_sentiment"]), \
+             patch(
+                 "trade_tool.cli.evaluate_and_trade_all",
+                 mocks["evaluate_and_trade_all"],
+             ) as mock_eval, \
+             patch("trade_tool.cli.print_radar_summary", mocks["print_radar_summary"]):
+            run_cli()
+
+        effective = mock_eval.call_args.kwargs["risk_engine"].config
+        expected = RiskConfig()
+        for field in (
+            "max_risk_per_trade_pct",
+            "max_daily_loss_pct",
+            "atr_stop_multiplier",
+            "take_profit_risk_multiplier",
+            "max_portfolio_risk_pct",
+            "max_gross_exposure_pct",
+            "max_directional_exposure_pct",
+        ):
+            assert getattr(effective, field) == getattr(expected, field)
+
+    def test_cli_reports_every_non_fresh_symbol_reason(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        mocks = _mock_all_dependencies()
+        stale = MagicMock()
+        stale.state.value = "STALE"
+        with patch.object(sys, "argv", ["app.py"]), \
+             patch("trade_tool.cli.run_scan", mocks["run_scan"]), \
+             patch("trade_tool.cli.gather_sentiment", mocks["gather_sentiment"]), \
+             patch("trade_tool.cli.evaluate_and_trade_all"), \
+             patch("trade_tool.cli.print_radar_summary"), \
+             patch(
+                 "trade_tool.streamlit_app.classify_crypto_freshness",
+                 return_value=stale,
+             ):
+            run_cli()
+
+        output = capsys.readouterr().out
+        assert "New entries disabled: BTC/USDT" in output
+        assert "BLOCK_STALE_MARKET_DATA" in output
+        assert "retryable: YES" in output

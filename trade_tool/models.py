@@ -180,15 +180,20 @@ class EntryAttemptResult:
     reasons: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.executed and not self.retryable:
-            from trade_tool.risk.models import is_risk_reason_retryable
-            active_reasons = self.reasons or ()
-            if hasattr(self.risk_result, "reasons") and not active_reasons:
-                active_reasons = tuple(getattr(self.risk_result, "reasons", ()) or ())
-            if is_risk_reason_retryable(active_reasons):
-                object.__setattr__(self, "retryable", True)
-            if active_reasons and not self.reasons:
-                object.__setattr__(self, "reasons", active_reasons)
+        from trade_tool.risk.models import is_risk_reason_retryable
+
+        active_reasons = self.reasons or ()
+        if hasattr(self.risk_result, "reasons") and not active_reasons:
+            active_reasons = tuple(getattr(self.risk_result, "reasons", ()) or ())
+        if active_reasons and not self.reasons:
+            object.__setattr__(self, "reasons", active_reasons)
+
+        # The shared reason classifier is authoritative.  Call sites cannot
+        # accidentally mark terminal/unknown reasons as retryable.
+        derived_retryable = (
+            False if self.executed else is_risk_reason_retryable(active_reasons)
+        )
+        object.__setattr__(self, "retryable", derived_retryable)
 
 
 

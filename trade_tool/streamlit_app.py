@@ -435,11 +435,15 @@ def run_streamlit_app() -> None:
     fetched_at_utc = _aware_utc(scan_result.fetched_at)
     cache_age = _cache_age(scan_result.fetched_at, now=freshness_now)
 
-    freshness_by_symbol = {
+    freshness_results = {
         symbol: classify_crypto_freshness(
             df, timeframe, now=lambda observed=freshness_now: observed
         )
         for symbol, df in data.items()
+    }
+    freshness_by_symbol = {
+        symbol: result.state is FreshnessState.FRESH
+        for symbol, result in freshness_results.items()
     }
 
     # Sentiment has its own internal TTL cache (independent of the 55s price cache), so this is cheap.
@@ -520,7 +524,7 @@ def run_streamlit_app() -> None:
         f"cache age: {_format_age(cache_age)}"
     )
     affected_symbols = [
-        symbol for symbol, result in freshness_by_symbol.items()
+        symbol for symbol, result in freshness_results.items()
         if result.state is not FreshnessState.FRESH
     ]
     if affected_symbols:
@@ -557,7 +561,7 @@ def run_streamlit_app() -> None:
         macd_state = "Bullish" if live_row["macd"] > live_row["macd_signal"] else "Bearish"
         sent_display = (f"{sent_score:+.2f} ({sentiment_label(sent_score, cfg.sentiment_reject_threshold)})"
                          if sent_score is not None else "n/a")
-        freshness = freshness_by_symbol[symbol]
+        freshness = freshness_results[symbol]
         radar_rows.append({
             "Symbol": symbol,
             "Price": round(float(live_row["close"]), 2),
