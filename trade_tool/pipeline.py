@@ -344,12 +344,12 @@ def _is_retryable(
             # Check symbol identity to guarantee attempts from other symbols never leak
             if symbol is not None and getattr(entry_attempt, "symbol", None) is not None:
                 if entry_attempt.symbol != symbol:
-                    return True
+                    return False
             if hasattr(entry_attempt, "retryable"):
                 return bool(entry_attempt.retryable)
             reasons = getattr(entry_attempt, "reasons", ())
             return is_risk_reason_retryable(reasons)
-        return True
+        return False
     if action == "NONE" and "BLOCKED (SENTIMENT)" in status.get("label", ""):
         return True
     return False
@@ -412,7 +412,11 @@ def evaluate_and_trade_symbol(
 
     executed = None
     close_price = float(confirmed_row["close"])
-    active_freshness = True if market_data_fresh is None else bool(market_data_fresh)
+    if risk_engine is not None:
+        active_freshness = market_data_fresh is True
+    else:
+        active_freshness = True if market_data_fresh is None else bool(market_data_fresh)
+
 
     if status["action"] == "OPEN_LONG":
         executed = executor.open_position(

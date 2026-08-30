@@ -144,99 +144,14 @@ class ScanResult:
     fetched_at: datetime
 
 
-class FreshnessState(str, Enum):
-    """Display-only 24/7 crypto candle freshness classification."""
-
-    FRESH = "FRESH"
-    STALE = "STALE"
-    FUTURE = "FUTURE"
-    UNKNOWN = "UNKNOWN"
-
-
-@dataclass(frozen=True)
-class CandleFreshness:
-    """Normalized timestamps and age used by the legacy crypto radar."""
-
-    state: FreshnessState
-    live_at: datetime | None = None
-    confirmed_at: datetime | None = None
-    age: timedelta | None = None
-
-
-_CRYPTO_TIMEFRAME_DURATIONS = {
-    "15m": timedelta(minutes=15),
-    "1h": timedelta(hours=1),
-    "4h": timedelta(hours=4),
-    "1d": timedelta(days=1),
-}
-_DATETIME_TYPE = datetime
-
-
-def _aware_utc(value) -> datetime | None:
-    """Return an aware UTC datetime, rejecting malformed and naive values."""
-    if not isinstance(value, _DATETIME_TYPE) or value.tzinfo is None:
-        return None
-    try:
-        if value.utcoffset() is None:
-            return None
-        return value.astimezone(timezone.utc)
-    except (OverflowError, TypeError, ValueError):
-        return None
-
-
-def classify_crypto_freshness(
-    df: pd.DataFrame,
-    timeframe: str,
-    *,
-    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-) -> CandleFreshness:
-    """Classify observed 24/7 crypto candle timing without changing behavior."""
-    duration = _CRYPTO_TIMEFRAME_DURATIONS.get(timeframe)
-    if duration is None or not isinstance(df, pd.DataFrame) or df.empty:
-        return CandleFreshness(FreshnessState.UNKNOWN)
-
-    try:
-        observed_now = _aware_utc(now())
-        live_at = _aware_utc(df.index[-1])
-        confirmed_at = _aware_utc(get_confirmed_row(df).name)
-    except (IndexError, KeyError, TypeError, ValueError):
-        return CandleFreshness(FreshnessState.UNKNOWN)
-    if observed_now is None or live_at is None or confirmed_at is None:
-        return CandleFreshness(FreshnessState.UNKNOWN)
-
-    try:
-        age = observed_now - live_at
-    except (OverflowError, TypeError):
-        return CandleFreshness(FreshnessState.UNKNOWN)
-    if age < -timedelta(seconds=60):
-        state = FreshnessState.FUTURE
-    elif age < timedelta(0):
-        state = FreshnessState.UNKNOWN
-    elif age <= 2 * duration:
-        state = FreshnessState.FRESH
-    else:
-        state = FreshnessState.STALE
-    return CandleFreshness(state, live_at, confirmed_at, age)
-
-
-def _format_utc(value: datetime | None) -> str:
-    return value.isoformat().replace("+00:00", "Z") if value is not None else "Unknown"
-
-
-def _format_age(age: timedelta | None) -> str:
-    if age is None or age < timedelta(0):
-        return "Unknown/anomaly"
-    total_seconds = int(age.total_seconds())
-    days, remainder = divmod(total_seconds, 86400)
-    hours, remainder = divmod(remainder, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    if minutes:
-        return f"{minutes}m {seconds}s"
-    return f"{seconds}s"
+from trade_tool.market_data.freshness import (
+    CandleFreshness,
+    FreshnessState,
+    _aware_utc,
+    _format_age,
+    _format_utc,
+    classify_crypto_freshness,
+)
 
 
 def _cache_age(fetched_at, *, now: datetime) -> timedelta | None:
