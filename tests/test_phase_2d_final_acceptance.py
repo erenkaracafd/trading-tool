@@ -468,8 +468,9 @@ class TestFreshnessApplicationFlowRegression:
     """Unmocked end-to-end regression tests for freshness flow and trade execution."""
 
     def test_e2e_fresh_data_allows_entry(self, tmp_path):
-        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+        from trade_tool.market_data.freshness import FreshnessState, classify_crypto_freshness
         from trade_tool.pipeline import evaluate_and_trade_all
+
 
         storage_path = str(tmp_path / "trades.json")
         cfg = StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0)
@@ -524,8 +525,9 @@ class TestFreshnessApplicationFlowRegression:
 
 
     def test_e2e_stale_data_blocks_entry_and_is_retryable(self, tmp_path):
-        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
+        from trade_tool.market_data.freshness import FreshnessState, classify_crypto_freshness
         from trade_tool.pipeline import evaluate_and_trade_all
+
 
         storage_path = str(tmp_path / "trades.json")
         cfg = StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0)
@@ -1029,3 +1031,259 @@ class TestSymbolAttemptIsolation:
         assert terminal.retryable is False
         assert dynamic.retryable is True
         assert unknown.retryable is False
+
+    def test_mismatched_symbol_entry_attempt_returns_false(self):
+        status = {"action": "OPEN_LONG", "label": "LONG SIGNAL"}
+        executed = None
+        mismatched_attempt = EntryAttemptResult(
+            symbol="BTC/USDT",
+            side="LONG",
+            action="OPEN_LONG",
+            executed=False,
+            reasons=(RiskReason.BLOCK_STALE_MARKET_DATA.value,),
+            retryable=True,
+        )
+
+        assert (
+            _is_retryable(
+                status,
+                executed,
+                entry_attempt=mismatched_attempt,
+                symbol="ETH/USDT",
+            )
+            is False
+        )
+
+
+class TestFreshnessArchitectureAndOwnership:
+    """Verify neutral module boundaries and zero Streamlit freshness imports in core/CLI."""
+
+    def test_freshness_module_is_ui_free(self):
+        import ast
+        from pathlib import Path
+
+        root = Path(__file__).parents[1]
+        freshness_file = root / "trade_tool" / "market_data" / "freshness.py"
+        tree = ast.parse(freshness_file.read_text(encoding="utf-8"))
+        modules = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module)
+
+        assert "streamlit" not in modules
+        assert "trade_tool.streamlit_app" not in modules
+        assert "trade_tool.cli" not in modules
+        assert "trade_tool.execution" not in modules
+
+    def test_pipeline_and_cli_do_not_import_streamlit_for_freshness(self):
+        import ast
+        from pathlib import Path
+
+        root = Path(__file__).parents[1]
+        for rel_path in ("trade_tool/pipeline.py", "trade_tool/cli.py"):
+            tree = ast.parse((root / rel_path).read_text(encoding="utf-8"))
+            modules = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    modules.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    modules.add(node.module)
+            assert "trade_tool.streamlit_app" not in modules, f"{rel_path} imports streamlit_app"
+
+
+class TestRiskEngineFailClosedFreshnessGating:
+    """Verify that any non-True freshness fails closed for new entries when RiskEngine is active."""
+
+    def _make_bullish_df(self):
+        now = datetime.now(timezone.utc)
+        dates = [now - timedelta(hours=250 - i) for i in range(251)]
+        long_entries = [False] * 249 + [True, False]
+        return pd.DataFrame(
+            {
+                "open": [50000.0] * 251,
+                "high": [51000.0] * 251,
+                "low": [49000.0] * 251,
+                "close": [50500.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [1000.0] * 251,
+                "long_entry": long_entries,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+    def test_risk_engine_blocks_entry_when_freshness_map_missing(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0),
+            storage_path=str(tmp_path / "t1.json"),
+        )
+        df = self._make_bullish_df()
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
+            executor,
+            sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
+            timeframe="1h",
+            freshness_by_symbol=None,  # missing map
+        )
+        assert len(trades) == 0
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+        assert executor.last_entry_attempt is not None
+        assert RiskReason.BLOCK_STALE_MARKET_DATA.value in executor.last_entry_attempt.reasons
+
+    def test_risk_engine_blocks_entry_when_symbol_missing_from_map(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0),
+            storage_path=str(tmp_path / "t2.json"),
+        )
+        df = self._make_bullish_df()
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
+            executor,
+            sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
+            timeframe="1h",
+            freshness_by_symbol={"ETH/USDT": True},  # BTC/USDT missing
+        )
+        assert len(trades) == 0
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+
+    def test_risk_engine_blocks_entry_when_freshness_is_malformed(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0),
+            storage_path=str(tmp_path / "t3.json"),
+        )
+        df = self._make_bullish_df()
+        for malformed in ("FRESH", 1, 0, "true", object()):
+            trades = evaluate_and_trade_all(
+                {"BTC/USDT": df},
+                executor,
+                sentiment_data={},
+                risk_engine=RiskEngine(RiskConfig()),
+                timeframe="1h",
+                freshness_by_symbol={"BTC/USDT": malformed},
+            )
+            assert len(trades) == 0
+
+    def test_direct_evaluate_symbol_blocks_entry_when_market_data_fresh_is_none(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_symbol
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0),
+            storage_path=str(tmp_path / "t4.json"),
+        )
+        df = self._make_bullish_df()
+        trade = evaluate_and_trade_symbol(
+            df,
+            executor,
+            "BTC/USDT",
+            risk_engine=RiskEngine(RiskConfig()),
+            timeframe="1h",
+            market_data_fresh=None,
+        )
+        assert trade is None
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+        assert executor.last_entry_attempt is not None
+        assert RiskReason.BLOCK_STALE_MARKET_DATA.value in executor.last_entry_attempt.reasons
+
+    def test_risk_engine_allows_entry_when_freshness_is_explicit_true(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0),
+            storage_path=str(tmp_path / "t5.json"),
+        )
+        df = self._make_bullish_df()
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
+            executor,
+            sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
+            timeframe="1h",
+            freshness_by_symbol={"BTC/USDT": True},
+        )
+        assert len(trades) == 1
+        assert trades[0].symbol == "BTC/USDT"
+        assert "BTC/USDT" in executor.portfolio.active_positions
+
+
+class TestLegacyRisklessCompatibility:
+    """Verify that legacy callers without RiskEngine maintain historical behavior."""
+
+    def _make_bullish_df(self):
+        now = datetime.now(timezone.utc)
+        dates = [now - timedelta(hours=250 - i) for i in range(251)]
+        long_entries = [False] * 249 + [True, False]
+        return pd.DataFrame(
+            {
+                "open": [50000.0] * 251,
+                "high": [51000.0] * 251,
+                "low": [49000.0] * 251,
+                "close": [50500.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [1000.0] * 251,
+                "long_entry": long_entries,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+    def test_legacy_caller_without_risk_engine_allows_entry_with_none_freshness(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0),
+            storage_path=str(tmp_path / "legacy1.json"),
+        )
+        df = self._make_bullish_df()
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
+            executor,
+            sentiment_data={},
+            risk_engine=None,
+            timeframe="1h",
+            freshness_by_symbol=None,
+        )
+        assert len(trades) == 1
+        assert trades[0].symbol == "BTC/USDT"
+        assert "BTC/USDT" in executor.portfolio.active_positions
+
+    def test_direct_evaluate_symbol_legacy_allows_entry_with_none_freshness(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_symbol
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0, allocation_per_trade=1000.0),
+            storage_path=str(tmp_path / "legacy2.json"),
+        )
+        df = self._make_bullish_df()
+        trade = evaluate_and_trade_symbol(
+            df,
+            executor,
+            "BTC/USDT",
+            risk_engine=None,
+            timeframe="1h",
+            market_data_fresh=None,
+        )
+        assert trade is not None
+        assert trade.symbol == "BTC/USDT"
+        assert "BTC/USDT" in executor.portfolio.active_positions

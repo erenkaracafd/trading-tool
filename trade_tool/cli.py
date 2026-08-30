@@ -800,12 +800,12 @@ def run_cli() -> None:
 
     while True:
         try:
-            # Union requested symbols and open positions for complete monitoring
             active_syms = list(executor.portfolio.active_positions.keys())
             scan_universe = list(dict.fromkeys(list(args.symbols) + active_syms))
             data, errors = run_scan(scan_universe, args.timeframe, args.limit,
                                     cfg, service=service)
-            from trade_tool.streamlit_app import classify_crypto_freshness
+            from trade_tool.market_data.freshness import classify_crypto_freshness
+
             freshness_now = datetime.now(timezone.utc)
             freshness_results = {
                 sym: classify_crypto_freshness(
@@ -813,6 +813,8 @@ def run_cli() -> None:
                 )
                 for sym, df in data.items()
             }
+
+
             freshness_by_symbol = {
                 sym: result.state.value == "FRESH"
                 for sym, result in freshness_results.items()
