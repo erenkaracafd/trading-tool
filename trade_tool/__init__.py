@@ -22,6 +22,7 @@ from trade_tool.reporting import (  # noqa: F401
 )
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment  # noqa: F401
 from trade_tool.risk import (  # noqa: F401
+    OpenPositionRiskInput,
     PortfolioRiskState,
     PositionSizingResult,
     RiskConfig,

@@ -27,10 +27,14 @@ class RiskReason(str, Enum):
     BLOCK_INVALID_SIDE = "BLOCK_INVALID_SIDE"
     BLOCK_RR_TOO_LOW = "BLOCK_RR_TOO_LOW"
     BLOCK_STOP_OUT_OF_BOUNDS = "BLOCK_STOP_OUT_OF_BOUNDS"
+    BLOCK_DAILY_BASELINE_UNAVAILABLE = "BLOCK_DAILY_BASELINE_UNAVAILABLE"
+    BLOCK_PORTFOLIO_VALUATION_INCOMPLETE = "BLOCK_PORTFOLIO_VALUATION_INCOMPLETE"
+    BLOCK_MISSING_OPEN_POSITION_RISK_DATA = "BLOCK_MISSING_OPEN_POSITION_RISK_DATA"
     BLOCK_DAILY_LOSS_EXCEEDED = "BLOCK_DAILY_LOSS_EXCEEDED"
     BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED = "BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED"
     BLOCK_GROSS_EXPOSURE_EXCEEDED = "BLOCK_GROSS_EXPOSURE_EXCEEDED"
     BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED = "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED"
+    BLOCK_SIDE_MISMATCH = "BLOCK_SIDE_MISMATCH"
 
 
 @dataclass(frozen=True)
@@ -64,10 +68,11 @@ class StopLevels:
 
 @dataclass(frozen=True)
 class PositionSizingResult:
-    """Outcome of risk budget position sizing calculation."""
+    """Outcome of risk budget position sizing calculation with authoritative side."""
     decision: RiskDecision
     amount: float
     margin: float
+    side: str
     stop_levels: Optional[StopLevels]
     risk_amount: float
     risk_pct: float
@@ -78,6 +83,7 @@ class PositionSizingResult:
             "decision": self.decision.value,
             "amount": self.amount,
             "margin": self.margin,
+            "side": self.side,
             "stop_levels": self.stop_levels.to_dict() if self.stop_levels else None,
             "risk_amount": self.risk_amount,
             "risk_pct": self.risk_pct,
@@ -86,17 +92,37 @@ class PositionSizingResult:
 
 
 @dataclass(frozen=True)
+class OpenPositionRiskInput:
+    """Explicit risk parameters for an active open position."""
+    symbol: str
+    side: str
+    stop_loss_price: float
+
+    def to_dict(self) -> dict:
+        return {
+            "symbol": self.symbol,
+            "side": self.side,
+            "stop_loss_price": self.stop_loss_price,
+        }
+
+
+@dataclass(frozen=True)
 class PortfolioRiskState:
-    """Consolidated snapshot of portfolio risk and exposure metrics."""
+    """Consolidated snapshot of portfolio risk, valuation completeness, and exposure metrics."""
     portfolio_cash: float
     total_equity: float
     open_margin: float
     open_risk_amount: float
     open_risk_pct: float
-    daily_realized_pnl: float
-    daily_unrealized_pnl: float
-    daily_total_pnl: float
+    open_risk_complete: bool
+    missing_risk_symbols: tuple[str, ...]
+    valuation_complete: bool
+    missing_price_symbols: tuple[str, ...]
+    daily_loss_available: bool
+    daily_pnl: Optional[float]
     daily_loss_pct: float
+    daily_realized_pnl: float
+    current_unrealized_pnl: float
     long_exposure: float
     short_exposure: float
     gross_exposure: float
@@ -110,10 +136,15 @@ class PortfolioRiskState:
             "open_margin": self.open_margin,
             "open_risk_amount": self.open_risk_amount,
             "open_risk_pct": self.open_risk_pct,
-            "daily_realized_pnl": self.daily_realized_pnl,
-            "daily_unrealized_pnl": self.daily_unrealized_pnl,
-            "daily_total_pnl": self.daily_total_pnl,
+            "open_risk_complete": self.open_risk_complete,
+            "missing_risk_symbols": list(self.missing_risk_symbols),
+            "valuation_complete": self.valuation_complete,
+            "missing_price_symbols": list(self.missing_price_symbols),
+            "daily_loss_available": self.daily_loss_available,
+            "daily_pnl": self.daily_pnl,
             "daily_loss_pct": self.daily_loss_pct,
+            "daily_realized_pnl": self.daily_realized_pnl,
+            "current_unrealized_pnl": self.current_unrealized_pnl,
             "long_exposure": self.long_exposure,
             "short_exposure": self.short_exposure,
             "gross_exposure": self.gross_exposure,
