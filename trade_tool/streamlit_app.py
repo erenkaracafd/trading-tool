@@ -20,7 +20,7 @@ from trade_tool.config import (
     StrategyConfig,
     sentiment_label,
 )
-from trade_tool.display import print_radar_summary
+from trade_tool.display import decision_plan_to_dataframe, print_radar_summary
 from trade_tool.execution import TradeExecutor
 from trade_tool.instruments import AssetClass, Timeframe, instrument_from_canonical_id
 from trade_tool.market_data.bootstrap import build_application_market_data_service
@@ -551,7 +551,16 @@ def run_streamlit_app() -> None:
     else:
         st.caption("No active positions — fully in cash.")
 
+    # --- Decision Engine Opportunity Plan ------------------------------------
+    st.subheader("🎯 Decision Engine — Opportunity & Execution Plan")
+    if getattr(executor, "last_decision_plan", None) is not None and getattr(executor.last_decision_plan, "decisions", None):
+        plan_df = decision_plan_to_dataframe(executor.last_decision_plan)
+        st.dataframe(plan_df, width="stretch", hide_index=True)
+    else:
+        st.caption("No opportunities or active decision plan evaluated this cycle.")
+
     # --- Chart for the selected symbol only -----------------------------------
+
     st.subheader(f"📈 Chart: {chart_symbol}")
     if chart_symbol not in data:
         st.warning(f"No data available for {chart_symbol} this cycle "

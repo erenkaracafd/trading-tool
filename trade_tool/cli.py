@@ -17,7 +17,12 @@ from trade_tool.config import (
     WATCHLIST,
     StrategyConfig,
 )
-from trade_tool.display import print_eod_report_to_console, print_radar_summary
+from trade_tool.display import (
+    print_decision_plan_summary,
+    print_eod_report_to_console,
+    print_radar_summary,
+)
+
 from trade_tool.execution import TradeExecutor
 from trade_tool.instruments import (
     AssetClass,
@@ -842,7 +847,10 @@ def run_cli() -> None:
             display_data = {s: data[s] for s in args.symbols if s in data}
             display_errors = {s: errors[s] for s in args.symbols if s in errors}
             print_radar_summary(display_data, display_errors, executor, sentiment_data, fng)
+            if executor.last_decision_plan is not None:
+                print_decision_plan_summary(executor.last_decision_plan)
         except Exception as e:  # noqa: BLE001 - keep the unattended loop alive
+
             print(f"ERROR during scan cycle: {e}")
 
         if not args.loop:
