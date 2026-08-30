@@ -21,12 +21,16 @@ from trade_tool.instruments import (
     MarketType,
     Timeframe,
 )
+from trade_tool.decision import CandidateType, DecisionEngine
 from trade_tool.market_data import DataFetcher
 from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.service import MarketDataService
-from trade_tool.models import TradeRecord
+from trade_tool.models import EntryAttemptResult, TradeRecord
+
 from trade_tool.risk.models import is_risk_reason_retryable
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+
+
 
 
 
@@ -460,43 +464,163 @@ def evaluate_and_trade_all(
     risk_engine: Optional[object] = None,
     timeframe: str = "1h",
     freshness_by_symbol: Optional[dict[str, bool]] = None,
+    scanner_scores: Optional[dict[str, float]] = None,
 ) -> list[TradeRecord]:
-    """Run the per-symbol decision step across the whole watchlist.
+    """Run deterministic decision engine and execution across the whole watchlist.
 
-    ``freshness_by_symbol=None`` preserves the legacy API contract.  Once a
-    map is supplied, however, it is authoritative and fail-closed: only the
-    literal boolean ``True`` permits a new entry.  Missing symbols, false
-    values, and malformed values all block entries while exits and SL/TP
-    checks remain unaffected in ``evaluate_and_trade_symbol``.
+    1. Pure candidate extraction across all symbols (stops, exits, and ranked entries).
+    2. Deterministic execution planning: dynamic stops and exits release cash/positions
+       in a working projection; entry candidates are evaluated in strict score order.
+    3. Sequential execution of approved trades via TradeExecutor.
+    4. Exact retry/persistence tracking: executed trades and terminal blocks advance
+       last_processed_ts; retryable blocks remain retryable on the same closed candle.
     """
+    if not data:
+        return []
+
+    # 1. Candidate Extraction (pure, non-mutating)
+    candidates = DecisionEngine.extract_candidates(
+        data,
+        executor.portfolio,
+        sentiment_data=sentiment_data,
+        freshness_by_symbol=freshness_by_symbol,
+        last_processed_ts=executor.last_processed_ts,
+        scanner_scores=scanner_scores,
+        sentiment_reject_threshold=executor.cfg.sentiment_reject_threshold,
+        enable_sentiment_filter=executor.cfg.enable_sentiment_filter,
+    )
+
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
-    executed = []
-    for symbol, df in data.items():
-        # Clear previous entry attempt to prevent leakage across symbols
+
+    # Authoritative daily baseline from persisted state
+    starting_baseline = (
+        executor._ensure_daily_risk_baseline_locked(current_prices=live_prices)
+        if risk_engine is not None
+        else None
+    )
+
+    # 2. Decision Planning (exit-first capacity recycling, score ranking, sequential projection)
+    plan = DecisionEngine.plan_decisions(
+        candidates,
+        executor.portfolio,
+        cfg=executor.cfg,
+        risk_engine=risk_engine,
+        current_prices=live_prices,
+        starting_day_equity=starting_baseline,
+    )
+
+    executed: list[TradeRecord] = []
+    processed_symbols = set()
+
+    # 3. Sequential Execution of Planned Decisions
+    for decision in plan.decisions:
+        cand = decision.candidate
+        symbol = cand.symbol
+        processed_symbols.add(symbol)
+        df = data[symbol]
+        live_row = get_live_row(df)
+        confirmed_row = get_confirmed_row(df)
+        confirmed_ts = cand.confirmed_ts
+
         executor.last_entry_attempt = None
 
+        if cand.candidate_type is CandidateType.DYNAMIC_STOP:
+            sl_tp_trade = executor.check_stop_loss_take_profit(
+                symbol, cand.signal_price, live_row
+            )
+            if sl_tp_trade is not None:
+                executor.last_processed_ts[symbol] = confirmed_ts
+                executor._save()
+                executed.append(sl_tp_trade)
+                live_prices[symbol] = float(get_live_row(df)["close"])
+
+        elif cand.candidate_type is CandidateType.EXIT_SIGNAL:
+            trade = executor.close_position(
+                symbol,
+                cand.signal_price,
+                confirmed_row,
+                note="Strategy signal (closed candle)",
+                reason="SIGNAL",
+                sentiment_score=cand.sentiment_score,
+            )
+            if trade is not None:
+                executor.last_processed_ts[symbol] = confirmed_ts
+                executor._save()
+                executed.append(trade)
+                live_prices[symbol] = float(get_live_row(df)["close"])
+            else:
+                executor.last_processed_ts[symbol] = confirmed_ts
+                executor._save()
+
+        elif cand.candidate_type in (CandidateType.ENTRY_LONG, CandidateType.ENTRY_SHORT):
+            side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"
+            if decision.approved:
+                if risk_engine is not None:
+                    active_freshness = cand.market_data_fresh is True
+                else:
+                    active_freshness = True if cand.market_data_fresh is None else bool(cand.market_data_fresh)
+
+                trade = executor.open_position(
+                    symbol,
+                    side,
+                    cand.signal_price,
+                    confirmed_row,
+                    note="Strategy signal (closed candle)",
+                    sentiment_score=cand.sentiment_score,
+                    risk_engine=risk_engine,
+                    current_prices=live_prices,
+                    market_data_fresh=active_freshness,
+                )
+                if trade is not None:
+                    executor.last_processed_ts[symbol] = confirmed_ts
+                    executor._save()
+                    executed.append(trade)
+                    live_prices[symbol] = float(get_live_row(df)["close"])
+                else:
+                    status = {"action": cand.action, "label": cand.metadata.get("signal_status", {}).get("label", "")}
+                    if not _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol):
+                        executor.last_processed_ts[symbol] = confirmed_ts
+                        executor._save()
+            else:
+                is_retry = is_risk_reason_retryable(decision.record.reasons)
+                executor.last_entry_attempt = EntryAttemptResult(
+                    symbol=symbol,
+                    side=side,
+                    action=cand.action,
+                    executed=False,
+                    risk_result=decision.sizing_result,
+                    reasons=decision.record.reasons,
+                    retryable=is_retry,
+                )
+                status = {"action": cand.action, "label": cand.metadata.get("signal_status", {}).get("label", "")}
+                if not _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol):
+                    executor.last_processed_ts[symbol] = confirmed_ts
+                    executor._save()
+
+
+    # 4. Advance confirmed candles for neutral/hold symbols without actionable candidates
+    for symbol, df in data.items():
+        if symbol in processed_symbols:
+            continue
+        confirmed_row = get_confirmed_row(df)
+        confirmed_ts = (
+            confirmed_row.name.isoformat()
+            if hasattr(confirmed_row.name, "isoformat")
+            else str(confirmed_row.name)
+        )
+        if confirmed_ts == executor.last_processed_ts.get(symbol):
+            continue
+        current_side = executor.portfolio.side_of(symbol)
         sent = (sentiment_data or {}).get(symbol, {})
-
-        # The compatibility path is used only when no map was supplied.
-        # Application callers always provide a complete bool map.
-        market_data_fresh = (
-            None
-            if freshness_by_symbol is None
-            else freshness_by_symbol.get(symbol) is True
-        )
-
-        trade = evaluate_and_trade_symbol(
-            df,
-            executor,
-            symbol,
+        status = SignalGenerator.evaluate(
+            confirmed_row,
+            current_side,
             sentiment_score=sent.get("sentiment_score"),
-            risk_engine=risk_engine,
-            current_prices=live_prices,
-            timeframe=timeframe,
-            market_data_fresh=market_data_fresh,
+            sentiment_reject_threshold=executor.cfg.sentiment_reject_threshold,
+            enable_sentiment_filter=executor.cfg.enable_sentiment_filter,
         )
-        if trade is not None:
-            executed.append(trade)
-            # Update live price map with latest trades if relevant
-            live_prices[symbol] = float(get_live_row(df)["close"])
+        if not _is_retryable(status, None, symbol=symbol):
+            executor.last_processed_ts[symbol] = confirmed_ts
+            executor._save()
+
     return executed

@@ -103,10 +103,11 @@ class DecisionEngine:
             )
 
             is_fresh = (
-                True
+                None
                 if freshness_by_symbol is None
                 else freshness_by_symbol.get(symbol) is True
             )
+
             sent_info = sentiment_map.get(symbol, {})
             sentiment_score = sent_info.get("sentiment_score")
             score = float(scores_map.get(symbol, 0.0))
@@ -338,7 +339,12 @@ class DecisionEngine:
                 )
                 continue
 
-            if not cand.market_data_fresh:
+            if risk_engine is not None:
+                fresh_allowed = cand.market_data_fresh is True
+            else:
+                fresh_allowed = True if cand.market_data_fresh is None else bool(cand.market_data_fresh)
+
+            if not fresh_allowed:
                 rec = DecisionRecord(
                     decision_id=cand_id,
                     timestamp=eval_ts,
@@ -352,6 +358,7 @@ class DecisionEngine:
                     PlannedDecision(candidate=cand, record=rec, approved=False)
                 )
                 continue
+
 
             if len(working_positions) >= max_concurrent:
                 rec = DecisionRecord(
