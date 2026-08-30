@@ -435,11 +435,15 @@ def run_streamlit_app() -> None:
     fetched_at_utc = _aware_utc(scan_result.fetched_at)
     cache_age = _cache_age(scan_result.fetched_at, now=freshness_now)
 
-    freshness_by_symbol = {
+    freshness_results = {
         symbol: classify_crypto_freshness(
             df, timeframe, now=lambda observed=freshness_now: observed
         )
         for symbol, df in data.items()
+    }
+    freshness_by_symbol = {
+        symbol: result.state is FreshnessState.FRESH
+        for symbol, result in freshness_results.items()
     }
 
     # Sentiment has its own internal TTL cache (independent of the 55s price cache), so this is cheap.
@@ -469,12 +473,28 @@ def run_streamlit_app() -> None:
     scol3.metric("Reject Threshold", f"±{cfg.sentiment_reject_threshold:.2f}")
 
     # --- Metrics bar ---------------------------------------------------------
-    total_value = executor.portfolio.total_value(live_prices)
-    net_pnl_pct = ((total_value - cfg.initial_cash) / cfg.initial_cash) * 100.0
+    portfolio_valuation_complete = all(
+        symbol in live_prices
+        and isinstance(live_prices[symbol], (int, float))
+        and not isinstance(live_prices[symbol], bool)
+        and math.isfinite(live_prices[symbol])
+        and live_prices[symbol] > 0
+        for symbol in executor.portfolio.active_positions
+    )
+    if portfolio_valuation_complete:
+        total_value = executor.portfolio.total_value(live_prices)
+        net_pnl_pct = (
+            (total_value - cfg.initial_cash) / cfg.initial_cash
+        ) * 100.0
+        total_value_display = f"${total_value:,.2f}"
+        net_pnl_display = f"{net_pnl_pct:+.2f}%"
+    else:
+        total_value_display = "N/A"
+        net_pnl_display = "N/A"
 
     mcol1, mcol2, mcol3, mcol4 = st.columns(4)
-    mcol1.metric("Total Portfolio Value", f"${total_value:,.2f}", delta=f"{net_pnl_pct:+.2f}%")
-    mcol2.metric("Net P/L vs $1,000", f"{net_pnl_pct:+.2f}%")
+    mcol1.metric("Total Portfolio Value", total_value_display, delta=net_pnl_display)
+    mcol2.metric("Net P/L vs $1,000", net_pnl_display)
     mcol3.metric("Remaining Cash", f"${executor.portfolio.cash:,.2f}")
     mcol4.metric("Active Positions", f"{len(executor.portfolio.active_positions)} / {cfg.max_concurrent_positions}")
 
@@ -520,7 +540,7 @@ def run_streamlit_app() -> None:
         f"cache age: {_format_age(cache_age)}"
     )
     affected_symbols = [
-        symbol for symbol, result in freshness_by_symbol.items()
+        symbol for symbol, result in freshness_results.items()
         if result.state is not FreshnessState.FRESH
     ]
     if affected_symbols:
@@ -557,7 +577,7 @@ def run_streamlit_app() -> None:
         macd_state = "Bullish" if live_row["macd"] > live_row["macd_signal"] else "Bearish"
         sent_display = (f"{sent_score:+.2f} ({sentiment_label(sent_score, cfg.sentiment_reject_threshold)})"
                          if sent_score is not None else "n/a")
-        freshness = freshness_by_symbol[symbol]
+        freshness = freshness_results[symbol]
         radar_rows.append({
             "Symbol": symbol,
             "Price": round(float(live_row["close"]), 2),
@@ -579,8 +599,20 @@ def run_streamlit_app() -> None:
     if executor.portfolio.active_positions:
         pos_rows = []
         for symbol, pos in executor.portfolio.active_positions.items():
-            current_price = live_prices.get(symbol, pos.entry_price)
-            unrealized_pct = TradeExecutor._position_pnl_pct(pos.position_side, pos.entry_price, current_price)
+            current_price = live_prices.get(symbol)
+            mark_available = (
+                isinstance(current_price, (int, float))
+                and not isinstance(current_price, bool)
+                and math.isfinite(current_price)
+                and current_price > 0
+            )
+            unrealized_pct = (
+                TradeExecutor._position_pnl_pct(
+                    pos.position_side, pos.entry_price, current_price
+                )
+                if mark_available
+                else None
+            )
             sl_str = f"${pos.stop_loss_price:,.2f}" if pos.stop_loss_price else "—"
             tp_str = f"${pos.take_profit_price:,.2f}" if pos.take_profit_price else "—"
             risk_str = f"{pos.risk_pct:.2f}%" if pos.risk_pct is not None else "—"
@@ -590,12 +622,12 @@ def run_streamlit_app() -> None:
                 "Amount": round(pos.amount, 6),
                 "Margin ($)": round(pos.margin, 2),
                 "Entry Price": round(pos.entry_price, 2),
-                "Current Price": round(current_price, 2),
+                "Current Price": round(current_price, 2) if mark_available else "N/A",
                 "Stop Loss": sl_str,
                 "Take Profit": tp_str,
                 "Risk %": risk_str,
                 "Decision": pos.risk_decision or "ALLOW",
-                "Unrealized P/L %": round(unrealized_pct, 2),
+                "Unrealized P/L %": round(unrealized_pct, 2) if unrealized_pct is not None else "N/A",
                 "Entry Sentiment": (f"{pos.entry_sentiment_score:+.2f}" if pos.entry_sentiment_score is not None else "n/a"),
                 "Entry Time": pos.entry_time,
             })

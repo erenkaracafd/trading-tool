@@ -1,8 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `1d24cf6` after PR #109 merged issue #108
-(Phase 2D final stabilization and end-to-end acceptance audit). Phase 2B1 (issue #42), Phase 2B2
+**Verified merged base:** `main` at `d5cd827` after PR #111 merged issue #110
+(Phase 2D final post-merge fixes). **Current change:** issue #112 is implemented
+on `issue-112-phase-2d-closeout` and remains unmerged pending exact-SHA review.
+Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -15,17 +17,23 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
 hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), and Phase 2D final stabilization (issue #108) are merged.
-Phase 2D final post-merge fixes (issue #110) are implemented by the current `issue-110-phase-2d-final-post-merge-fixes` branch, officially concluding Phase 2D (`Phase 2D FINAL = YES`, `Another 2D hardening = NO`, `Phase 2E safe to start = YES`).
+portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), and Phase 2D final post-merge fixes (issue #110) are merged.
+Issue #112 closes the remaining acceptance gaps discovered in merged PR #111:
+explicit fail-closed boolean freshness maps, CLI-visible stale reason codes,
+UI-independent core orchestration, real RiskEngine entry/exit/stop acceptance,
+and authoritative retry classification. Phase 2D is not declared closed and
+Phase 2E is not permitted until issue #112 receives exact-SHA approval and is merged.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #110 baseline: focused risk suite **115 tests
-  passing**, focused acceptance suite **33 tests passing**, focused execution suite **37 tests passing**, focused scanner suite **34 tests passing**, focused CLI suite
-  **167 tests passing**, focused Streamlit suite **135 tests passing**, and full
-  offline/deterministic suite **2070 tests passing** in the project-local venv.
-  The preceding merged-main baseline was **2058 tests passing**.
+- Measured issue #112 branch baseline: focused acceptance suite **38 tests
+  passing**, risk suite **115**, execution suite **34**, pipeline suite **69**,
+  CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
+  and scanner suite **34** tests passing; full offline/deterministic suite
+  **2080 tests passing** in the project-local venv. The preceding merged-main
+  baseline was **2070 tests passing**. Final exact-head validation must repeat
+  these counts.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.

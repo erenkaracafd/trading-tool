@@ -33,6 +33,7 @@ from trade_tool.pipeline import (
     run_instrument_scan,
     run_scan,
 )
+from trade_tool.risk.models import RiskReason
 from trade_tool.scanner import filter_and_rank_candidates
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
 
@@ -806,9 +807,15 @@ def run_cli() -> None:
                                     cfg, service=service)
             from trade_tool.streamlit_app import classify_crypto_freshness
             freshness_now = datetime.now(timezone.utc)
-            freshness_by_symbol = {
-                sym: classify_crypto_freshness(df, args.timeframe, now=lambda: freshness_now)
+            freshness_results = {
+                sym: classify_crypto_freshness(
+                    df, args.timeframe, now=lambda observed=freshness_now: observed
+                )
                 for sym, df in data.items()
+            }
+            freshness_by_symbol = {
+                sym: result.state.value == "FRESH"
+                for sym, result in freshness_results.items()
             }
 
             sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
@@ -820,6 +827,14 @@ def run_cli() -> None:
                 timeframe=args.timeframe,
                 freshness_by_symbol=freshness_by_symbol,
             )
+
+            for sym, is_fresh in freshness_by_symbol.items():
+                if not is_fresh:
+                    print(
+                        f"New entries disabled: {sym} -> "
+                        f"{RiskReason.BLOCK_STALE_MARKET_DATA.value} "
+                        "(retryable: YES)"
+                    )
 
             # Display requested symbols radar
             display_data = {s: data[s] for s in args.symbols if s in data}

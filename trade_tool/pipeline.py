@@ -455,9 +455,16 @@ def evaluate_and_trade_all(
     sentiment_data: Optional[dict[str, dict]] = None,
     risk_engine: Optional[object] = None,
     timeframe: str = "1h",
-    freshness_by_symbol: Optional[dict[str, object]] = None,
+    freshness_by_symbol: Optional[dict[str, bool]] = None,
 ) -> list[TradeRecord]:
-    """Run the per-symbol decision step across the whole watchlist with explicit freshness."""
+    """Run the per-symbol decision step across the whole watchlist.
+
+    ``freshness_by_symbol=None`` preserves the legacy API contract.  Once a
+    map is supplied, however, it is authoritative and fail-closed: only the
+    literal boolean ``True`` permits a new entry.  Missing symbols, false
+    values, and malformed values all block entries while exits and SL/TP
+    checks remain unaffected in ``evaluate_and_trade_symbol``.
+    """
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
     executed = []
     for symbol, df in data.items():
@@ -466,20 +473,13 @@ def evaluate_and_trade_all(
 
         sent = (sentiment_data or {}).get(symbol, {})
 
-        # Resolve explicit market data freshness if provided
-        market_data_fresh: Optional[bool] = None
-        if freshness_by_symbol is not None:
-            f_val = freshness_by_symbol.get(symbol)
-            if isinstance(f_val, bool):
-                market_data_fresh = f_val
-            elif hasattr(f_val, "state"):
-                from trade_tool.streamlit_app import FreshnessState
-                market_data_fresh = (f_val.state is FreshnessState.FRESH)
-            elif isinstance(f_val, str):
-                market_data_fresh = (f_val.upper() == "FRESH")
-            elif f_val is not None:
-                from trade_tool.streamlit_app import FreshnessState
-                market_data_fresh = (f_val is FreshnessState.FRESH)
+        # The compatibility path is used only when no map was supplied.
+        # Application callers always provide a complete bool map.
+        market_data_fresh = (
+            None
+            if freshness_by_symbol is None
+            else freshness_by_symbol.get(symbol) is True
+        )
 
         trade = evaluate_and_trade_symbol(
             df,

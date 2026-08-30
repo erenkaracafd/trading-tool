@@ -2647,3 +2647,104 @@ class TestStreamlitRiskManagementUI:
         eval_call = mocks["evaluate_and_trade_all"]
         assert eval_call.called
         assert eval_call.call_args.kwargs.get("risk_engine") is not None
+
+    def test_risk_control_defaults_match_risk_config(self):
+        from trade_tool.risk.config import RiskConfig
+
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        st, _, _ = _run_with_mocks(st, go)
+
+        values_by_label = {
+            call.args[0]: call.kwargs["value"]
+            for call in st.sidebar.number_input.call_args_list
+            if call.args and "value" in call.kwargs
+        }
+        expected = RiskConfig()
+        assert values_by_label["Max Risk per Trade (% Equity)"] == expected.max_risk_per_trade_pct
+        assert values_by_label["ATR Stop Multiplier"] == expected.atr_stop_multiplier
+        assert values_by_label["Take-Profit Multiplier (x Risk)"] == expected.take_profit_risk_multiplier
+        assert values_by_label["Max Daily Loss (% Equity)"] == expected.max_daily_loss_pct
+        assert values_by_label["Max Open Stop Risk (% Equity)"] == expected.max_portfolio_risk_pct
+        assert values_by_label["Max Gross Exposure (% Equity)"] == expected.max_gross_exposure_pct
+        assert values_by_label["Max Directional Exposure (% Equity)"] == expected.max_directional_exposure_pct
+
+    def test_execution_receives_boolean_freshness_map(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        _, _, mocks = _run_with_mocks(
+            st,
+            go,
+            run_scan=({"BTC/USDT": _mock_df()}, {}),
+        )
+
+        freshness_map = mocks["evaluate_and_trade_all"].call_args.kwargs[
+            "freshness_by_symbol"
+        ]
+        assert freshness_map == {"BTC/USDT": False}
+        assert all(isinstance(value, bool) for value in freshness_map.values())
+
+    def test_incomplete_valuation_renders_equity_and_daily_loss_as_na(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+        position = MagicMock(
+            symbol="OUTSIDE/USDT",
+            position_side="LONG",
+            amount=1.0,
+            margin=100.0,
+            entry_price=100.0,
+            stop_loss_price=90.0,
+            take_profit_price=120.0,
+            risk_pct=1.0,
+            risk_decision="ALLOW",
+            entry_sentiment_score=None,
+            entry_time="2026-08-30T00:00:00+00:00",
+        )
+        executor = MagicMock()
+        executor.portfolio.active_positions = {"OUTSIDE/USDT": position}
+        executor.portfolio.cash = 900.0
+        executor.portfolio.side_of.return_value = None
+        executor.trade_log = []
+        executor.cfg = MagicMock()
+        analyzer = MagicMock()
+        st.session_state["executor"] = executor
+        st.session_state["sentiment_analyzer"] = analyzer
+        state = MagicMock(
+            valuation_complete=False,
+            total_equity=5000.0,
+            open_risk_complete=True,
+            open_risk_amount=100.0,
+            open_risk_pct=2.0,
+            daily_pnl=-50.0,
+            daily_loss_pct=1.0,
+            gross_exposure=1000.0,
+            net_exposure=1000.0,
+        )
+
+        with patch(
+            "trade_tool.risk.portfolio.evaluate_portfolio_risk_state",
+            return_value=state,
+        ):
+            _run_with_mocks(st, go)
+
+        metrics = {}
+        for _, columns in st._columns_results:
+            for column in columns:
+                for call in column.metric.call_args_list:
+                    metrics[call.args[0]] = call.args[1]
+        assert metrics["Total Equity"] == "N/A"
+        assert metrics["Daily Loss"] == "N/A"
+        assert metrics["Total Portfolio Value"] == "N/A"
+        assert metrics["Net P/L vs $1,000"] == "N/A"
+        executor.portfolio.total_value.assert_not_called()
+
+        position_tables = [
+            call.args[0]
+            for call in st.dataframe.call_args_list
+            if call.args
+            and isinstance(call.args[0], pd.DataFrame)
+            and "Current Price" in call.args[0].columns
+        ]
+        assert len(position_tables) == 1
+        assert position_tables[0].iloc[0]["Current Price"] == "N/A"
+        assert position_tables[0].iloc[0]["Unrealized P/L %"] == "N/A"

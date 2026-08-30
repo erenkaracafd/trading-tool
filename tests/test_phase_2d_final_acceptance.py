@@ -468,7 +468,7 @@ class TestFreshnessApplicationFlowRegression:
     """Unmocked end-to-end regression tests for freshness flow and trade execution."""
 
     def test_e2e_fresh_data_allows_entry(self, tmp_path):
-        from trade_tool.streamlit_app import classify_crypto_freshness
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
         from trade_tool.pipeline import evaluate_and_trade_all
 
         storage_path = str(tmp_path / "trades.json")
@@ -502,7 +502,8 @@ class TestFreshnessApplicationFlowRegression:
         data = {"BTC/USDT": df}
 
         freshness_by_symbol = {
-            sym: classify_crypto_freshness(sym_df, "1h", now=lambda: now)
+            sym: classify_crypto_freshness(sym_df, "1h", now=lambda: now).state
+            is FreshnessState.FRESH
             for sym, sym_df in data.items()
         }
 
@@ -510,6 +511,7 @@ class TestFreshnessApplicationFlowRegression:
             data,
             executor,
             sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
             timeframe="1h",
             freshness_by_symbol=freshness_by_symbol,
         )
@@ -522,7 +524,7 @@ class TestFreshnessApplicationFlowRegression:
 
 
     def test_e2e_stale_data_blocks_entry_and_is_retryable(self, tmp_path):
-        from trade_tool.streamlit_app import classify_crypto_freshness
+        from trade_tool.streamlit_app import FreshnessState, classify_crypto_freshness
         from trade_tool.pipeline import evaluate_and_trade_all
 
         storage_path = str(tmp_path / "trades.json")
@@ -556,7 +558,8 @@ class TestFreshnessApplicationFlowRegression:
         data = {"BTC/USDT": df}
 
         freshness_by_symbol = {
-            sym: classify_crypto_freshness(sym_df, "1h", now=lambda: now)
+            sym: classify_crypto_freshness(sym_df, "1h", now=lambda: now).state
+            is FreshnessState.FRESH
             for sym, sym_df in data.items()
         }
 
@@ -564,17 +567,23 @@ class TestFreshnessApplicationFlowRegression:
             data,
             executor,
             sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
             timeframe="1h",
             freshness_by_symbol=freshness_by_symbol,
         )
 
         assert len(trades) == 0
         assert "BTC/USDT" not in executor.portfolio.active_positions
+        assert executor.last_entry_attempt is not None
+        assert executor.last_entry_attempt.reasons == (
+            RiskReason.BLOCK_STALE_MARKET_DATA.value,
+        )
+        assert executor.last_entry_attempt.retryable is True
         # Unprocessed candle allows retry when freshness updates
         assert executor.last_processed_ts.get("BTC/USDT") is None
 
-    def test_e2e_stale_data_does_not_block_stop_loss_or_signal_exit(self, tmp_path):
-        from trade_tool.pipeline import evaluate_and_trade_symbol
+    def test_e2e_stale_data_does_not_block_dynamic_stop(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
 
         storage_path = str(tmp_path / "trades.json")
         cfg = StrategyConfig(initial_cash=5000.0)
@@ -617,18 +626,125 @@ class TestFreshnessApplicationFlowRegression:
             index=pd.DatetimeIndex(dates),
         )
 
-        trade = evaluate_and_trade_symbol(
-            df,
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
             executor,
-            "BTC/USDT",
+            sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
             timeframe="1h",
-            market_data_fresh=False,  # Stale data must NOT block SL
+            freshness_by_symbol={"BTC/USDT": False},
         )
 
-        assert trade is not None
-        assert trade.reason == "STOP_LOSS"
-        assert trade.symbol == "BTC/USDT"
+        assert len(trades) == 1
+        assert trades[0].reason == "STOP_LOSS"
+        assert trades[0].symbol == "BTC/USDT"
         assert "BTC/USDT" not in executor.portfolio.active_positions
+
+    def test_e2e_stale_data_does_not_block_signal_exit(self, tmp_path):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0),
+            storage_path=str(tmp_path / "signal-exit.json"),
+        )
+        now = datetime.now(timezone.utc)
+        executor.portfolio.active_positions["BTC/USDT"] = PositionRecord(
+            symbol="BTC/USDT",
+            position_side="LONG",
+            amount=0.02,
+            entry_price=50000.0,
+            margin=1000.0,
+            position_id=1,
+            entry_time=now.isoformat(),
+            entry_rsi=30.0,
+            entry_macd=1.0,
+            entry_sma200=48000.0,
+            stop_loss_price=45000.0,
+            take_profit_price=60000.0,
+        )
+        executor.portfolio.cash = 4000.0
+        dates = [now - timedelta(hours=255 - i) for i in range(251)]
+        df = pd.DataFrame(
+            {
+                "open": [51000.0] * 251,
+                "high": [51500.0] * 251,
+                "low": [50500.0] * 251,
+                "close": [51000.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [75.0] * 251,
+                "macd": [0.0] * 251,
+                "macd_signal": [1.0] * 251,
+                "sma200": [48000.0] * 251,
+                "atr": [1000.0] * 251,
+                "long_entry": [False] * 251,
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 249 + [True, False],
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
+            executor,
+            sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
+            timeframe="1h",
+            freshness_by_symbol={"BTC/USDT": False},
+        )
+
+        assert len(trades) == 1
+        assert trades[0].side == "CLOSE"
+        assert trades[0].reason == "SIGNAL"
+        assert "BTC/USDT" not in executor.portfolio.active_positions
+
+    @pytest.mark.parametrize(
+        "freshness_map",
+        ({}, {"BTC/USDT": "FRESH"}, {"BTC/USDT": 1}),
+    )
+    def test_supplied_incomplete_or_malformed_freshness_map_fails_closed(
+        self, tmp_path, freshness_map
+    ):
+        from trade_tool.pipeline import evaluate_and_trade_all
+
+        now = datetime.now(timezone.utc)
+        dates = [now - timedelta(hours=250 - i) for i in range(251)]
+        df = pd.DataFrame(
+            {
+                "open": [100.0] * 251,
+                "high": [105.0] * 251,
+                "low": [95.0] * 251,
+                "close": [100.0] * 251,
+                "volume": [100.0] * 251,
+                "rsi": [30.0] * 251,
+                "macd": [1.0] * 251,
+                "macd_signal": [0.5] * 251,
+                "sma200": [90.0] * 251,
+                "atr": [5.0] * 251,
+                "long_entry": [False] * 249 + [True, False],
+                "short_entry": [False] * 251,
+                "long_exit": [False] * 251,
+                "short_exit": [False] * 251,
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+        executor = TradeExecutor(
+            StrategyConfig(initial_cash=5000.0),
+            storage_path=str(tmp_path / "fail-closed.json"),
+        )
+
+        trades = evaluate_and_trade_all(
+            {"BTC/USDT": df},
+            executor,
+            sentiment_data={},
+            risk_engine=RiskEngine(RiskConfig()),
+            freshness_by_symbol=freshness_map,
+        )
+
+        assert trades == []
+        assert executor.last_entry_attempt.reasons == (
+            RiskReason.BLOCK_STALE_MARKET_DATA.value,
+        )
 
 
 class TestAssetClassStringCompatibilityMatrix:
@@ -883,3 +999,33 @@ class TestSymbolAttemptIsolation:
         assert trades[0].symbol == "ETH/USDT"
         assert "ETH/USDT" in executor.portfolio.active_positions
         assert "BTC/USDT" not in executor.portfolio.active_positions
+
+    def test_entry_attempt_retryable_is_always_derived_from_reasons(self):
+        terminal = EntryAttemptResult(
+            symbol="BTC/USDT",
+            side="LONG",
+            action="OPEN_LONG",
+            executed=False,
+            reasons=(RiskReason.BLOCK_INVALID_ATR.value,),
+            retryable=True,
+        )
+        dynamic = EntryAttemptResult(
+            symbol="ETH/USDT",
+            side="LONG",
+            action="OPEN_LONG",
+            executed=False,
+            reasons=(RiskReason.BLOCK_STALE_MARKET_DATA.value,),
+            retryable=False,
+        )
+        unknown = EntryAttemptResult(
+            symbol="SOL/USDT",
+            side="LONG",
+            action="OPEN_LONG",
+            executed=False,
+            reasons=("BLOCK_UNKNOWN",),
+            retryable=True,
+        )
+
+        assert terminal.retryable is False
+        assert dynamic.retryable is True
+        assert unknown.retryable is False
