@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import math
 import os
 import time
+
 
 from trade_tool.config import (
     DEFAULT_LIMIT,
@@ -573,17 +575,29 @@ def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) 
     print("=" * 60)
     print("🛡️  PORTFOLIO RISK & EXPOSURE STATE")
     print("=" * 60)
-    print(f"Total Equity:         ${state.total_equity:,.2f}")
+    if state.valuation_complete:
+        print(f"Total Equity:         ${state.total_equity:,.2f}")
+    else:
+        print("Total Equity:         N/A (Incomplete valuation)")
     print(f"Available Cash:       ${state.portfolio_cash:,.2f}")
     print(f"Open Positions:       {state.active_position_count}")
-    print(f"Gross Exposure:       ${state.gross_exposure:,.2f} ({(state.gross_exposure / max(state.total_equity, 1e-9)) * 100.0:.1f}%)")
+    if state.valuation_complete:
+        print(f"Gross Exposure:       ${state.gross_exposure:,.2f} ({(state.gross_exposure / max(state.total_equity, 1e-9)) * 100.0:.1f}%)")
+    else:
+        print(f"Gross Exposure:       ${state.gross_exposure:,.2f} (N/A)")
     print(f"Net Exposure:         ${state.net_exposure:,.2f}")
     if state.open_risk_complete and state.open_risk_amount is not None:
-        print(f"Open Stop Risk:       ${state.open_risk_amount:,.2f} ({state.open_risk_pct:.2f}%)")
+        if state.valuation_complete:
+            print(f"Open Stop Risk:       ${state.open_risk_amount:,.2f} ({state.open_risk_pct:.2f}%)")
+        else:
+            print(f"Open Stop Risk:       ${state.open_risk_amount:,.2f} (N/A %)")
     else:
         print("Open Stop Risk:       N/A (Missing stop metadata)")
-    daily_pnl_str = f"${state.daily_pnl:,.2f}" if state.daily_pnl is not None else "N/A (No start-of-day baseline)"
-    print(f"Daily P/L:            {daily_pnl_str} ({state.daily_loss_pct:.2f}% loss)")
+    if not state.valuation_complete:
+        print("Daily P/L:            N/A (Incomplete valuation)")
+    else:
+        daily_pnl_str = f"${state.daily_pnl:,.2f}" if state.daily_pnl is not None else "N/A (No start-of-day baseline)"
+        print(f"Daily P/L:            {daily_pnl_str} ({state.daily_loss_pct:.2f}% loss)")
     print(f"Valuation Complete:   {'YES' if state.valuation_complete else 'NO (Missing Prices)'}")
     print(f"Risk Data Complete:   {'YES' if state.open_risk_complete else 'NO'}")
     if executor.portfolio.active_positions:
@@ -601,6 +615,8 @@ def run_cli() -> None:
     from trade_tool.risk.config import RiskConfig
     from trade_tool.risk.engine import RiskEngine
 
+    default_risk_cfg = RiskConfig()
+
     parser = argparse.ArgumentParser(description="Trade Tool — multi-asset long/short terminal mode")
     parser.add_argument("--symbols", nargs="+", default=WATCHLIST, help="Symbols to scan")
     parser.add_argument("--timeframe", default=DEFAULT_TIMEFRAME, choices=SUPPORTED_TIMEFRAMES)
@@ -617,45 +633,46 @@ def run_cli() -> None:
     parser.add_argument(
         "--risk-max-per-trade-pct",
         type=float,
-        default=1.0,
-        help="Maximum portfolio equity risked per trade (default 1.0%%)",
+        default=default_risk_cfg.max_risk_per_trade_pct,
+        help=f"Maximum portfolio equity risked per trade (default {default_risk_cfg.max_risk_per_trade_pct}%%)",
     )
     parser.add_argument(
         "--risk-max-daily-loss-pct",
         type=float,
-        default=3.0,
-        help="Maximum daily loss percentage before halting new entries (default 3.0%%)",
+        default=default_risk_cfg.max_daily_loss_pct,
+        help=f"Maximum daily loss percentage before halting new entries (default {default_risk_cfg.max_daily_loss_pct}%%)",
     )
     parser.add_argument(
         "--risk-atr-multiplier",
         type=float,
-        default=2.0,
-        help="ATR multiplier for stop-loss distance (default 2.0)",
+        default=default_risk_cfg.atr_stop_multiplier,
+        help=f"ATR multiplier for stop-loss distance (default {default_risk_cfg.atr_stop_multiplier})",
     )
     parser.add_argument(
         "--risk-tp-multiplier",
         type=float,
-        default=2.0,
-        help="Take-profit risk multiplier (default 2.0)",
+        default=default_risk_cfg.take_profit_risk_multiplier,
+        help=f"Take-profit risk multiplier (default {default_risk_cfg.take_profit_risk_multiplier})",
     )
     parser.add_argument(
         "--risk-max-portfolio-risk-pct",
         type=float,
-        default=6.0,
-        help="Maximum total portfolio open stop risk (default 6.0%%)",
+        default=default_risk_cfg.max_portfolio_risk_pct,
+        help=f"Maximum total portfolio open stop risk (default {default_risk_cfg.max_portfolio_risk_pct}%%)",
     )
     parser.add_argument(
         "--risk-max-gross-exposure-pct",
         type=float,
-        default=100.0,
-        help="Maximum total portfolio gross exposure percentage (default 100.0%%)",
+        default=default_risk_cfg.max_gross_exposure_pct,
+        help=f"Maximum total portfolio gross exposure percentage (default {default_risk_cfg.max_gross_exposure_pct}%%)",
     )
     parser.add_argument(
         "--risk-max-directional-exposure-pct",
         type=float,
-        default=100.0,
-        help="Maximum net directional exposure percentage (default 100.0%%)",
+        default=default_risk_cfg.max_directional_exposure_pct,
+        help=f"Maximum net directional exposure percentage (default {default_risk_cfg.max_directional_exposure_pct}%%)",
     )
+
     parser.add_argument(
         "--equity-search",
         metavar="QUERY",
@@ -787,6 +804,13 @@ def run_cli() -> None:
             scan_universe = list(dict.fromkeys(list(args.symbols) + active_syms))
             data, errors = run_scan(scan_universe, args.timeframe, args.limit,
                                     cfg, service=service)
+            from trade_tool.streamlit_app import classify_crypto_freshness
+            freshness_now = datetime.now(timezone.utc)
+            freshness_by_symbol = {
+                sym: classify_crypto_freshness(df, args.timeframe, now=lambda: freshness_now)
+                for sym, df in data.items()
+            }
+
             sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
             evaluate_and_trade_all(
                 data,
@@ -794,7 +818,9 @@ def run_cli() -> None:
                 sentiment_data,
                 risk_engine=risk_engine,
                 timeframe=args.timeframe,
+                freshness_by_symbol=freshness_by_symbol,
             )
+
             # Display requested symbols radar
             display_data = {s: data[s] for s in args.symbols if s in data}
             display_errors = {s: errors[s] for s in args.symbols if s in errors}

@@ -292,26 +292,33 @@ def run_streamlit_app() -> None:
 
     st.sidebar.markdown("---")
     st.sidebar.subheader("🛡️ Risk Engine (Phase 2D)")
+    from trade_tool.risk.config import RiskConfig
+    from trade_tool.risk.engine import RiskEngine
+    from trade_tool.risk.models import OpenPositionRiskInput
+    from trade_tool.risk.portfolio import evaluate_portfolio_risk_state
+
+    default_risk_cfg = RiskConfig()
+
     risk_max_per_trade_pct = st.sidebar.number_input(
-        "Max Risk per Trade (% Equity)", min_value=0.1, max_value=20.0, value=1.0, step=0.1
+        "Max Risk per Trade (% Equity)", min_value=0.1, max_value=20.0, value=default_risk_cfg.max_risk_per_trade_pct, step=0.1
     )
     risk_atr_multiplier = st.sidebar.number_input(
-        "ATR Stop Multiplier", min_value=0.5, max_value=10.0, value=2.0, step=0.1
+        "ATR Stop Multiplier", min_value=0.5, max_value=10.0, value=default_risk_cfg.atr_stop_multiplier, step=0.1
     )
     risk_tp_multiplier = st.sidebar.number_input(
-        "Take-Profit Multiplier (x Risk)", min_value=1.0, max_value=10.0, value=2.0, step=0.1
+        "Take-Profit Multiplier (x Risk)", min_value=1.0, max_value=10.0, value=default_risk_cfg.take_profit_risk_multiplier, step=0.1
     )
     risk_max_daily_loss_pct = st.sidebar.number_input(
-        "Max Daily Loss (% Equity)", min_value=0.5, max_value=50.0, value=3.0, step=0.5
+        "Max Daily Loss (% Equity)", min_value=0.5, max_value=50.0, value=default_risk_cfg.max_daily_loss_pct, step=0.5
     )
     risk_max_portfolio_risk_pct = st.sidebar.number_input(
-        "Max Open Stop Risk (% Equity)", min_value=1.0, max_value=50.0, value=6.0, step=0.5
+        "Max Open Stop Risk (% Equity)", min_value=1.0, max_value=50.0, value=default_risk_cfg.max_portfolio_risk_pct, step=0.5
     )
     risk_max_gross_exposure_pct = st.sidebar.number_input(
-        "Max Gross Exposure (% Equity)", min_value=10.0, max_value=200.0, value=100.0, step=10.0
+        "Max Gross Exposure (% Equity)", min_value=10.0, max_value=200.0, value=default_risk_cfg.max_gross_exposure_pct, step=10.0
     )
     risk_max_directional_exposure_pct = st.sidebar.number_input(
-        "Max Directional Exposure (% Equity)", min_value=10.0, max_value=200.0, value=100.0, step=10.0
+        "Max Directional Exposure (% Equity)", min_value=10.0, max_value=200.0, value=default_risk_cfg.max_directional_exposure_pct, step=5.0
     )
 
     alloc = getattr(cfg, "allocation_per_trade", None)
@@ -323,11 +330,6 @@ def run_streamlit_app() -> None:
         and alloc > 0
         else None
     )
-
-    from trade_tool.risk.config import RiskConfig
-    from trade_tool.risk.engine import RiskEngine
-    from trade_tool.risk.models import OpenPositionRiskInput
-    from trade_tool.risk.portfolio import evaluate_portfolio_risk_state
 
     risk_cfg = RiskConfig(
         max_risk_per_trade_pct=risk_max_per_trade_pct,
@@ -341,7 +343,6 @@ def run_streamlit_app() -> None:
     )
     risk_engine = RiskEngine(risk_cfg)
 
-
     st.sidebar.markdown("---")
     st.sidebar.subheader("Sentiment Filter")
     cfg.enable_sentiment_filter = st.sidebar.checkbox("Enable sentiment veto on entries", value=cfg.enable_sentiment_filter)
@@ -354,9 +355,7 @@ def run_streamlit_app() -> None:
         "-threshold. Exit on RSI overbought or MACD cross down.\n\n"
         "SHORT: price < SMA200, RSI overbought & turning down, MACD crosses down — blocked if sentiment > "
         "+threshold. Exit on RSI oversold or MACD cross up.\n\n"
-        "Sentiment never blocks an exit or a Stop-Loss/Take-Profit. All decisions use the last CLOSED "
-        "candle only, per symbol. One position (either direction) per symbol max. Simplified 1x margin "
-        "simulation — no funding/liquidation modeled. Paper trading only."
+        "All decisions evaluate ONLY on confirmed closed candles to prevent repainting."
     )
 
     if st.sidebar.button("🗑️ Reset Simulated Portfolio", width="stretch"):
@@ -365,6 +364,7 @@ def run_streamlit_app() -> None:
         st.session_state.pop("executor", None)
         st.sidebar.success("Portfolio reset. Reloading...")
         st.rerun()
+
 
     st.title("📡 Trade Tool — Multi-Asset Long/Short Radar & Portfolio Manager")
     st.caption(f"Data source: Binance (public API via ccxt) · scanning {len(WATCHLIST)} symbols · {timeframe} · "
@@ -386,9 +386,10 @@ def run_streamlit_app() -> None:
     analyzer: SentimentAnalyzer = st.session_state.sentiment_analyzer
     analyzer.cfg = cfg  # keep weights/thresholds in sync with the sidebar
 
-    # --- Cached MarketDataService (one per Streamlit session) -----------------
+    # --- Market Data Service (shared singleton across Streamlit session) ------
     @st.cache_resource
     def _get_market_data_service():
+
         return MarketDataService(
             providers={"CCXT_BINANCE": CcxtCryptoProvider()},
             route_policy=DEFAULT_ROUTE_POLICY,
@@ -408,8 +409,11 @@ def run_streamlit_app() -> None:
                                 service=_service)
         return ScanResult(data, errors, datetime.now(timezone.utc))
 
+    active_syms = [s for s in executor.portfolio.active_positions.keys() if s not in WATCHLIST]
+    scan_symbols = tuple(dict.fromkeys(list(WATCHLIST) + active_syms))
+
     scan_result = _scan(
-        tuple(WATCHLIST), timeframe, DEFAULT_LIMIT,
+        scan_symbols, timeframe, DEFAULT_LIMIT,
         ScanConfigKey.from_config(cfg),
         _get_market_data_service(),
     )
@@ -426,11 +430,30 @@ def run_streamlit_app() -> None:
             for sym, err in errors.items():
                 st.caption(f"**{sym}**: {err}")
 
+    # Compute freshness BEFORE execution so trade evaluation and UI share identical timing state
+    freshness_now = datetime.now(timezone.utc)
+    fetched_at_utc = _aware_utc(scan_result.fetched_at)
+    cache_age = _cache_age(scan_result.fetched_at, now=freshness_now)
+
+    freshness_by_symbol = {
+        symbol: classify_crypto_freshness(
+            df, timeframe, now=lambda observed=freshness_now: observed
+        )
+        for symbol, df in data.items()
+    }
+
     # Sentiment has its own internal TTL cache (independent of the 55s price cache), so this is cheap.
     sentiment_data, fng = gather_sentiment(list(data.keys()), analyzer)
 
     # Evaluate SL/TP + confirmed-candle signal exactly once per data refresh, for every symbol.
-    evaluate_and_trade_all(data, executor, sentiment_data, risk_engine=risk_engine, timeframe=timeframe)
+    evaluate_and_trade_all(
+        data,
+        executor,
+        sentiment_data,
+        risk_engine=risk_engine,
+        timeframe=timeframe,
+        freshness_by_symbol=freshness_by_symbol,
+    )
     print_radar_summary(data, errors, executor, sentiment_data, fng)  # also log to terminal
 
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
@@ -478,31 +501,24 @@ def run_streamlit_app() -> None:
     )
     with st.expander("🛡️ Portfolio Risk & Exposure State", expanded=True):
         rcol1, rcol2, rcol3, rcol4 = st.columns(4)
-        rcol1.metric("Total Equity", f"${p_risk_state.total_equity:,.2f}")
-        open_risk_str = f"${p_risk_state.open_risk_amount:,.2f}" if p_risk_state.open_risk_complete and p_risk_state.open_risk_amount is not None else "N/A"
-        open_risk_delta = f"{p_risk_state.open_risk_pct:.2f}%" if p_risk_state.open_risk_complete else None
+        total_equity_str = f"${p_risk_state.total_equity:,.2f}" if p_risk_state.valuation_complete else "N/A"
+        rcol1.metric("Total Equity", total_equity_str)
+        open_risk_str = f"${p_risk_state.open_risk_amount:,.2f}" if (p_risk_state.open_risk_complete and p_risk_state.open_risk_amount is not None) else "N/A"
+        open_risk_delta = f"{p_risk_state.open_risk_pct:.2f}%" if (p_risk_state.open_risk_complete and p_risk_state.valuation_complete) else None
         rcol2.metric("Open Stop Risk", open_risk_str, delta=open_risk_delta)
-        daily_pnl_delta = f"${p_risk_state.daily_pnl:+,.2f}" if p_risk_state.daily_pnl is not None else None
-        daily_loss_str = f"{p_risk_state.daily_loss_pct:.2f}%" if p_risk_state.daily_pnl is not None else "N/A"
+        daily_pnl_delta = f"${p_risk_state.daily_pnl:+,.2f}" if (p_risk_state.valuation_complete and p_risk_state.daily_pnl is not None) else None
+        daily_loss_str = f"{p_risk_state.daily_loss_pct:.2f}%" if (p_risk_state.valuation_complete and p_risk_state.daily_pnl is not None) else "N/A"
         rcol3.metric("Daily Loss", daily_loss_str, delta=daily_pnl_delta)
-        rcol4.metric("Gross Exposure", f"${p_risk_state.gross_exposure:,.2f}", delta=f"Net ${p_risk_state.net_exposure:,.2f}")
+        gross_delta = f"Net ${p_risk_state.net_exposure:,.2f}" if p_risk_state.valuation_complete else None
+        rcol4.metric("Gross Exposure", f"${p_risk_state.gross_exposure:,.2f}", delta=gross_delta)
 
 
     # --- Live Radar Scanner Table --------------------------------------------
     st.subheader("📡 Live Radar Scanner")
-    freshness_now = datetime.now(timezone.utc)
-    fetched_at_utc = _aware_utc(scan_result.fetched_at)
-    cache_age = _cache_age(scan_result.fetched_at, now=freshness_now)
     st.caption(
         f"Scan fetched (UTC): {_format_utc(fetched_at_utc)} | "
         f"cache age: {_format_age(cache_age)}"
     )
-    freshness_by_symbol = {
-        symbol: classify_crypto_freshness(
-            df, timeframe, now=lambda observed=freshness_now: observed
-        )
-        for symbol, df in data.items()
-    }
     affected_symbols = [
         symbol for symbol, result in freshness_by_symbol.items()
         if result.state is not FreshnessState.FRESH
@@ -515,6 +531,7 @@ def run_streamlit_app() -> None:
         )
     elif data:
         st.success("24/7 crypto timeframe freshness: all successfully fetched symbols are fresh.")
+
     radar_rows = []
     for symbol in WATCHLIST:
         if symbol not in data:

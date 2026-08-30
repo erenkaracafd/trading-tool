@@ -46,10 +46,60 @@ class RiskReason(str, Enum):
     BLOCK_INVALID_ASSET_TYPE = "BLOCK_INVALID_ASSET_TYPE"
     BLOCK_UNSUPPORTED_ASSET_CLASS = "BLOCK_UNSUPPORTED_ASSET_CLASS"
     BLOCK_STALE_MARKET_DATA = "BLOCK_STALE_MARKET_DATA"
+    BLOCK_INVALID_STEP_SIZE = "BLOCK_INVALID_STEP_SIZE"
+    BLOCK_INVALID_MIN_NOTIONAL = "BLOCK_INVALID_MIN_NOTIONAL"
+    BLOCK_INVALID_MAX_ALLOCATION = "BLOCK_INVALID_MAX_ALLOCATION"
+
+
+def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) -> bool:
+    """Classify whether risk blocking reasons can clear within the same candle.
+
+    Dynamic conditions (insufficient cash, daily loss limit, portfolio risk capacity,
+    exposure caps, stale market data, temporary missing baseline/valuation) can clear
+    without a new candle (e.g. cash freed by an exit, price movement updating daily PnL,
+    market data refreshing).
+    Terminal conditions (invalid price, invalid ATR, invalid side, R:R too low,
+    stop out of bounds, lot size 0, min notional, unsupported asset class, invalid overrides)
+    cannot change on the same closed candle and fail closed as non-retryable.
+    """
+    terminal_reasons = {
+        RiskReason.BLOCK_INVALID_PRICE.value,
+        RiskReason.BLOCK_INVALID_ATR.value,
+        RiskReason.BLOCK_INVALID_SIDE.value,
+        RiskReason.BLOCK_RR_TOO_LOW.value,
+        RiskReason.BLOCK_STOP_OUT_OF_BOUNDS.value,
+        RiskReason.BLOCK_LOT_SIZE_ZERO.value,
+        RiskReason.BLOCK_MIN_NOTIONAL.value,
+        RiskReason.BLOCK_INVALID_ASSET_TYPE.value,
+        RiskReason.BLOCK_UNSUPPORTED_ASSET_CLASS.value,
+        RiskReason.BLOCK_INVALID_PORTFOLIO_RISK_STATE.value,
+        RiskReason.BLOCK_INVALID_STEP_SIZE.value,
+        RiskReason.BLOCK_INVALID_MIN_NOTIONAL.value,
+        RiskReason.BLOCK_INVALID_MAX_ALLOCATION.value,
+    }
+    dynamic_reasons = {
+        RiskReason.BLOCK_INSUFFICIENT_CASH.value,
+        "BLOCK_MAX_CONCURRENT_POSITIONS",
+        RiskReason.BLOCK_DAILY_BASELINE_UNAVAILABLE.value,
+        RiskReason.BLOCK_PORTFOLIO_VALUATION_INCOMPLETE.value,
+        RiskReason.BLOCK_MISSING_OPEN_POSITION_RISK_DATA.value,
+        RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,
+        RiskReason.BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED.value,
+        RiskReason.BLOCK_GROSS_EXPOSURE_EXCEEDED.value,
+        RiskReason.BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED.value,
+        RiskReason.BLOCK_STALE_MARKET_DATA.value,
+    }
+    reason_set = set(reasons or ())
+    if any(r in terminal_reasons for r in reason_set):
+        return False
+    if any(r in dynamic_reasons for r in reason_set):
+        return True
+    return False  # Unknown reasons fail closed as non-retryable
 
 
 @dataclass(frozen=True)
 class StopLevels:
+
     """Deterministic stop-loss and take-profit levels for a trade setup."""
     entry_price: float
     stop_loss_price: float
