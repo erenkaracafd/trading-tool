@@ -35,6 +35,12 @@ class RiskConfig:
     max_gross_exposure_pct: float = 100.0     # Maximum total open position margin as % of equity
     max_directional_exposure_pct: float = 75.0  # Maximum net Long or Short exposure as % of total equity
 
+    # Multi-asset precision and notional parameters (Phase 2D3)
+    min_notional_crypto: float = 10.0         # Minimum notional order value for crypto (USDT)
+    min_notional_equity: float = 1.0          # Minimum notional order value for equity ($)
+    default_crypto_step_size: float = 0.0001  # Default quantity precision step size for crypto
+    default_equity_step_size: float = 1.0     # Default integer share step size for equity
+
     def __post_init__(self) -> None:
         _validate_positive_finite("max_risk_per_trade_pct", self.max_risk_per_trade_pct)
         _validate_positive_finite("atr_stop_multiplier", self.atr_stop_multiplier)
@@ -57,3 +63,8 @@ class RiskConfig:
         _validate_positive_finite("max_portfolio_risk_pct", self.max_portfolio_risk_pct)
         _validate_positive_finite("max_gross_exposure_pct", self.max_gross_exposure_pct)
         _validate_positive_finite("max_directional_exposure_pct", self.max_directional_exposure_pct)
+
+        _validate_positive_finite("min_notional_crypto", self.min_notional_crypto)
+        _validate_positive_finite("min_notional_equity", self.min_notional_equity)
+        _validate_positive_finite("default_crypto_step_size", self.default_crypto_step_size)
+        _validate_positive_finite("default_equity_step_size", self.default_equity_step_size)

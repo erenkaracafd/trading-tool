@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `dec0b9b` after PR #99 merged issue #98
-(Phase 2D2 hardening). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `6afa266` after PR #101 merged issue #100
+(Phase 2D2 final integrity). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -15,17 +15,17 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
 hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issue #96), and Phase 2D2 broad hardening (issue #98) are merged.
-Phase 2D2 final integrity (issue #100) is implemented by the current `issue-100-phase-2d2-final-integrity` branch.
+portfolio constraints (issues #96, #98, #100) are merged.
+Phase 2D3 multi-asset precision & lot sizing (issue #102) is implemented by the current `issue-102-phase-2d3-precision-and-lot-sizing` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #100 baseline: focused risk suite **106 tests
+- Measured post-change issue #102 baseline: focused risk suite **112 tests
   passing**, focused scanner suite **34 tests passing**, focused CLI suite
   **160 tests passing**, focused Streamlit suite **139 tests passing**, and full
-  offline/deterministic suite **2022 tests passing** in the project-local venv.
-  The preceding merged-main baseline was **1999 tests passing**.
+  offline/deterministic suite **2028 tests passing** in the project-local venv.
+  The preceding merged-main baseline was **2022 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -703,6 +703,24 @@ Scope is **metadata cross-checking, available-cash revalidation, take-profit geo
   * Added fail-closed `BLOCK_INVALID_PORTFOLIO_RISK_STATE` check at beginning of validator.
 - Measured post-change baseline: focused risk suite **106 tests passing**, focused scanner suite **34 tests passing**,
   focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **2022 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
+
+## Phase 2D3 — Multi-Asset Sizing, Tick/Lot Precision & Minimum Notional (issue #102)
+
+Implemented on the `issue-102-phase-2d3-precision-and-lot-sizing` branch (issue #102).
+Scope is **asset-specific lot sizing, integer shares for equities, step size quantization, and minimum notional exchange filters** (ARCHITECTURE.md §19):
+
+- `trade_tool/risk/config.py`:
+  * Added `min_notional_crypto=10.0`, `min_notional_equity=1.0`, `default_crypto_step_size=0.0001`, `default_equity_step_size=1.0`.
+- `trade_tool/risk/models.py`:
+  * Added `AssetClass` enum (`CRYPTO`, `EQUITY`).
+  * Added reason codes: `BLOCK_MIN_NOTIONAL`, `BLOCK_LOT_SIZE_ZERO`, `BLOCK_INVALID_ASSET_TYPE`, `REDUCED_BY_STEP_SIZE_ROUNDING`.
+- `trade_tool/risk/precision.py`:
+  * `infer_asset_class(symbol)`: Detects crypto pairs vs equities deterministically.
+  * `quantize_amount_down(amount, step_size)`: Quantizes quantity down to the nearest multiple of step size.
+  * `apply_asset_precision_and_limits(...)`: Enforces whole shares for equities (`step_size=1.0`), step size quantization for crypto, and minimum notional thresholds ($10.0$ USDT for crypto), recalculating margin and risk metrics consistently.
+- Measured post-change baseline: focused risk suite **112 tests passing**, focused scanner suite **34 tests passing**,
+  focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **2028 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).
