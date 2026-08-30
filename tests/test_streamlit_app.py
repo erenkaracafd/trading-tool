@@ -374,7 +374,7 @@ class TestSessionStateAndConfigSync:
         existing_analyzer = MagicMock()
 
         st = _make_mock_streamlit_module()
-        st.sidebar.number_input.side_effect = [2.5, 6.0, 3, 300.0]
+        st.sidebar.number_input.side_effect = [2.5, 6.0, 3, 300.0, 1.0, 2.0, 2.0, 3.0, 6.0]
         st.sidebar.slider.return_value = 0.35
         st.sidebar.checkbox.side_effect = [False, True]
         st.session_state["executor"] = existing_executor
@@ -2628,3 +2628,22 @@ class TestStreamlitUnifiedDailyAnalysis:
         warning_texts = [c[0][0] for c in st.warning.call_args_list]
         assert any("Scan universe is bounded at 100 instruments; 2 instrument(s) were excluded" in t for t in warning_texts)
         assert len(store.load()) == 95
+
+
+class TestStreamlitRiskManagementUI:
+    """Unit tests for Streamlit Risk Management UI controls and dashboard metrics (Phase 2D5)."""
+
+    def test_risk_controls_and_state_dashboard_rendered(self):
+        st = _make_mock_streamlit_module()
+        go = _make_mock_plotly_module()
+
+        st, go, mocks = _run_with_mocks(st, go)
+
+        # Check sidebar header
+        sidebar_subheaders = [c[0][0] for c in st.sidebar.subheader.call_args_list]
+        assert any("Risk Engine (Phase 2D)" in s for s in sidebar_subheaders)
+
+        # Check evaluate_and_trade_all received risk_engine
+        eval_call = mocks["evaluate_and_trade_all"]
+        assert eval_call.called
+        assert eval_call.call_args.kwargs.get("risk_engine") is not None

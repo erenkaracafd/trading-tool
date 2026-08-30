@@ -52,6 +52,16 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
     print(f"Cash: ${executor.portfolio.cash:,.2f}   Active positions: "
           f"{len(executor.portfolio.active_positions)}/{executor.cfg.max_concurrent_positions}   "
           f"Total value: ${total_value:,.2f}   Net P/L: {net_pnl_pct:+.2f}%")
+    if executor.portfolio.active_positions:
+        open_risk_val = sum(
+            max(0.0, pos.amount * (pos.entry_price - (pos.stop_loss_price or pos.entry_price * 0.98)))
+            if pos.position_side == "LONG"
+            else max(0.0, pos.amount * ((pos.stop_loss_price or pos.entry_price * 1.02) - pos.entry_price))
+            for pos in executor.portfolio.active_positions.values()
+        )
+        gross_margin = sum(p.margin for p in executor.portfolio.active_positions.values())
+        print(f"Open Stop Risk: ${open_risk_val:,.2f} ({(open_risk_val / max(total_value, 1e-9)) * 100.0:.2f}%)   "
+              f"Gross Exposure: ${gross_margin:,.2f} ({(gross_margin / max(total_value, 1e-9)) * 100.0:.1f}%)")
     print("=" * 112)
 
 
