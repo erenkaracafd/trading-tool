@@ -169,6 +169,8 @@ class TradeExecutor:
         self.last_processed_ts: dict[str, Optional[str]] = {}
         self.risk_runtime = RiskRuntimeState()
         self.last_entry_attempt = None
+        self.last_decision_plan: Optional[object] = None
+
 
         self._last_mtime: Optional[float] = None
         self._last_size: Optional[int] = None

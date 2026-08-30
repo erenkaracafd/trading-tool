@@ -508,8 +508,10 @@ def evaluate_and_trade_all(
         current_prices=live_prices,
         starting_day_equity=starting_baseline,
     )
+    executor.last_decision_plan = plan
 
     executed: list[TradeRecord] = []
+
     processed_symbols = set()
 
     # 3. Sequential Execution of Planned Decisions

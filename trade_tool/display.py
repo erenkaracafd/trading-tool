@@ -80,6 +80,81 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
 
 
 
+def print_decision_plan_summary(plan: Optional[object], title: str = "Decision Engine Audit & Execution Plan") -> None:
+    """Print formatted terminal summary table of evaluated candidates and decision outcomes."""
+    if plan is None or not getattr(plan, "decisions", None):
+        return
+
+    print("=" * 112)
+    print(f"Trade Tool — {title}")
+    print("=" * 112)
+    header = f"{'Rank':<6}{'Symbol':<12}{'Action':<12}{'Type':<16}{'Score':>8}  {'Status':<18}{'Margin':>12}  {'Reasons / Sizing':<40}"
+    print(header)
+    print("-" * 112)
+
+    for rank, d in enumerate(plan.decisions, start=1):
+        cand = d.candidate
+        type_str = cand.candidate_type.value if hasattr(cand.candidate_type, "value") else str(cand.candidate_type)
+        status_str = "APPROVED" if d.approved else str(d.record.outcome.value if hasattr(d.record.outcome, "value") else d.record.outcome)
+        margin_str = f"${d.allocated_margin:,.2f}" if d.allocated_margin > 0 else "-"
+        reasons_str = ", ".join(d.record.reasons) if d.record.reasons else "OK"
+        if len(reasons_str) > 40:
+            reasons_str = reasons_str[:37] + "..."
+
+        print(
+            f"{rank:<6}{cand.symbol:<12}{cand.action:<12}{type_str:<16}{cand.score:>8.1f}  "
+            f"{status_str:<18}{margin_str:>12}  {reasons_str:<40}"
+        )
+
+
+    print("-" * 112)
+    print(
+        f"Total Evaluated: {plan.total_count}   Approved: {plan.approved_count}   "
+        f"Blocked/Skipped: {len(plan.blocked_decisions)}"
+    )
+    print("=" * 112)
+
+
+def decision_plan_to_dataframe(plan: Optional[object]) -> pd.DataFrame:
+    """Convert a DecisionPlan into a presentation DataFrame for tables and UI."""
+    if plan is None or not getattr(plan, "decisions", None):
+        return pd.DataFrame(
+            columns=[
+                "Rank",
+                "Symbol",
+                "Action",
+                "Type",
+                "Score",
+                "Status",
+                "Allocated Margin",
+                "Allocated Amount",
+                "Reasons / Sizing",
+            ]
+        )
+
+    rows = []
+    for rank, d in enumerate(plan.decisions, start=1):
+        cand = d.candidate
+        status_txt = "APPROVED" if d.approved else f"BLOCKED ({d.record.outcome.value if hasattr(d.record.outcome, 'value') else d.record.outcome})"
+        reasons_txt = ", ".join(d.record.reasons) if d.record.reasons else "None"
+        margin_txt = f"${d.allocated_margin:,.2f}" if d.allocated_margin > 0 else "-"
+        amount_txt = f"{d.allocated_amount:.4f}" if d.allocated_amount > 0 else "-"
+        rows.append(
+            {
+                "Rank": rank,
+                "Symbol": cand.symbol,
+                "Action": cand.action,
+                "Type": cand.candidate_type.value if hasattr(cand.candidate_type, "value") else str(cand.candidate_type),
+                "Score": f"{cand.score:.1f}",
+                "Status": status_txt,
+                "Allocated Margin": margin_txt,
+                "Allocated Amount": amount_txt,
+                "Reasons / Sizing": reasons_txt,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def print_eod_report_to_console(executor: TradeExecutor, data: dict[str, pd.DataFrame], cfg: StrategyConfig) -> None:
     report = generate_eod_report(executor.trade_log, data, cfg)
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()} if data else {}
