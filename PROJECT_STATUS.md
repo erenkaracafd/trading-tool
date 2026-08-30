@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Validated merged base before current PR:** `main` at `f57bef1` after PR #113 merged issue #112
-(Phase 2D closeout). **Current cleanup issue:** issue #114 (`Phase 2D final architecture cleanup: core freshness ownership and strict risk-enabled gating`)
-is implemented on `issue-114-phase-2d-final-architecture-cleanup` pending exact-SHA review.
+**Validated merged base before current PR:** `main` at `04369b4` after PR #115 merged issue #114
+(Phase 2D final architecture cleanup). **Current change:** issue #116 (`Phase 2E1: decision engine domain models and pure candidate extraction`)
+is implemented on `issue-116-phase-2e1-decision-models` pending exact-SHA review.
 Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
@@ -17,32 +17,30 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
 hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), and Phase 2D closeout (issue #112) are merged.
-Issue #114 performs the final pre-2E architecture cleanup:
-- Neutral core market-data freshness ownership moved to `trade_tool/market_data/freshness.py` (zero Streamlit import in CLI/pipeline freshness paths).
-- Strict fail-closed freshness gating for RiskEngine-enabled entries (missing map, missing symbol, False, malformed values all block new entry with `BLOCK_STALE_MARKET_DATA`).
-- Unblocked exit safety (freshness never blocks `CLOSE_LONG`, `CLOSE_SHORT`, dynamic SL/TP).
-- Legacy compatibility preserved strictly for risk-less callers (`risk_engine is None` + `freshness_by_symbol is None`).
-- Elimination of cross-symbol retry leakage in `_is_retryable`.
+portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), Phase 2D closeout (issue #112), and Phase 2D final architecture cleanup (issue #114) are merged.
 
-**Phase 2D Status:** FINAL CLOSED = YES (upon merge of PR for issue #114). Another Phase 2D issue needed = NO. Phase 2E safe to start = YES.
-**Phase 2E Status:** Not started.
+**Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
+**Phase 2E Status:** In progress. Phase 2E1 delivered:
+- `trade_tool/decision/models.py`: `CandidateType`, `DecisionOutcome`, `DecisionCandidate`, `DecisionRecord`.
+- `trade_tool/decision/engine.py`: `DecisionEngine` pure candidate extraction, dynamic stop / exit signal prioritization, and deterministic score / symbol tie-breaking.
+- Next dependency: Phase 2E2 (Deterministic candidate ranking & multi-opportunity allocation).
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured issue #114 branch baseline: focused acceptance suite **48 tests
-  passing**, risk suite **115**, execution suite **34**, pipeline suite **69**,
-  CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
+- Measured issue #116 branch baseline: decision engine suite **11 tests passing**,
+  focused acceptance suite **48**, risk suite **115**, execution suite **34**,
+  pipeline suite **69**, CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
   and scanner suite **34** tests passing; full offline/deterministic suite
-  **2090 tests passing** in the project-local venv. The preceding merged-main
-  baseline was **2080 tests passing**. Final exact-head validation must repeat
+  **2101 tests passing** in the project-local venv. The preceding merged-main
+  baseline was **2090 tests passing**. Final exact-head validation must repeat
   these counts.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
 - Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
+
 
 
 

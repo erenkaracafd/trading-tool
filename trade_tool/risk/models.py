@@ -140,6 +140,21 @@ class StopLevels:
             "clamped_max": self.clamped_max,
         }
 
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> StopLevels:
+        return cls(
+            entry_price=float(d["entry_price"]),
+            stop_loss_price=float(d["stop_loss_price"]),
+            take_profit_price=float(d["take_profit_price"]),
+            stop_distance=float(d["stop_distance"]),
+            take_profit_distance=float(d["take_profit_distance"]),
+            risk_reward_ratio=float(d["risk_reward_ratio"]),
+            stop_distance_pct=float(d["stop_distance_pct"]),
+            take_profit_pct=float(d["take_profit_pct"]),
+            clamped_min=bool(d.get("clamped_min", False)),
+            clamped_max=bool(d.get("clamped_max", False)),
+        )
+
 
 @dataclass(frozen=True)
 class PositionSizingResult:
@@ -164,6 +179,24 @@ class PositionSizingResult:
             "risk_pct": self.risk_pct,
             "reasons": list(self.reasons),
         }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> PositionSizingResult:
+        dec_raw = d["decision"]
+        decision = dec_raw if isinstance(dec_raw, RiskDecision) else RiskDecision(str(dec_raw))
+        sl_dict = d.get("stop_levels")
+        stop_levels = StopLevels.from_dict(sl_dict) if sl_dict is not None else None
+        return cls(
+            decision=decision,
+            amount=float(d["amount"]),
+            margin=float(d["margin"]),
+            side=str(d.get("side", "LONG")),
+            stop_levels=stop_levels,
+            risk_amount=float(d.get("risk_amount", 0.0)),
+            risk_pct=float(d.get("risk_pct", 0.0)),
+            reasons=tuple(str(r) for r in d.get("reasons", ())),
+        )
+
 
 
 @dataclass(frozen=True)
