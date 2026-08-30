@@ -37,7 +37,17 @@ def evaluate_portfolio_risk_state(
     prices = current_prices or {}
     closed_trades = closed_trades_today or []
 
-    # 1. Valuation and Current Marks completeness check
+    # 1. External cashflow validation
+    if (
+        isinstance(net_external_cashflow_today, bool)
+        or not isinstance(net_external_cashflow_today, (int, float))
+        or not math.isfinite(net_external_cashflow_today)
+    ):
+        raise ValueError(
+            f"net_external_cashflow_today must be a finite number, got {net_external_cashflow_today!r}"
+        )
+
+    # 2. Valuation and Current Marks completeness check
     missing_price_symbols: list[str] = []
     for sym in portfolio.active_positions:
         if sym not in prices:
@@ -49,7 +59,7 @@ def evaluate_portfolio_risk_state(
 
     valuation_complete = len(missing_price_symbols) == 0
 
-    # 2. Total Equity Calculation (single source of truth with Portfolio.total_value)
+    # 3. Total Equity Calculation (single source of truth with Portfolio.total_value)
     if valuation_complete:
         total_equity = float(portfolio.total_value(prices))
     else:
@@ -82,12 +92,24 @@ def evaluate_portfolio_risk_state(
     gross_exposure = long_exposure + short_exposure
     net_exposure = abs(long_exposure - short_exposure)
 
-    # 3. Exact Open Position Risk Calculation
+    # 4. Exact Open Position Risk Calculation & Identity Verification
     risk_map: dict[str, OpenPositionRiskInput] = {}
     if isinstance(open_positions_risk, dict):
-        risk_map = open_positions_risk
+        for k, r in open_positions_risk.items():
+            if not isinstance(r, OpenPositionRiskInput):
+                raise ValueError(f"Expected OpenPositionRiskInput in risk dict, got {r!r}")
+            if k != r.symbol:
+                raise ValueError(f"Dictionary key {k!r} does not match risk input symbol {r.symbol!r}")
+            risk_map[k] = r
     elif isinstance(open_positions_risk, (list, tuple)):
-        risk_map = {r.symbol: r for r in open_positions_risk}
+        for r in open_positions_risk:
+            if not isinstance(r, OpenPositionRiskInput):
+                raise ValueError(f"Expected OpenPositionRiskInput, got {r!r}")
+            if r.symbol in risk_map:
+                raise ValueError(f"Duplicate risk input for symbol {r.symbol!r}")
+            risk_map[r.symbol] = r
+    elif open_positions_risk is not None:
+        raise ValueError(f"Invalid open_positions_risk type: {type(open_positions_risk)}")
 
     open_risk_amount = 0.0
     missing_risk_symbols: list[str] = []
@@ -97,10 +119,13 @@ def evaluate_portfolio_risk_state(
             missing_risk_symbols.append(sym)
             continue
         risk_in = risk_map[sym]
-        sl = risk_in.stop_loss_price
-        if isinstance(sl, bool) or not isinstance(sl, (int, float)) or not math.isfinite(sl) or sl <= 0:
+
+        # Strict identity and side verification
+        if risk_in.symbol != pos.symbol or risk_in.side != pos.position_side:
             missing_risk_symbols.append(sym)
             continue
+
+        sl = risk_in.stop_loss_price
 
         # Downside risk from entry baseline
         if pos.position_side == "LONG":
@@ -118,7 +143,7 @@ def evaluate_portfolio_risk_state(
     open_risk_complete = len(missing_risk_symbols) == 0
     open_risk_pct = (open_risk_amount / total_equity) * 100.0 if total_equity > 0 else 0.0
 
-    # 4. True Daily Loss Calculation (Start-of-Day Equity Delta)
+    # 5. True Daily Loss Calculation (Start-of-Day Equity Delta)
     if (
         starting_day_equity is None
         or isinstance(starting_day_equity, bool)
@@ -131,12 +156,7 @@ def evaluate_portfolio_risk_state(
         daily_loss_pct = 0.0
     else:
         daily_loss_available = True
-        flow = (
-            float(net_external_cashflow_today)
-            if (isinstance(net_external_cashflow_today, (int, float)) and math.isfinite(net_external_cashflow_today))
-            else 0.0
-        )
-        daily_pnl = total_equity - float(starting_day_equity) - flow
+        daily_pnl = total_equity - float(starting_day_equity) - float(net_external_cashflow_today)
         daily_loss_pct = (abs(daily_pnl) / float(starting_day_equity)) * 100.0 if daily_pnl < 0 else 0.0
 
     # Realized PnL from trades closed today (reporting breakdown only)
@@ -182,13 +202,15 @@ def validate_new_position_risk(
     Constraint evaluation order:
     1. Authoritative side validation (mismatch -> BLOCK)
     2. Prior block propagation
-    3. Portfolio valuation completeness (missing/invalid prices -> BLOCK)
-    4. Start-of-day baseline availability (unavailable -> BLOCK)
-    5. Daily Loss Limit Kill Switch (daily loss exceeded -> BLOCK)
-    6. Active position risk completeness (missing stop metadata -> BLOCK)
-    7. Gross Exposure Cap (exceeded -> REDUCE or BLOCK)
-    8. Portfolio Open Risk Cap (exceeded -> REDUCE or BLOCK)
-    9. Directional Exposure Limit (exceeded -> BLOCK)
+    3. Portfolio state numeric integrity check
+    4. Portfolio valuation completeness (missing/invalid prices -> BLOCK)
+    5. Start-of-day baseline availability (unavailable -> BLOCK)
+    6. Daily Loss Limit Kill Switch (daily loss exceeded -> BLOCK)
+    7. Active position risk completeness (missing stop metadata -> BLOCK)
+    8. Current available cash & max allocation revalidation
+    9. Gross Exposure Cap (exceeded -> REDUCE or BLOCK)
+    10. Portfolio Open Risk Cap (exceeded -> REDUCE or BLOCK)
+    11. Directional Exposure Limit (exceeded -> BLOCK)
     """
     cand_side = candidate_sizing.side
 
@@ -222,12 +244,42 @@ def validate_new_position_risk(
     if candidate_sizing.decision is RiskDecision.BLOCK or candidate_sizing.stop_levels is None:
         return candidate_sizing
 
+    # 3. Portfolio state numeric integrity check
+    if (
+        isinstance(portfolio_state.total_equity, bool)
+        or not isinstance(portfolio_state.total_equity, (int, float))
+        or not math.isfinite(portfolio_state.total_equity)
+        or portfolio_state.total_equity <= 0
+        or isinstance(portfolio_state.portfolio_cash, bool)
+        or not isinstance(portfolio_state.portfolio_cash, (int, float))
+        or not math.isfinite(portfolio_state.portfolio_cash)
+        or portfolio_state.portfolio_cash < 0
+        or isinstance(portfolio_state.gross_exposure, bool)
+        or not isinstance(portfolio_state.gross_exposure, (int, float))
+        or not math.isfinite(portfolio_state.gross_exposure)
+        or portfolio_state.gross_exposure < 0
+        or isinstance(portfolio_state.open_risk_amount, bool)
+        or not isinstance(portfolio_state.open_risk_amount, (int, float))
+        or not math.isfinite(portfolio_state.open_risk_amount)
+        or portfolio_state.open_risk_amount < 0
+    ):
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=cand_side,
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_INVALID_PORTFOLIO_RISK_STATE.value,),
+        )
+
     cfg = config or RiskConfig()
     entry_price = candidate_sizing.stop_levels.entry_price
     stop_distance = candidate_sizing.stop_levels.stop_distance
     current_reasons = list(candidate_sizing.reasons)
 
-    # 3. Portfolio Valuation Completeness Check
+    # 4. Portfolio Valuation Completeness Check
     if not portfolio_state.valuation_complete:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
@@ -240,7 +292,7 @@ def validate_new_position_risk(
             reasons=(RiskReason.BLOCK_PORTFOLIO_VALUATION_INCOMPLETE.value,),
         )
 
-    # 4. Daily Loss Baseline Availability Check
+    # 5. Daily Loss Baseline Availability Check
     if not portfolio_state.daily_loss_available:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
@@ -253,7 +305,7 @@ def validate_new_position_risk(
             reasons=(RiskReason.BLOCK_DAILY_BASELINE_UNAVAILABLE.value,),
         )
 
-    # 5. Daily Loss Limit Kill Switch
+    # 6. Daily Loss Limit Kill Switch
     if portfolio_state.daily_loss_pct >= cfg.max_daily_loss_pct:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
@@ -266,7 +318,7 @@ def validate_new_position_risk(
             reasons=(RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,),
         )
 
-    # 6. Active Position Open Risk Completeness Check
+    # 7. Active Position Open Risk Completeness Check
     if not portfolio_state.open_risk_complete:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
@@ -285,7 +337,42 @@ def validate_new_position_risk(
     current_risk_amount = candidate_sizing.risk_amount
     current_decision = candidate_sizing.decision
 
-    # 7. Gross Exposure Cap
+    # 8. Current Available Cash & Max Allocation Revalidation
+    cash_ceiling = (
+        portfolio_state.portfolio_cash
+        if cfg.max_allocation_per_trade is None
+        else min(portfolio_state.portfolio_cash, cfg.max_allocation_per_trade)
+    )
+
+    if cash_ceiling <= 0.0 or math.isclose(cash_ceiling, 0.0):
+        return PositionSizingResult(
+            decision=RiskDecision.BLOCK,
+            amount=0.0,
+            margin=0.0,
+            side=cand_side,
+            stop_levels=candidate_sizing.stop_levels,
+            risk_amount=0.0,
+            risk_pct=0.0,
+            reasons=(RiskReason.BLOCK_INSUFFICIENT_CASH.value,),
+        )
+
+    if current_margin > cash_ceiling:
+        current_margin = cash_ceiling
+        current_amount = current_margin / entry_price
+        current_risk_amount = current_amount * stop_distance
+        current_decision = RiskDecision.REDUCE
+        reason = (
+            RiskReason.REDUCED_BY_MAX_ALLOCATION.value
+            if (
+                cfg.max_allocation_per_trade is not None
+                and cfg.max_allocation_per_trade < portfolio_state.portfolio_cash
+                and candidate_sizing.margin > cfg.max_allocation_per_trade
+            )
+            else RiskReason.REDUCED_BY_AVAILABLE_CASH.value
+        )
+        current_reasons = [reason]
+
+    # 9. Gross Exposure Cap
     max_gross_allowed = portfolio_state.total_equity * (cfg.max_gross_exposure_pct / 100.0)
     available_gross = max(0.0, max_gross_allowed - portfolio_state.gross_exposure)
 
@@ -308,7 +395,7 @@ def validate_new_position_risk(
         current_decision = RiskDecision.REDUCE
         current_reasons = [RiskReason.REDUCED_BY_EXPOSURE_CAP.value]
 
-    # 8. Portfolio Open Risk Cap
+    # 10. Portfolio Open Risk Cap
     max_risk_allowed = portfolio_state.total_equity * (cfg.max_portfolio_risk_pct / 100.0)
     available_risk = max(0.0, max_risk_allowed - portfolio_state.open_risk_amount)
 
@@ -331,7 +418,7 @@ def validate_new_position_risk(
         current_decision = RiskDecision.REDUCE
         current_reasons = [RiskReason.REDUCED_BY_PORTFOLIO_RISK_CAP.value]
 
-    # 9. Directional Exposure Limit
+    # 11. Directional Exposure Limit
     proposed_long = portfolio_state.long_exposure + (current_margin if cand_side == "LONG" else 0.0)
     proposed_short = portfolio_state.short_exposure + (current_margin if cand_side == "SHORT" else 0.0)
     proposed_net = abs(proposed_long - proposed_short)

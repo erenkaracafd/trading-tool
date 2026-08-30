@@ -47,22 +47,31 @@ def calculate_atr_stop_levels(
     clamped_max = raw_distance > max_distance
 
     stop_distance = max(min_distance, min(raw_distance, max_distance))
-    take_profit_distance = stop_distance * take_profit_multiplier
+    theoretical_tp_distance = stop_distance * take_profit_multiplier
 
     if side == "LONG":
         stop_loss_price = max(0.0, entry_price - stop_distance)
-        take_profit_price = entry_price + take_profit_distance
+        take_profit_price = entry_price + theoretical_tp_distance
         if stop_loss_price > entry_price:
             raise ValueError(f"Invalid LONG stop geometry: stop {stop_loss_price} > entry {entry_price}")
+        take_profit_distance = theoretical_tp_distance
+        take_profit_pct = (take_profit_distance / entry_price) * 100.0
     else:  # SHORT
         stop_loss_price = entry_price + stop_distance
-        take_profit_price = max(0.0, entry_price - take_profit_distance)
         if stop_loss_price < entry_price:
             raise ValueError(f"Invalid SHORT stop geometry: stop {stop_loss_price} < entry {entry_price}")
+        raw_tp_price = entry_price - theoretical_tp_distance
+        if raw_tp_price < 0.0:
+            take_profit_price = 0.0
+            take_profit_distance = entry_price
+            take_profit_pct = 100.0
+        else:
+            take_profit_price = raw_tp_price
+            take_profit_distance = theoretical_tp_distance
+            take_profit_pct = (take_profit_distance / entry_price) * 100.0
 
     risk_reward_ratio = (take_profit_distance / stop_distance) if stop_distance > 0 else 0.0
     stop_distance_pct = (stop_distance / entry_price) * 100.0
-    take_profit_pct = (take_profit_distance / entry_price) * 100.0
 
     return StopLevels(
         entry_price=entry_price,

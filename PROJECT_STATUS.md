@@ -1,8 +1,8 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-30
-**Base commit:** `main` at `8e51804` after PR #97 merged issue #96
-(Phase 2D2 portfolio risk constraints). Phase 2B1 (issue #42), Phase 2B2
+**Base commit:** `main` at `dec0b9b` after PR #99 merged issue #98
+(Phase 2D2 hardening). Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
 Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
@@ -14,18 +14,18 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
-hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), and Phase
-2D2 portfolio constraints (issue #96) are merged.
-Phase 2D2 hardening (issue #98) is implemented by the current `issue-98-phase-2d2-hardening` branch.
+hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
+portfolio constraints (issue #96), and Phase 2D2 broad hardening (issue #98) are merged.
+Phase 2D2 final integrity (issue #100) is implemented by the current `issue-100-phase-2d2-final-integrity` branch.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured post-change issue #98 baseline: focused risk suite **83 tests
+- Measured post-change issue #100 baseline: focused risk suite **106 tests
   passing**, focused scanner suite **34 tests passing**, focused CLI suite
   **160 tests passing**, focused Streamlit suite **139 tests passing**, and full
-  offline/deterministic suite **1999 tests passing** in the project-local venv.
-  The preceding merged-main baseline was **1957 tests passing**.
+  offline/deterministic suite **2022 tests passing** in the project-local venv.
+  The preceding merged-main baseline was **1999 tests passing**.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -684,6 +684,25 @@ Scope is **deterministic accounting consistency, exact open position stop risk, 
   * Evaluates multi-constraint sizing consistently under the most restrictive binding cap.
 - Measured post-change baseline: focused risk suite **83 tests passing**, focused scanner suite **34 tests passing**,
   focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **1999 tests passing**.
+  Protected `trades.json` retains the exact SHA-256 recorded above.
+
+## Phase 2D2 Final Integrity — Metadata Identity, Cash Revalidation & Strict Daily Flows (issue #100)
+
+Implemented on the `issue-100-phase-2d2-final-integrity` branch (issue #100).
+Scope is **metadata cross-checking, available-cash revalidation, take-profit geometry consistency, and numeric state integrity** (ARCHITECTURE.md §19):
+
+- `trade_tool/risk/models.py`:
+  * Added construction-time fail-closed validation on `OpenPositionRiskInput`, `StopLevels`, and `PortfolioRiskState`.
+  * Added reason code: `BLOCK_INVALID_PORTFOLIO_RISK_STATE`.
+- `trade_tool/risk/sizing.py`:
+  * When SHORT take-profit hits `0.0`, recomputed actual achievable take-profit distance, percentage ($100\%$), and $R:R$ ($entry / stop\_distance$) consistently in `StopLevels`.
+- `trade_tool/risk/portfolio.py`:
+  * Enforced strict finite numerical validation on `net_external_cashflow_today` (rejects NaN, inf, bool, and str with deterministic `ValueError`).
+  * Enforced exact identity and side match between `OpenPositionRiskInput` and active portfolio positions (`dict_key == risk_input.symbol == pos.symbol` and `risk_input.side == pos.position_side`). Rejects duplicates in lists with `ValueError`.
+  * Revalidated current available cash in `validate_new_position_risk` before multi-cap constraint evaluation.
+  * Added fail-closed `BLOCK_INVALID_PORTFOLIO_RISK_STATE` check at beginning of validator.
+- Measured post-change baseline: focused risk suite **106 tests passing**, focused scanner suite **34 tests passing**,
+  focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **2022 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
 - Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
   is a documented deviation from the original scorecard).

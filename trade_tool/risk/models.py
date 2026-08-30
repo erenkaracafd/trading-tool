@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
+
+from trade_tool.config import VALID_SIDES
 
 
 class RiskDecision(str, Enum):
@@ -35,6 +38,7 @@ class RiskReason(str, Enum):
     BLOCK_GROSS_EXPOSURE_EXCEEDED = "BLOCK_GROSS_EXPOSURE_EXCEEDED"
     BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED = "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED"
     BLOCK_SIDE_MISMATCH = "BLOCK_SIDE_MISMATCH"
+    BLOCK_INVALID_PORTFOLIO_RISK_STATE = "BLOCK_INVALID_PORTFOLIO_RISK_STATE"
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,20 @@ class StopLevels:
     take_profit_pct: float
     clamped_min: bool = False
     clamped_max: bool = False
+
+    def __post_init__(self) -> None:
+        for name, val in [
+            ("entry_price", self.entry_price),
+            ("stop_loss_price", self.stop_loss_price),
+            ("take_profit_price", self.take_profit_price),
+            ("stop_distance", self.stop_distance),
+            ("take_profit_distance", self.take_profit_distance),
+            ("risk_reward_ratio", self.risk_reward_ratio),
+            ("stop_distance_pct", self.stop_distance_pct),
+            ("take_profit_pct", self.take_profit_pct),
+        ]:
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+                raise ValueError(f"{name} must be a non-negative finite number, got {val!r}")
 
     def to_dict(self) -> dict:
         return {
@@ -93,10 +111,23 @@ class PositionSizingResult:
 
 @dataclass(frozen=True)
 class OpenPositionRiskInput:
-    """Explicit risk parameters for an active open position."""
+    """Explicit, strictly validated risk parameters for an active open position."""
     symbol: str
     side: str
     stop_loss_price: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
+            raise ValueError(f"symbol must be a non-empty string, got {self.symbol!r}")
+        if self.side not in VALID_SIDES:
+            raise ValueError(f"side must be one of {VALID_SIDES}, got {self.side!r}")
+        if (
+            isinstance(self.stop_loss_price, bool)
+            or not isinstance(self.stop_loss_price, (int, float))
+            or not math.isfinite(self.stop_loss_price)
+            or self.stop_loss_price <= 0
+        ):
+            raise ValueError(f"stop_loss_price must be a positive finite number, got {self.stop_loss_price!r}")
 
     def to_dict(self) -> dict:
         return {
@@ -128,6 +159,24 @@ class PortfolioRiskState:
     gross_exposure: float
     net_exposure: float
     active_position_count: int
+
+    def __post_init__(self) -> None:
+        for name, val in [
+            ("portfolio_cash", self.portfolio_cash),
+            ("total_equity", self.total_equity),
+            ("open_margin", self.open_margin),
+            ("open_risk_amount", self.open_risk_amount),
+            ("open_risk_pct", self.open_risk_pct),
+            ("daily_loss_pct", self.daily_loss_pct),
+            ("daily_realized_pnl", self.daily_realized_pnl),
+            ("current_unrealized_pnl", self.current_unrealized_pnl),
+            ("long_exposure", self.long_exposure),
+            ("short_exposure", self.short_exposure),
+            ("gross_exposure", self.gross_exposure),
+            ("net_exposure", self.net_exposure),
+        ]:
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError(f"{name} must be a finite number, got {val!r}")
 
     def to_dict(self) -> dict:
         return {
