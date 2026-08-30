@@ -182,3 +182,48 @@ class DecisionRecord:
             risk_result=risk_result,
             metadata=dict(d.get("metadata", {})),
         )
+
+
+@dataclass(frozen=True)
+class PlannedDecision:
+    """A fully evaluated decision candidate with its outcome and execution sizing."""
+
+    candidate: DecisionCandidate
+    record: DecisionRecord
+    sizing_result: Optional[PositionSizingResult] = None
+    approved: bool = False
+    allocated_margin: float = 0.0
+    allocated_amount: float = 0.0
+    stop_loss_price: Optional[float] = None
+    take_profit_price: Optional[float] = None
+
+    @property
+    def symbol(self) -> str:
+        return self.candidate.symbol
+
+    @property
+    def action(self) -> str:
+        return self.candidate.action
+
+
+@dataclass(frozen=True)
+class DecisionPlan:
+    """Complete batch execution plan produced by the DecisionEngine for an evaluation cycle."""
+
+    decisions: tuple[PlannedDecision, ...] = ()
+
+    @property
+    def approved_decisions(self) -> tuple[PlannedDecision, ...]:
+        return tuple(d for d in self.decisions if d.approved)
+
+    @property
+    def blocked_decisions(self) -> tuple[PlannedDecision, ...]:
+        return tuple(d for d in self.decisions if not d.approved)
+
+    @property
+    def total_count(self) -> int:
+        return len(self.decisions)
+
+    @property
+    def approved_count(self) -> int:
+        return len(self.approved_decisions)

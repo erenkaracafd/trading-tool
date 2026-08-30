@@ -4,15 +4,30 @@ Extracts and ranks actionable candidate opportunities across the universe
 prior to execution and portfolio allocation.
 """
 
-from __future__ import annotations
-
+from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
 
-from trade_tool.decision.models import CandidateType, DecisionCandidate
-from trade_tool.models import Portfolio
+from trade_tool.config import StrategyConfig
+from trade_tool.decision.models import (
+    CandidateType,
+    DecisionCandidate,
+    DecisionOutcome,
+    DecisionPlan,
+    DecisionRecord,
+    PlannedDecision,
+)
+from trade_tool.instruments import AssetClass
+from trade_tool.models import Portfolio, PositionRecord
+from trade_tool.risk.models import (
+    OpenPositionRiskInput,
+    PositionSizingResult,
+    RiskDecision,
+    RiskReason,
+)
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+
 
 
 class DecisionEngine:
@@ -175,6 +190,12 @@ class DecisionEngine:
             action = status.get("action")
             close_price = float(confirmed_row["close"])
 
+            meta: dict[str, Any] = {"signal_status": status}
+            for col in ("atr", "atr_14", "rsi", "macd", "sma200", "adx"):
+                if col in confirmed_row:
+                    meta[col] = float(confirmed_row[col])
+
+
             if action in ("CLOSE_LONG", "CLOSE_SHORT"):
                 candidates.append(
                     DecisionCandidate(
@@ -186,7 +207,7 @@ class DecisionEngine:
                         score=9000.0,
                         sentiment_score=sentiment_score,
                         market_data_fresh=is_fresh,
-                        metadata={"signal_status": status},
+                        metadata=meta,
                     )
                 )
             elif action == "OPEN_LONG":
@@ -201,7 +222,7 @@ class DecisionEngine:
                             score=score,
                             sentiment_score=sentiment_score,
                             market_data_fresh=is_fresh,
-                            metadata={"signal_status": status},
+                            metadata=meta,
                         )
                     )
             elif action == "OPEN_SHORT":
@@ -216,8 +237,289 @@ class DecisionEngine:
                             score=score,
                             sentiment_score=sentiment_score,
                             market_data_fresh=is_fresh,
-                            metadata={"signal_status": status},
+                            metadata=meta,
                         )
                     )
 
         return cls.sort_candidates(candidates)
+
+    @classmethod
+    def plan_decisions(
+        cls,
+        candidates: Sequence[DecisionCandidate],
+        portfolio: Portfolio,
+        *,
+        cfg: Optional[Any] = None,
+        risk_engine: Optional[Any] = None,
+        current_prices: Optional[Mapping[str, float]] = None,
+        starting_day_equity: Optional[float] = None,
+        net_external_cashflow_today: float = 0.0,
+        asset_class: Optional[Any] = None,
+        now: Optional[datetime] = None,
+    ) -> DecisionPlan:
+        """Evaluate sorted candidates against portfolio constraints and risk engine.
+
+        Maintains a working portfolio projection across candidates so that
+        exits free capacity and earlier approved entries consume cash/slots.
+        """
+        sorted_candidates = cls.sort_candidates(candidates)
+        working_cash = float(portfolio.cash)
+        working_positions = dict(portfolio.active_positions)
+        working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
+
+        max_concurrent = int(cfg.max_concurrent_positions) if cfg is not None else 4
+        allocation_per_trade = float(cfg.allocation_per_trade) if cfg is not None else 1000.0
+        live_prices = dict(current_prices or {})
+
+        eval_ts = (now or datetime.now(timezone.utc)).isoformat()
+        cycle_prefix = f"plan_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+
+        planned_decisions: list[PlannedDecision] = []
+
+        for idx, cand in enumerate(sorted_candidates, start=1):
+            cand_id = f"{cycle_prefix}_{idx:02d}_{cand.symbol}_{cand.action}"
+
+            # 1. Exits & Dynamic Stops: always prioritized, release cash/positions in projection
+            if cand.candidate_type in (CandidateType.DYNAMIC_STOP, CandidateType.EXIT_SIGNAL):
+                if cand.symbol in working_positions:
+                    pos = working_positions[cand.symbol]
+                    exit_price = cand.signal_price
+                    if pos.position_side == "LONG":
+                        pnl = (exit_price - pos.entry_price) * pos.amount
+                    else:
+                        pnl = (pos.entry_price - exit_price) * pos.amount
+                    working_cash += pos.margin + pnl
+                    del working_positions[cand.symbol]
+                    working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
+
+                    rec = DecisionRecord(
+                        decision_id=cand_id,
+                        timestamp=eval_ts,
+                        symbol=cand.symbol,
+                        action=cand.action,
+                        candidate_type=cand.candidate_type,
+                        outcome=DecisionOutcome.EXECUTED,
+                        reasons=(cand.action,),
+                        position_id=pos.position_id,
+                    )
+                    planned_decisions.append(
+                        PlannedDecision(candidate=cand, record=rec, approved=True)
+                    )
+                else:
+                    rec = DecisionRecord(
+                        decision_id=cand_id,
+                        timestamp=eval_ts,
+                        symbol=cand.symbol,
+                        action=cand.action,
+                        candidate_type=cand.candidate_type,
+                        outcome=DecisionOutcome.NO_ACTION,
+                        reasons=("NO_ACTIVE_POSITION",),
+                    )
+                    planned_decisions.append(
+                        PlannedDecision(candidate=cand, record=rec, approved=False)
+                    )
+                continue
+
+            # 2. Entry candidates: evaluate against working portfolio capacity and risk limits
+            side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"
+
+            if cand.symbol in working_positions:
+                rec = DecisionRecord(
+                    decision_id=cand_id,
+                    timestamp=eval_ts,
+                    symbol=cand.symbol,
+                    action=cand.action,
+                    candidate_type=cand.candidate_type,
+                    outcome=DecisionOutcome.NO_ACTION,
+                    reasons=("ALREADY_HOLDING_POSITION",),
+                )
+                planned_decisions.append(
+                    PlannedDecision(candidate=cand, record=rec, approved=False)
+                )
+                continue
+
+            if not cand.market_data_fresh:
+                rec = DecisionRecord(
+                    decision_id=cand_id,
+                    timestamp=eval_ts,
+                    symbol=cand.symbol,
+                    action=cand.action,
+                    candidate_type=cand.candidate_type,
+                    outcome=DecisionOutcome.BLOCKED_STALE,
+                    reasons=(RiskReason.BLOCK_STALE_MARKET_DATA.value,),
+                )
+                planned_decisions.append(
+                    PlannedDecision(candidate=cand, record=rec, approved=False)
+                )
+                continue
+
+            if len(working_positions) >= max_concurrent:
+                rec = DecisionRecord(
+                    decision_id=cand_id,
+                    timestamp=eval_ts,
+                    symbol=cand.symbol,
+                    action=cand.action,
+                    candidate_type=cand.candidate_type,
+                    outcome=DecisionOutcome.SKIPPED_CAPACITY,
+                    reasons=("BLOCK_MAX_CONCURRENT_POSITIONS",),
+                )
+                planned_decisions.append(
+                    PlannedDecision(candidate=cand, record=rec, approved=False)
+                )
+                continue
+
+            if risk_engine is not None:
+                missing_stops = False
+                active_open_risk = {}
+                for pos_sym, pos in working_positions.items():
+                    if pos.stop_loss_price is None:
+                        missing_stops = True
+                    else:
+                        active_open_risk[pos_sym] = OpenPositionRiskInput(
+                            symbol=pos.symbol,
+                            side=pos.position_side,
+                            stop_loss_price=pos.stop_loss_price,
+                        )
+                constructed_open_risk = None if missing_stops else active_open_risk
+
+                atr_val = cand.metadata.get("atr")
+                if atr_val is None or (isinstance(atr_val, float) and pd.isna(atr_val)):
+                    atr_val = cand.metadata.get("atr_14", 0.0)
+                atr = float(atr_val) if atr_val is not None and not (isinstance(atr_val, float) and pd.isna(atr_val)) else 0.0
+
+                sym_prices = dict(live_prices)
+                if cand.symbol not in sym_prices:
+                    sym_prices[cand.symbol] = cand.signal_price
+
+                sizing_result = risk_engine.evaluate_entry(
+                    symbol=cand.symbol,
+                    side=side,
+                    entry_price=cand.signal_price,
+                    atr=atr,
+                    portfolio=working_portfolio,
+                    current_prices=sym_prices,
+                    open_positions_risk=constructed_open_risk,
+                    starting_day_equity=starting_day_equity,
+                    net_external_cashflow_today=net_external_cashflow_today,
+                    asset_class=asset_class,
+                )
+
+                if (
+                    sizing_result.decision is RiskDecision.BLOCK
+                    or sizing_result.decision.value == "BLOCK"
+                    or sizing_result.amount <= 0
+                    or sizing_result.margin <= 0
+                ):
+                    rec = DecisionRecord(
+                        decision_id=cand_id,
+                        timestamp=eval_ts,
+                        symbol=cand.symbol,
+                        action=cand.action,
+                        candidate_type=cand.candidate_type,
+                        outcome=DecisionOutcome.BLOCKED_RISK,
+                        reasons=sizing_result.reasons,
+                        risk_result=sizing_result,
+                    )
+                    planned_decisions.append(
+                        PlannedDecision(
+                            candidate=cand,
+                            record=rec,
+                            sizing_result=sizing_result,
+                            approved=False,
+                        )
+                    )
+                else:
+                    sl = sizing_result.stop_levels.stop_loss_price if sizing_result.stop_levels else None
+                    tp = sizing_result.stop_levels.take_profit_price if sizing_result.stop_levels else None
+                    rec = DecisionRecord(
+                        decision_id=cand_id,
+                        timestamp=eval_ts,
+                        symbol=cand.symbol,
+                        action=cand.action,
+                        candidate_type=cand.candidate_type,
+                        outcome=DecisionOutcome.EXECUTED,
+                        reasons=sizing_result.reasons,
+                        risk_result=sizing_result,
+                    )
+                    planned_decisions.append(
+                        PlannedDecision(
+                            candidate=cand,
+                            record=rec,
+                            sizing_result=sizing_result,
+                            approved=True,
+                            allocated_margin=sizing_result.margin,
+                            allocated_amount=sizing_result.amount,
+                            stop_loss_price=sl,
+                            take_profit_price=tp,
+                        )
+                    )
+                    # Update working portfolio projection
+                    working_cash -= sizing_result.margin
+                    working_positions[cand.symbol] = PositionRecord(
+                        symbol=cand.symbol,
+                        position_side=side,
+                        amount=sizing_result.amount,
+                        entry_price=cand.signal_price,
+                        margin=sizing_result.margin,
+                        position_id=len(working_positions) + 1,
+                        entry_time=eval_ts,
+                        entry_rsi=float(cand.metadata.get("rsi", 0.0)),
+                        entry_macd=float(cand.metadata.get("macd", 0.0)),
+                        entry_sma200=float(cand.metadata.get("sma200", 0.0)),
+                        stop_loss_price=sl,
+                        take_profit_price=tp,
+                    )
+                    working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
+            else:
+                # Legacy risk-less mode
+                if working_cash < allocation_per_trade:
+                    rec = DecisionRecord(
+                        decision_id=cand_id,
+                        timestamp=eval_ts,
+                        symbol=cand.symbol,
+                        action=cand.action,
+                        candidate_type=cand.candidate_type,
+                        outcome=DecisionOutcome.BLOCKED_PORTFOLIO,
+                        reasons=(RiskReason.BLOCK_INSUFFICIENT_CASH.value,),
+                    )
+                    planned_decisions.append(
+                        PlannedDecision(candidate=cand, record=rec, approved=False)
+                    )
+                else:
+                    margin = allocation_per_trade
+                    amount = margin / cand.signal_price
+                    rec = DecisionRecord(
+                        decision_id=cand_id,
+                        timestamp=eval_ts,
+                        symbol=cand.symbol,
+                        action=cand.action,
+                        candidate_type=cand.candidate_type,
+                        outcome=DecisionOutcome.EXECUTED,
+                        reasons=("ALLOW",),
+                    )
+                    planned_decisions.append(
+                        PlannedDecision(
+                            candidate=cand,
+                            record=rec,
+                            approved=True,
+                            allocated_margin=margin,
+                            allocated_amount=amount,
+                        )
+                    )
+                    working_cash -= margin
+                    working_positions[cand.symbol] = PositionRecord(
+                        symbol=cand.symbol,
+                        position_side=side,
+                        amount=amount,
+                        entry_price=cand.signal_price,
+                        margin=margin,
+                        position_id=len(working_positions) + 1,
+                        entry_time=eval_ts,
+                        entry_rsi=float(cand.metadata.get("rsi", 0.0)),
+                        entry_macd=float(cand.metadata.get("macd", 0.0)),
+                        entry_sma200=float(cand.metadata.get("sma200", 0.0)),
+                    )
+                    working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
+
+
+        return DecisionPlan(decisions=tuple(planned_decisions))
