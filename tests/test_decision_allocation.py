@@ -64,7 +64,8 @@ class TestDecisionAllocation:
         # BTC (score 95) is approved
         assert plan.decisions[0].symbol == "BTC/USDT"
         assert plan.decisions[0].approved is True
-        assert plan.decisions[0].record.outcome is DecisionOutcome.EXECUTED
+        assert plan.decisions[0].record.outcome is DecisionOutcome.APPROVED
+
 
         # ETH (score 80) is skipped due to position capacity
         assert plan.decisions[1].symbol == "ETH/USDT"

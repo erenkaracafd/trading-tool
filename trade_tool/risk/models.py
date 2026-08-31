@@ -88,7 +88,11 @@ def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) ->
         RiskReason.BLOCK_GROSS_EXPOSURE_EXCEEDED.value,
         RiskReason.BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED.value,
         RiskReason.BLOCK_STALE_MARKET_DATA.value,
+        "BLOCKED_SENTIMENT",
+        "SENTIMENT_REJECTED",
+        "SENTIMENT_VETO",
     }
+
     reason_set = set(reasons or ())
     if any(r in terminal_reasons for r in reason_set):
         return False
