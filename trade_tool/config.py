@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Mapping, Optional
+
 
 
 # ---------------------------------------------------------------------------
@@ -30,6 +31,83 @@ class StrategyConfig:
     sentiment_reject_threshold: float = 0.2   # |score| beyond this blocks an entry against it
     sentiment_fng_weight: float = 0.6          # weight of the global Fear & Greed Index
     sentiment_news_weight: float = 0.4          # weight of asset-specific news headline scoring
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize complete strategy configuration to a dictionary."""
+        return {
+            "rsi_period": self.rsi_period,
+            "rsi_oversold": self.rsi_oversold,
+            "rsi_overbought": self.rsi_overbought,
+            "macd_fast": self.macd_fast,
+            "macd_slow": self.macd_slow,
+            "macd_signal": self.macd_signal,
+            "sma_period": self.sma_period,
+            "stop_loss_pct": self.stop_loss_pct,
+            "take_profit_pct": self.take_profit_pct,
+            "initial_cash": self.initial_cash,
+            "max_concurrent_positions": self.max_concurrent_positions,
+            "allocation_per_trade": self.allocation_per_trade,
+            "enable_sentiment_filter": self.enable_sentiment_filter,
+            "sentiment_reject_threshold": self.sentiment_reject_threshold,
+            "sentiment_fng_weight": self.sentiment_fng_weight,
+            "sentiment_news_weight": self.sentiment_news_weight,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StrategyConfig:
+        """Strictly deserialize and validate strategy configuration from a dictionary."""
+        if not isinstance(data, (dict, Mapping)):
+            raise ValueError(f"Expected mapping for StrategyConfig, got {type(data).__name__}")
+
+        def _get_int(key: str, default: int, min_val: int = 1) -> int:
+            if key not in data:
+                return default
+            val = data[key]
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(f"StrategyConfig.{key} must be an integer, got {val!r}")
+            if val < min_val:
+                raise ValueError(f"StrategyConfig.{key} must be >= {min_val}, got {val}")
+            return val
+
+        def _get_float(key: str, default: float, min_val: Optional[float] = 0.0) -> float:
+            import math
+            if key not in data:
+                return default
+            val = data[key]
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError(f"StrategyConfig.{key} must be a finite number, got {val!r}")
+            f_val = float(val)
+            if min_val is not None and f_val < min_val:
+                raise ValueError(f"StrategyConfig.{key} must be >= {min_val}, got {f_val}")
+            return f_val
+
+        def _get_bool(key: str, default: bool) -> bool:
+            if key not in data:
+                return default
+            val = data[key]
+            if not isinstance(val, bool):
+                raise ValueError(f"StrategyConfig.{key} must be a boolean, got {val!r}")
+            return val
+
+        return cls(
+            rsi_period=_get_int("rsi_period", 14),
+            rsi_oversold=_get_float("rsi_oversold", 35.0),
+            rsi_overbought=_get_float("rsi_overbought", 70.0),
+            macd_fast=_get_int("macd_fast", 12),
+            macd_slow=_get_int("macd_slow", 26),
+            macd_signal=_get_int("macd_signal", 9),
+            sma_period=_get_int("sma_period", 200),
+            stop_loss_pct=_get_float("stop_loss_pct", 2.0),
+            take_profit_pct=_get_float("take_profit_pct", 5.0),
+            initial_cash=_get_float("initial_cash", 1000.0, min_val=0.0),
+            max_concurrent_positions=_get_int("max_concurrent_positions", 4, min_val=1),
+            allocation_per_trade=_get_float("allocation_per_trade", 250.0, min_val=0.0),
+            enable_sentiment_filter=_get_bool("enable_sentiment_filter", True),
+            sentiment_reject_threshold=_get_float("sentiment_reject_threshold", 0.2),
+            sentiment_fng_weight=_get_float("sentiment_fng_weight", 0.6),
+            sentiment_news_weight=_get_float("sentiment_news_weight", 0.4),
+        )
+
 
 
 # ---------------------------------------------------------------------------

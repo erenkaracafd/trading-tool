@@ -233,3 +233,115 @@ class TestDecisionAuditStore:
         store = DecisionAuditStore(str(audit_file))
         with pytest.raises(TypeError, match="Expected DecisionPlan"):
             store.record_decision_plan({"not": "a plan"})  # type: ignore
+
+    def test_loaded_audit_rejects_final_approved(self, tmp_path):
+        audit_file = tmp_path / "audit.jsonl"
+        cand = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T12:00:00Z")
+        rec_approved = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.APPROVED)
+        plan = DecisionPlan((PlannedDecision(cand, rec_approved, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+        snap = DecisionReplaySnapshot((cand,), Portfolio(cash=1000.0), {"BTC/USDT": 100.0}, {"max_concurrent_positions": 2}, cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+
+        bad_audit_dict = {
+            "schema_version": 1,
+            "replay_snapshot": snap.to_dict(),
+            "planned_plan": plan.to_dict(),
+            "final_plan": plan.to_dict(),  # Contains final APPROVED
+        }
+        audit_file.write_text(json.dumps(bad_audit_dict) + "\n", encoding="utf-8")
+        store = DecisionAuditStore(str(audit_file))
+        with pytest.raises(DecisionAuditError, match="Outcome is still pre-execution APPROVED"):
+            store.load_cycle_audits()
+
+    def test_loaded_audit_rejects_executed_missing_ids(self, tmp_path):
+        audit_file = tmp_path / "audit.jsonl"
+        cand = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T12:00:00Z")
+        rec_planned = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.APPROVED)
+        planned_plan = DecisionPlan((PlannedDecision(cand, rec_planned, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+        rec_final = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.EXECUTED, trade_id=None, position_id=1)
+        final_plan = DecisionPlan((PlannedDecision(cand, rec_final, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+        snap = DecisionReplaySnapshot((cand,), Portfolio(cash=1000.0), {"BTC/USDT": 100.0}, {"max_concurrent_positions": 2}, cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+
+        bad_audit_dict = {
+            "schema_version": 1,
+            "replay_snapshot": snap.to_dict(),
+            "planned_plan": planned_plan.to_dict(),
+            "final_plan": final_plan.to_dict(),
+        }
+        audit_file.write_text(json.dumps(bad_audit_dict) + "\n", encoding="utf-8")
+        store = DecisionAuditStore(str(audit_file))
+        with pytest.raises(DecisionAuditError, match="Outcome is EXECUTED but trade_id"):
+            store.load_cycle_audits()
+
+    def test_loaded_audit_rejects_mismatched_cycle_id(self, tmp_path):
+        audit_file = tmp_path / "audit.jsonl"
+        cand = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T12:00:00Z")
+        rec_planned = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.APPROVED)
+        planned_plan = DecisionPlan((PlannedDecision(cand, rec_planned, approved=True),), cycle_id="cycle_AAA", timestamp="2026-08-31T12:00:00Z")
+        rec_final = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.EXECUTED, trade_id=1, position_id=1)
+        final_plan = DecisionPlan((PlannedDecision(cand, rec_final, approved=True),), cycle_id="cycle_BBB", timestamp="2026-08-31T12:00:00Z")
+        snap = DecisionReplaySnapshot((cand,), Portfolio(cash=1000.0), {"BTC/USDT": 100.0}, {"max_concurrent_positions": 2}, cycle_id="cycle_AAA", timestamp="2026-08-31T12:00:00Z")
+
+        bad_audit_dict = {
+            "schema_version": 1,
+            "replay_snapshot": snap.to_dict(),
+            "planned_plan": planned_plan.to_dict(),
+            "final_plan": final_plan.to_dict(),
+        }
+        audit_file.write_text(json.dumps(bad_audit_dict) + "\n", encoding="utf-8")
+        store = DecisionAuditStore(str(audit_file))
+        with pytest.raises(ValueError, match="Cycle ID mismatch"):
+            store.load_cycle_audits()
+
+    def test_loaded_audit_rejects_mismatched_timestamp(self, tmp_path):
+        audit_file = tmp_path / "audit.jsonl"
+        cand = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T12:00:00Z")
+        rec_planned = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.APPROVED)
+        planned_plan = DecisionPlan((PlannedDecision(cand, rec_planned, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+        rec_final = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:05:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.EXECUTED, trade_id=1, position_id=1)
+        final_plan = DecisionPlan((PlannedDecision(cand, rec_final, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:05:00Z")
+        snap = DecisionReplaySnapshot((cand,), Portfolio(cash=1000.0), {"BTC/USDT": 100.0}, {"max_concurrent_positions": 2}, cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+
+        bad_audit_dict = {
+            "schema_version": 1,
+            "replay_snapshot": snap.to_dict(),
+            "planned_plan": planned_plan.to_dict(),
+            "final_plan": final_plan.to_dict(),
+        }
+        audit_file.write_text(json.dumps(bad_audit_dict) + "\n", encoding="utf-8")
+        store = DecisionAuditStore(str(audit_file))
+        with pytest.raises(ValueError, match="Timestamp mismatch"):
+            store.load_cycle_audits()
+
+    def test_loaded_audit_rejects_mismatched_decision_identity(self, tmp_path):
+        audit_file = tmp_path / "audit.jsonl"
+        cand1 = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T12:00:00Z")
+        cand2 = DecisionCandidate("ETH/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 50.0, "2026-08-31T12:00:00Z")
+        rec_planned = DecisionRecord("c1_01_BTC/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.APPROVED)
+        planned_plan = DecisionPlan((PlannedDecision(cand1, rec_planned, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+        rec_final = DecisionRecord("c1_01_ETH/USDT_OPEN_LONG", "2026-08-31T12:00:00Z", "ETH/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.EXECUTED, trade_id=1, position_id=1)
+        final_plan = DecisionPlan((PlannedDecision(cand2, rec_final, approved=True),), cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+        snap = DecisionReplaySnapshot((cand1,), Portfolio(cash=1000.0), {"BTC/USDT": 100.0}, {"max_concurrent_positions": 2}, cycle_id="c1", timestamp="2026-08-31T12:00:00Z")
+
+        bad_audit_dict = {
+            "schema_version": 1,
+            "replay_snapshot": snap.to_dict(),
+            "planned_plan": planned_plan.to_dict(),
+            "final_plan": final_plan.to_dict(),
+        }
+        audit_file.write_text(json.dumps(bad_audit_dict) + "\n", encoding="utf-8")
+        store = DecisionAuditStore(str(audit_file))
+        with pytest.raises(ValueError, match="Decision ID mismatch|Decision symbol mismatch"):
+            store.load_cycle_audits()
+
+    def test_fsync_failure_raises_decision_audit_error(self, tmp_path, monkeypatch):
+        import os
+        def mock_fsync(fd):
+            raise OSError("Fsync disk write error")
+        monkeypatch.setattr(os, "fsync", mock_fsync)
+
+        audit_file = tmp_path / "audit.jsonl"
+        store = DecisionAuditStore(str(audit_file))
+        plan = _sample_plan("cycle_fsync_err")
+
+        with pytest.raises(DecisionAuditError, match="Fsync disk write error"):
+            store.record_decision_plan(plan)

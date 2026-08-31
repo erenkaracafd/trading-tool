@@ -520,6 +520,7 @@ def evaluate_and_trade_all(
         risk_engine=risk_engine,
         current_prices=live_prices,
         starting_day_equity=starting_baseline,
+        net_external_cashflow_today=net_external_cashflow_today,
     )
 
     # Replay Snapshot capturing exact inputs at the planning boundary
@@ -527,24 +528,14 @@ def evaluate_and_trade_all(
         candidates=tuple(candidates),
         portfolio=portfolio_snapshot,
         current_prices=dict(live_prices),
-        config={
-            "max_concurrent_positions": executor.cfg.max_concurrent_positions,
-            "allocation_per_trade": executor.cfg.allocation_per_trade,
-            "stop_loss_pct": executor.cfg.stop_loss_pct,
-            "take_profit_pct": executor.cfg.take_profit_pct,
-            "enable_sentiment_filter": executor.cfg.enable_sentiment_filter,
-            "sentiment_reject_threshold": executor.cfg.sentiment_reject_threshold,
-        },
-        risk_config={
-            "max_portfolio_risk_pct": risk_engine.cfg.max_portfolio_risk_pct,
-            "risk_per_trade_pct": risk_engine.cfg.risk_per_trade_pct,
-            "daily_loss_limit_pct": risk_engine.cfg.daily_loss_limit_pct,
-        } if risk_engine is not None and hasattr(risk_engine, "cfg") else None,
+        config=executor.cfg.to_dict(),
+        risk_config=risk_engine.config.to_dict() if risk_engine is not None and hasattr(risk_engine, "config") else None,
         starting_day_equity=starting_baseline,
-        net_external_cashflow_today=net_external_cashflow_today,
+        net_external_cashflow_today=float(net_external_cashflow_today),
         cycle_id=plan.cycle_id,
         timestamp=plan.timestamp,
     )
+
 
 
     executed: list[TradeRecord] = []
@@ -697,9 +688,12 @@ def evaluate_and_trade_all(
                     sentiment_score=cand.sentiment_score,
                     risk_engine=risk_engine,
                     current_prices=live_prices,
+                    starting_day_equity=starting_baseline,
+                    net_external_cashflow_today=net_external_cashflow_today,
                     asset_class=cand.asset_class,
                     market_data_fresh=active_freshness,
                 )
+
                 if trade is not None:
                     executor.last_processed_ts[symbol] = confirmed_ts
                     executor._save()

@@ -81,10 +81,7 @@ class DecisionAuditStore:
                 with open(self.audit_path, "a", encoding="utf-8") as f:
                     f.write(line + "\n")
                     f.flush()
-                    try:
-                        os.fsync(f.fileno())
-                    except (AttributeError, OSError):
-                        pass
+                    os.fsync(f.fileno())
         except Exception as exc:
             if isinstance(exc, (TypeError, ValueError, DecisionAuditError)):
                 raise
@@ -101,8 +98,8 @@ class DecisionAuditStore:
     ) -> None:
         """Persist a final reconciled DecisionPlan as a validated audit record.
 
-        If replay_snapshot or planned_plan are provided, records a full DecisionCycleAudit.
-        Otherwise wraps the final plan in a self-contained DecisionCycleAudit record.
+        If replay_snapshot and planned_plan are provided, records a full DecisionCycleAudit.
+        Otherwise writes a legacy bare DecisionPlan record for test/caller compatibility.
         """
         if not isinstance(final_plan, DecisionPlan):
             raise TypeError(f"Expected DecisionPlan instance, got {type(final_plan).__name__}")
@@ -118,7 +115,7 @@ class DecisionAuditStore:
             self.record_cycle_audit(cycle_audit)
             return
 
-        # Direct final plan recording fallback (supports backwards compatibility while enforcing durability)
+        # Direct legacy final plan recording fallback (enforces durability and truth validation)
         try:
             payload = final_plan.to_dict()
             line = json.dumps(payload, ensure_ascii=False)
@@ -128,10 +125,7 @@ class DecisionAuditStore:
                 with open(self.audit_path, "a", encoding="utf-8") as f:
                     f.write(line + "\n")
                     f.flush()
-                    try:
-                        os.fsync(f.fileno())
-                    except (AttributeError, OSError):
-                        pass
+                    os.fsync(f.fileno())
         except Exception as exc:
             if isinstance(exc, (TypeError, ValueError, DecisionAuditError)):
                 raise
@@ -166,21 +160,13 @@ class DecisionAuditStore:
                     if "replay_snapshot" in data:
                         audits.append(DecisionCycleAudit.from_dict(data))
                     else:
-                        # Legacy/single plan record format: wrap into dummy planned/final
-                        plan = DecisionPlan.from_dict(data)
-                        dummy_snapshot = DecisionReplaySnapshot(
-                            candidates=tuple(d.candidate for d in plan.decisions),
-                            portfolio=plan.decisions[0].candidate.metadata.get("portfolio")
-                            if plan.decisions and "portfolio" in plan.decisions[0].candidate.metadata
-                            else None,  # type: ignore[arg-type]
-                            current_prices={},
-                            config={},
-                            cycle_id=plan.cycle_id,
-                            timestamp=plan.timestamp,
-                        ) if False else None
-                        # Keep standard DecisionPlan compatibility
+                        raise ValueError(
+                            f"Line {line_idx} in {self.audit_path} is a legacy bare DecisionPlan, "
+                            f"not a complete DecisionCycleAudit record."
+                        )
 
         return audits
+
 
     def load_decision_plans(self) -> list[DecisionPlan]:
         """Load all persisted final DecisionPlans in chronological order."""

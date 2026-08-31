@@ -240,7 +240,14 @@ class PositionSizingResult:
         if not isinstance(reasons_raw, (list, tuple)):
             raise ValueError(f"reasons must be list or tuple, got {type(reasons_raw).__name__}")
 
+        reasons_list = []
+        for r in reasons_raw:
+            if not isinstance(r, str) or not r.strip():
+                raise ValueError(f"PositionSizingResult reason must be non-empty string, got {r!r}")
+            reasons_list.append(r)
+
         return cls(
+
             decision=decision,
             amount=_check_risk_finite_float(d.get("amount"), "amount", min_val=0.0),  # type: ignore[arg-type]
             margin=_check_risk_finite_float(d.get("margin"), "margin", min_val=0.0),  # type: ignore[arg-type]
@@ -248,8 +255,9 @@ class PositionSizingResult:
             stop_levels=stop_levels,
             risk_amount=_check_risk_finite_float(d.get("risk_amount", 0.0), "risk_amount", min_val=0.0),  # type: ignore[arg-type]
             risk_pct=_check_risk_finite_float(d.get("risk_pct", 0.0), "risk_pct", min_val=0.0),  # type: ignore[arg-type]
-            reasons=tuple(str(r) for r in reasons_raw),
+            reasons=tuple(reasons_list),
         )
+
 
 
 

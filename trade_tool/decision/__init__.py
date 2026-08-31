@@ -24,6 +24,7 @@ from trade_tool.decision.models import (
     is_decision_attempt_retryable,
     map_failure_reasons_to_decision_outcome,
     map_reasons_to_decision_outcome,
+    replay_decision_snapshot,
 )
 
 __all__ = [
@@ -43,5 +44,6 @@ __all__ = [
     "is_decision_attempt_retryable",
     "map_failure_reasons_to_decision_outcome",
     "map_reasons_to_decision_outcome",
+    "replay_decision_snapshot",
     "validate_final_plan_for_audit",
 ]
