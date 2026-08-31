@@ -98,8 +98,8 @@ class TestDecisionDisplay:
         assert len(df) == 2
         assert list(df["Symbol"]) == ["BTC/USDT", "ETH/USDT"]
         assert list(df["Rank"]) == [1, 2]
-        assert df.iloc[0]["Status"] == "APPROVED"
-        assert "BLOCKED (SKIPPED_CAPACITY)" in df.iloc[1]["Status"]
+        assert df.iloc[0]["Status"] == "EXECUTED"
+        assert df.iloc[1]["Status"] == "SKIPPED_CAPACITY"
         assert "$1,000.00" in df.iloc[0]["Allocated Margin"]
         assert "BLOCK_MAX_CONCURRENT_POSITIONS" in df.iloc[1]["Reasons / Sizing"]
 
@@ -113,12 +113,13 @@ class TestDecisionDisplay:
         assert "Trade Tool — Decision Engine Audit & Execution Plan" in out
         assert "BTC/USDT" in out
         assert "ETH/USDT" in out
-        assert "APPROVED" in out
+        assert "EXECUTED" in out
         assert "SKIPPED_CAPACITY" in out
         assert "BLOCK_MAX_CONCURRENT_POSITIONS" in out
         assert "Total Evaluated: 2" in out
         assert "Approved: 1" in out
         assert "Blocked/Skipped: 1" in out
+
 
     def test_print_decision_plan_summary_none_safe(self):
         buf = io.StringIO()

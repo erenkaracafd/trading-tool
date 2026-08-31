@@ -95,7 +95,7 @@ def print_decision_plan_summary(plan: Optional[object], title: str = "Decision E
     for rank, d in enumerate(plan.decisions, start=1):
         cand = d.candidate
         type_str = cand.candidate_type.value if hasattr(cand.candidate_type, "value") else str(cand.candidate_type)
-        status_str = "APPROVED" if d.approved else str(d.record.outcome.value if hasattr(d.record.outcome, "value") else d.record.outcome)
+        status_str = str(d.record.outcome.value if hasattr(d.record.outcome, "value") else d.record.outcome)
         margin_str = f"${d.allocated_margin:,.2f}" if d.allocated_margin > 0 else "-"
         reasons_str = ", ".join(d.record.reasons) if d.record.reasons else "OK"
         if len(reasons_str) > 40:
@@ -105,7 +105,6 @@ def print_decision_plan_summary(plan: Optional[object], title: str = "Decision E
             f"{rank:<6}{cand.symbol:<12}{cand.action:<12}{type_str:<16}{cand.score:>8.1f}  "
             f"{status_str:<18}{margin_str:>12}  {reasons_str:<40}"
         )
-
 
     print("-" * 112)
     print(
@@ -135,7 +134,7 @@ def decision_plan_to_dataframe(plan: Optional[object]) -> pd.DataFrame:
     rows = []
     for rank, d in enumerate(plan.decisions, start=1):
         cand = d.candidate
-        status_txt = "APPROVED" if d.approved else f"BLOCKED ({d.record.outcome.value if hasattr(d.record.outcome, 'value') else d.record.outcome})"
+        status_txt = str(d.record.outcome.value if hasattr(d.record.outcome, "value") else d.record.outcome)
         reasons_txt = ", ".join(d.record.reasons) if d.record.reasons else "None"
         margin_txt = f"${d.allocated_margin:,.2f}" if d.allocated_margin > 0 else "-"
         amount_txt = f"{d.allocated_amount:.4f}" if d.allocated_amount > 0 else "-"
@@ -153,6 +152,7 @@ def decision_plan_to_dataframe(plan: Optional[object]) -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows)
+
 
 
 def print_eod_report_to_console(executor: TradeExecutor, data: dict[str, pd.DataFrame], cfg: StrategyConfig) -> None:

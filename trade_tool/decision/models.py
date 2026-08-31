@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 from typing import Any, Mapping, Optional
 
-from trade_tool.risk.models import PositionSizingResult
+from trade_tool.risk.models import AssetClass, PositionSizingResult
 
 
 class CandidateType(str, Enum):
@@ -23,8 +24,9 @@ class CandidateType(str, Enum):
 
 
 class DecisionOutcome(str, Enum):
-    """Authoritative outcome classification for a evaluated decision candidate."""
+    """Authoritative outcome classification for an evaluated decision candidate."""
 
+    APPROVED = "APPROVED"
     EXECUTED = "EXECUTED"
     BLOCKED_RISK = "BLOCKED_RISK"
     BLOCKED_PORTFOLIO = "BLOCKED_PORTFOLIO"
@@ -50,6 +52,8 @@ class DecisionCandidate:
     score: float = 0.0
     sentiment_score: Optional[float] = None
     market_data_fresh: Optional[bool] = None
+    canonical_id: Optional[str] = None
+    asset_class: Optional[AssetClass] = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -59,15 +63,34 @@ class DecisionCandidate:
             raise ValueError(f"candidate_type must be a CandidateType enum, got {self.candidate_type!r}")
         if not isinstance(self.action, str) or not self.action.strip():
             raise ValueError(f"action must be a non-empty string, got {self.action!r}")
-        if not isinstance(self.signal_price, (int, float)) or isinstance(self.signal_price, bool) or self.signal_price <= 0:
+        if (
+            not isinstance(self.signal_price, (int, float))
+            or isinstance(self.signal_price, bool)
+            or not math.isfinite(self.signal_price)
+            or self.signal_price <= 0
+        ):
             raise ValueError(f"signal_price must be a positive finite number, got {self.signal_price!r}")
         if not isinstance(self.confirmed_ts, str) or not self.confirmed_ts.strip():
             raise ValueError(f"confirmed_ts must be a non-empty string, got {self.confirmed_ts!r}")
-        if not isinstance(self.score, (int, float)) or isinstance(self.score, bool):
+        if (
+            not isinstance(self.score, (int, float))
+            or isinstance(self.score, bool)
+            or not math.isfinite(self.score)
+        ):
             raise ValueError(f"score must be a finite float, got {self.score!r}")
+        if self.sentiment_score is not None:
+            if (
+                not isinstance(self.sentiment_score, (int, float))
+                or isinstance(self.sentiment_score, bool)
+                or not math.isfinite(self.sentiment_score)
+            ):
+                raise ValueError(f"sentiment_score must be a finite float or None, got {self.sentiment_score!r}")
         if self.market_data_fresh is not None and not isinstance(self.market_data_fresh, bool):
             raise ValueError(f"market_data_fresh must be a bool or None, got {self.market_data_fresh!r}")
-
+        if self.canonical_id is not None and (not isinstance(self.canonical_id, str) or not self.canonical_id.strip()):
+            raise ValueError(f"canonical_id must be a non-empty string or None, got {self.canonical_id!r}")
+        if self.asset_class is not None and not isinstance(self.asset_class, AssetClass):
+            raise ValueError(f"asset_class must be an AssetClass enum or None, got {self.asset_class!r}")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -79,6 +102,8 @@ class DecisionCandidate:
             "score": float(self.score),
             "sentiment_score": self.sentiment_score,
             "market_data_fresh": self.market_data_fresh,
+            "canonical_id": self.canonical_id,
+            "asset_class": self.asset_class.value if self.asset_class is not None else None,
             "metadata": dict(self.metadata),
         }
 
@@ -90,6 +115,26 @@ class DecisionCandidate:
             if isinstance(candidate_type_raw, CandidateType)
             else CandidateType(str(candidate_type_raw))
         )
+
+        # Strict validation of market_data_fresh
+        if "market_data_fresh" in d and d["market_data_fresh"] is not None:
+            raw_fresh = d["market_data_fresh"]
+            if not isinstance(raw_fresh, bool):
+                raise ValueError(f"market_data_fresh must be a bool or None, got {type(raw_fresh).__name__} ({raw_fresh!r})")
+            market_data_fresh: Optional[bool] = raw_fresh
+        else:
+            market_data_fresh = None
+
+        asset_class_raw = d.get("asset_class")
+        if asset_class_raw is not None:
+            asset_class = (
+                asset_class_raw
+                if isinstance(asset_class_raw, AssetClass)
+                else AssetClass(str(asset_class_raw))
+            )
+        else:
+            asset_class = None
+
         return cls(
             symbol=str(d["symbol"]),
             candidate_type=candidate_type,
@@ -98,7 +143,9 @@ class DecisionCandidate:
             confirmed_ts=str(d["confirmed_ts"]),
             score=float(d.get("score", 0.0)),
             sentiment_score=float(d["sentiment_score"]) if d.get("sentiment_score") is not None else None,
-            market_data_fresh=bool(d.get("market_data_fresh", True)),
+            market_data_fresh=market_data_fresh,
+            canonical_id=str(d["canonical_id"]) if d.get("canonical_id") is not None else None,
+            asset_class=asset_class,
             metadata=dict(d.get("metadata", {})),
         )
 
@@ -206,12 +253,43 @@ class PlannedDecision:
     def action(self) -> str:
         return self.candidate.action
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "candidate": self.candidate.to_dict(),
+            "record": self.record.to_dict(),
+            "sizing_result": self.sizing_result.to_dict() if self.sizing_result is not None else None,
+            "approved": self.approved,
+            "allocated_margin": self.allocated_margin,
+            "allocated_amount": self.allocated_amount,
+            "stop_loss_price": self.stop_loss_price,
+            "take_profit_price": self.take_profit_price,
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> PlannedDecision:
+        candidate = DecisionCandidate.from_dict(d["candidate"])
+        record = DecisionRecord.from_dict(d["record"])
+        sizing_dict = d.get("sizing_result")
+        sizing_result = PositionSizingResult.from_dict(sizing_dict) if sizing_dict is not None else None
+        return cls(
+            candidate=candidate,
+            record=record,
+            sizing_result=sizing_result,
+            approved=bool(d.get("approved", False)),
+            allocated_margin=float(d.get("allocated_margin", 0.0)),
+            allocated_amount=float(d.get("allocated_amount", 0.0)),
+            stop_loss_price=float(d["stop_loss_price"]) if d.get("stop_loss_price") is not None else None,
+            take_profit_price=float(d["take_profit_price"]) if d.get("take_profit_price") is not None else None,
+        )
+
 
 @dataclass(frozen=True)
 class DecisionPlan:
     """Complete batch execution plan produced by the DecisionEngine for an evaluation cycle."""
 
     decisions: tuple[PlannedDecision, ...] = ()
+    cycle_id: Optional[str] = None
+    timestamp: Optional[str] = None
 
     @property
     def approved_decisions(self) -> tuple[PlannedDecision, ...]:
@@ -228,3 +306,19 @@ class DecisionPlan:
     @property
     def approved_count(self) -> int:
         return len(self.approved_decisions)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "cycle_id": self.cycle_id,
+            "timestamp": self.timestamp,
+            "decisions": [d.to_dict() for d in self.decisions],
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> DecisionPlan:
+        decisions_list = d.get("decisions", [])
+        return cls(
+            decisions=tuple(PlannedDecision.from_dict(item) for item in decisions_list),
+            cycle_id=str(d["cycle_id"]) if d.get("cycle_id") is not None else None,
+            timestamp=str(d["timestamp"]) if d.get("timestamp") is not None else None,
+        )

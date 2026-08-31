@@ -21,7 +21,15 @@ from trade_tool.instruments import (
     MarketType,
     Timeframe,
 )
-from trade_tool.decision import CandidateType, DecisionEngine
+from trade_tool.decision import (
+    CandidateType,
+    DecisionAuditStore,
+    DecisionEngine,
+    DecisionOutcome,
+    DecisionPlan,
+    DecisionRecord,
+    PlannedDecision,
+)
 from trade_tool.market_data import DataFetcher
 from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.service import MarketDataService
@@ -454,9 +462,6 @@ def evaluate_and_trade_symbol(
 
 
 # ---------------------------------------------------------------------------
-# Full-watchlist evaluation
-# ---------------------------------------------------------------------------
-
 def evaluate_and_trade_all(
     data,
     executor: TradeExecutor,
@@ -465,6 +470,7 @@ def evaluate_and_trade_all(
     timeframe: str = "1h",
     freshness_by_symbol: Optional[dict[str, bool]] = None,
     scanner_scores: Optional[dict[str, float]] = None,
+    audit_store: Optional[DecisionAuditStore] = None,
 ) -> list[TradeRecord]:
     """Run deterministic decision engine and execution across the whole watchlist.
 
@@ -472,8 +478,11 @@ def evaluate_and_trade_all(
     2. Deterministic execution planning: dynamic stops and exits release cash/positions
        in a working projection; entry candidates are evaluated in strict score order.
     3. Sequential execution of approved trades via TradeExecutor.
-    4. Exact retry/persistence tracking: executed trades and terminal blocks advance
+    4. Post-execution reconciliation: final DecisionPlan records actual runtime outcomes,
+       trade IDs, and position IDs.
+    5. Exact retry/persistence tracking: executed trades and terminal blocks advance
        last_processed_ts; retryable blocks remain retryable on the same closed candle.
+    6. Durable audit persistence of the final reconciled DecisionPlan.
     """
     if not data:
         return []
@@ -482,6 +491,7 @@ def evaluate_and_trade_all(
     candidates = DecisionEngine.extract_candidates(
         data,
         executor.portfolio,
+        cfg=executor.cfg,
         sentiment_data=sentiment_data,
         freshness_by_symbol=freshness_by_symbol,
         last_processed_ts=executor.last_processed_ts,
@@ -492,9 +502,9 @@ def evaluate_and_trade_all(
 
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
 
-    # Authoritative daily baseline from persisted state
+    # Authoritative daily baseline from persisted state (public thread-safe locking)
     starting_baseline = (
-        executor._ensure_daily_risk_baseline_locked(current_prices=live_prices)
+        executor.ensure_daily_risk_baseline(current_prices=live_prices)
         if risk_engine is not None
         else None
     )
@@ -508,13 +518,12 @@ def evaluate_and_trade_all(
         current_prices=live_prices,
         starting_day_equity=starting_baseline,
     )
-    executor.last_decision_plan = plan
 
     executed: list[TradeRecord] = []
-
+    reconciled_decisions: list[PlannedDecision] = []
     processed_symbols = set()
 
-    # 3. Sequential Execution of Planned Decisions
+    # 3. Sequential Execution of Planned Decisions with Post-Execution Reconciliation
     for decision in plan.decisions:
         cand = decision.candidate
         symbol = cand.symbol
@@ -535,6 +544,51 @@ def evaluate_and_trade_all(
                 executor._save()
                 executed.append(sl_tp_trade)
                 live_prices[symbol] = float(get_live_row(df)["close"])
+                reconciled_rec = DecisionRecord(
+                    decision_id=decision.record.decision_id,
+                    timestamp=decision.record.timestamp,
+                    symbol=decision.record.symbol,
+                    action=decision.record.action,
+                    candidate_type=decision.record.candidate_type,
+                    outcome=DecisionOutcome.EXECUTED,
+                    reasons=decision.record.reasons,
+                    trade_id=sl_tp_trade.id,
+                    position_id=sl_tp_trade.position_id,
+                    risk_result=decision.record.risk_result,
+                    metadata=decision.record.metadata,
+                )
+                reconciled_decisions.append(
+                    PlannedDecision(
+                        candidate=cand,
+                        record=reconciled_rec,
+                        sizing_result=decision.sizing_result,
+                        approved=True,
+                        allocated_margin=decision.allocated_margin,
+                        allocated_amount=decision.allocated_amount,
+                        stop_loss_price=decision.stop_loss_price,
+                        take_profit_price=decision.take_profit_price,
+                    )
+                )
+            else:
+                reconciled_rec = DecisionRecord(
+                    decision_id=decision.record.decision_id,
+                    timestamp=decision.record.timestamp,
+                    symbol=decision.record.symbol,
+                    action=decision.record.action,
+                    candidate_type=decision.record.candidate_type,
+                    outcome=DecisionOutcome.NO_ACTION,
+                    reasons=("NOT_TRIGGERED",),
+                    risk_result=decision.record.risk_result,
+                    metadata=decision.record.metadata,
+                )
+                reconciled_decisions.append(
+                    PlannedDecision(
+                        candidate=cand,
+                        record=reconciled_rec,
+                        sizing_result=decision.sizing_result,
+                        approved=False,
+                    )
+                )
 
         elif cand.candidate_type is CandidateType.EXIT_SIGNAL:
             trade = executor.close_position(
@@ -550,9 +604,53 @@ def evaluate_and_trade_all(
                 executor._save()
                 executed.append(trade)
                 live_prices[symbol] = float(get_live_row(df)["close"])
+                reconciled_rec = DecisionRecord(
+                    decision_id=decision.record.decision_id,
+                    timestamp=decision.record.timestamp,
+                    symbol=decision.record.symbol,
+                    action=decision.record.action,
+                    candidate_type=decision.record.candidate_type,
+                    outcome=DecisionOutcome.EXECUTED,
+                    reasons=decision.record.reasons,
+                    trade_id=trade.id,
+                    position_id=trade.position_id,
+                    risk_result=decision.record.risk_result,
+                    metadata=decision.record.metadata,
+                )
+                reconciled_decisions.append(
+                    PlannedDecision(
+                        candidate=cand,
+                        record=reconciled_rec,
+                        sizing_result=decision.sizing_result,
+                        approved=True,
+                        allocated_margin=decision.allocated_margin,
+                        allocated_amount=decision.allocated_amount,
+                        stop_loss_price=decision.stop_loss_price,
+                        take_profit_price=decision.take_profit_price,
+                    )
+                )
             else:
                 executor.last_processed_ts[symbol] = confirmed_ts
                 executor._save()
+                reconciled_rec = DecisionRecord(
+                    decision_id=decision.record.decision_id,
+                    timestamp=decision.record.timestamp,
+                    symbol=decision.record.symbol,
+                    action=decision.record.action,
+                    candidate_type=decision.record.candidate_type,
+                    outcome=DecisionOutcome.NO_ACTION,
+                    reasons=("NO_ACTIVE_POSITION",),
+                    risk_result=decision.record.risk_result,
+                    metadata=decision.record.metadata,
+                )
+                reconciled_decisions.append(
+                    PlannedDecision(
+                        candidate=cand,
+                        record=reconciled_rec,
+                        sizing_result=decision.sizing_result,
+                        approved=False,
+                    )
+                )
 
         elif cand.candidate_type in (CandidateType.ENTRY_LONG, CandidateType.ENTRY_SHORT):
             side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"
@@ -571,6 +669,7 @@ def evaluate_and_trade_all(
                     sentiment_score=cand.sentiment_score,
                     risk_engine=risk_engine,
                     current_prices=live_prices,
+                    asset_class=cand.asset_class,
                     market_data_fresh=active_freshness,
                 )
                 if trade is not None:
@@ -578,13 +677,74 @@ def evaluate_and_trade_all(
                     executor._save()
                     executed.append(trade)
                     live_prices[symbol] = float(get_live_row(df)["close"])
+                    reconciled_rec = DecisionRecord(
+                        decision_id=decision.record.decision_id,
+                        timestamp=decision.record.timestamp,
+                        symbol=decision.record.symbol,
+                        action=decision.record.action,
+                        candidate_type=decision.record.candidate_type,
+                        outcome=DecisionOutcome.EXECUTED,
+                        reasons=decision.record.reasons,
+                        trade_id=trade.id,
+                        position_id=trade.position_id,
+                        risk_result=decision.record.risk_result,
+                        metadata=decision.record.metadata,
+                    )
+                    reconciled_decisions.append(
+                        PlannedDecision(
+                            candidate=cand,
+                            record=reconciled_rec,
+                            sizing_result=decision.sizing_result,
+                            approved=True,
+                            allocated_margin=decision.allocated_margin,
+                            allocated_amount=trade.amount,
+                            stop_loss_price=trade.stop_loss_price,
+                            take_profit_price=trade.take_profit_price,
+                        )
+                    )
+
                 else:
-                    status = {"action": cand.action, "label": cand.metadata.get("signal_status", {}).get("label", "")}
+                    attempt = executor.last_entry_attempt
+                    reasons = attempt.reasons if attempt is not None else decision.record.reasons
+                    if any("STALE" in str(r) for r in reasons):
+                        outcome = DecisionOutcome.BLOCKED_STALE
+                    elif any("CASH" in str(r) or "CONCURRENT" in str(r) for r in reasons):
+                        outcome = DecisionOutcome.BLOCKED_PORTFOLIO
+                    elif any("SENTIMENT" in str(r) for r in reasons):
+                        outcome = DecisionOutcome.BLOCKED_SENTIMENT
+                    else:
+                        outcome = DecisionOutcome.BLOCKED_RISK
+
+                    reconciled_rec = DecisionRecord(
+                        decision_id=decision.record.decision_id,
+                        timestamp=decision.record.timestamp,
+                        symbol=decision.record.symbol,
+                        action=decision.record.action,
+                        candidate_type=decision.record.candidate_type,
+                        outcome=outcome,
+                        reasons=reasons,
+                        risk_result=attempt.risk_result if attempt is not None else decision.record.risk_result,
+                        metadata=decision.record.metadata,
+                    )
+                    reconciled_decisions.append(
+                        PlannedDecision(
+                            candidate=cand,
+                            record=reconciled_rec,
+                            sizing_result=decision.sizing_result,
+                            approved=False,
+                        )
+                    )
+
+                    status = cand.metadata.get("signal_status") or {"action": cand.action, "label": ""}
                     if not _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol):
                         executor.last_processed_ts[symbol] = confirmed_ts
                         executor._save()
             else:
-                is_retry = is_risk_reason_retryable(decision.record.reasons)
+                reconciled_decisions.append(decision)
+                is_retry = (
+                    cand.metadata.get("sentiment_veto") is True
+                    or is_risk_reason_retryable(decision.record.reasons)
+                )
                 executor.last_entry_attempt = EntryAttemptResult(
                     symbol=symbol,
                     side=side,
@@ -594,7 +754,7 @@ def evaluate_and_trade_all(
                     reasons=decision.record.reasons,
                     retryable=is_retry,
                 )
-                status = {"action": cand.action, "label": cand.metadata.get("signal_status", {}).get("label", "")}
+                status = cand.metadata.get("signal_status") or {"action": cand.action, "label": ""}
                 if not _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol):
                     executor.last_processed_ts[symbol] = confirmed_ts
                     executor._save()
@@ -624,5 +784,28 @@ def evaluate_and_trade_all(
         if not _is_retryable(status, None, symbol=symbol):
             executor.last_processed_ts[symbol] = confirmed_ts
             executor._save()
+
+    # 5. Build final reconciled immutable DecisionPlan
+    final_plan = DecisionPlan(
+        decisions=tuple(reconciled_decisions),
+        cycle_id=plan.cycle_id,
+        timestamp=plan.timestamp,
+    )
+    executor.last_decision_plan = final_plan
+
+    # 6. Durable Decision Audit Persistence (isolated from trades.json)
+    if audit_store is not None:
+        try:
+            audit_store.record_decision_plan(final_plan)
+        except Exception:
+            pass
+    elif hasattr(executor, "storage_path") and executor.storage_path:
+        try:
+            import os
+            audit_dir = os.path.dirname(executor.storage_path) or "storage"
+            audit_file = os.path.join(audit_dir, "decision_audit.jsonl")
+            DecisionAuditStore(audit_file).record_decision_plan(final_plan)
+        except Exception:
+            pass
 
     return executed

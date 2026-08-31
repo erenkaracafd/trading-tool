@@ -5,6 +5,7 @@ prior to execution and portfolio allocation.
 """
 
 from datetime import datetime, timezone
+import math
 from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
@@ -18,6 +19,7 @@ from trade_tool.decision.models import (
     DecisionRecord,
     PlannedDecision,
 )
+from trade_tool.execution import calculate_close_proceeds, check_position_stop_trigger
 from trade_tool.instruments import AssetClass
 from trade_tool.models import Portfolio, PositionRecord
 from trade_tool.risk.models import (
@@ -27,7 +29,6 @@ from trade_tool.risk.models import (
     RiskReason,
 )
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
-
 
 
 class DecisionEngine:
@@ -71,6 +72,7 @@ class DecisionEngine:
         data: Mapping[str, pd.DataFrame],
         portfolio: Portfolio,
         *,
+        cfg: Optional[StrategyConfig] = None,
         sentiment_data: Optional[Mapping[str, Mapping[str, Any]]] = None,
         freshness_by_symbol: Optional[Mapping[str, bool]] = None,
         scanner_scores: Optional[Mapping[str, float]] = None,
@@ -110,77 +112,61 @@ class DecisionEngine:
 
             sent_info = sentiment_map.get(symbol, {})
             sentiment_score = sent_info.get("sentiment_score")
-            score = float(scores_map.get(symbol, 0.0))
+
+            # Score calculation: authoritative Phase 2C score if scanner_scores not supplied
+            if scanner_scores is None:
+                try:
+                    from trade_tool.scanner import score_candidate
+                    cand_res = score_candidate(df, canonical_id=symbol, use_confirmed=True)
+                    if cand_res is not None and math.isfinite(cand_res.composite_score):
+                        score = float(cand_res.composite_score)
+                    else:
+                        score = 0.0
+                except Exception:
+                    score = 0.0
+            else:
+                score = float(scores_map.get(symbol, 0.0))
 
             pos = portfolio.active_positions.get(symbol)
 
-            # 1. Dynamic SL / TP check on live price for active positions
+            # 1. Dynamic / Legacy SL / TP check on live price for active positions
             if pos is not None:
-                if pos.position_side == "LONG":
-                    if pos.stop_loss_price is not None and live_price <= pos.stop_loss_price:
-                        candidates.append(
-                            DecisionCandidate(
-                                symbol=symbol,
-                                candidate_type=CandidateType.DYNAMIC_STOP,
-                                action="STOP_LOSS",
-                                signal_price=live_price,
-                                confirmed_ts=confirmed_ts,
-                                score=9999.0,
-                                sentiment_score=sentiment_score,
-                                market_data_fresh=is_fresh,
-                                metadata={"trigger": "STOP_LOSS", "stop_price": pos.stop_loss_price},
-                            )
+                stop_trigger = check_position_stop_trigger(pos, live_price, cfg)
+                if stop_trigger is not None:
+                    trigger_reason, note, pnl_pct, target_price = stop_trigger
+                    candidates.append(
+                        DecisionCandidate(
+                            symbol=symbol,
+                            candidate_type=CandidateType.DYNAMIC_STOP,
+                            action=trigger_reason,
+                            signal_price=live_price,
+                            confirmed_ts=confirmed_ts,
+                            score=9999.0,
+                            sentiment_score=sentiment_score,
+                            market_data_fresh=is_fresh,
+                            metadata={
+                                "trigger": trigger_reason,
+                                "note": note,
+                                "pnl_pct": pnl_pct,
+                                "target_price": target_price,
+                            },
                         )
-                        continue
-                    if pos.take_profit_price is not None and live_price >= pos.take_profit_price:
-                        candidates.append(
-                            DecisionCandidate(
-                                symbol=symbol,
-                                candidate_type=CandidateType.DYNAMIC_STOP,
-                                action="TAKE_PROFIT",
-                                signal_price=live_price,
-                                confirmed_ts=confirmed_ts,
-                                score=9999.0,
-                                sentiment_score=sentiment_score,
-                                market_data_fresh=is_fresh,
-                                metadata={"trigger": "TAKE_PROFIT", "take_profit_price": pos.take_profit_price},
-                            )
-                        )
-                        continue
-                elif pos.position_side == "SHORT":
-                    if pos.stop_loss_price is not None and live_price >= pos.stop_loss_price:
-                        candidates.append(
-                            DecisionCandidate(
-                                symbol=symbol,
-                                candidate_type=CandidateType.DYNAMIC_STOP,
-                                action="STOP_LOSS",
-                                signal_price=live_price,
-                                confirmed_ts=confirmed_ts,
-                                score=9999.0,
-                                sentiment_score=sentiment_score,
-                                market_data_fresh=is_fresh,
-                                metadata={"trigger": "STOP_LOSS", "stop_price": pos.stop_loss_price},
-                            )
-                        )
-                        continue
-                    if pos.take_profit_price is not None and live_price <= pos.take_profit_price:
-                        candidates.append(
-                            DecisionCandidate(
-                                symbol=symbol,
-                                candidate_type=CandidateType.DYNAMIC_STOP,
-                                action="TAKE_PROFIT",
-                                signal_price=live_price,
-                                confirmed_ts=confirmed_ts,
-                                score=9999.0,
-                                sentiment_score=sentiment_score,
-                                market_data_fresh=is_fresh,
-                                metadata={"trigger": "TAKE_PROFIT", "take_profit_price": pos.take_profit_price},
-                            )
-                        )
-                        continue
+                    )
+                    continue
 
             # 2. Strategy signal evaluation on confirmed closed candle
             current_side = portfolio.side_of(symbol)
+
+            # Raw technical signal check (without sentiment filter) to audit sentiment vetoes
+            raw_status = SignalGenerator.evaluate(
+                confirmed_row,
+                current_side,
+                sentiment_score=sentiment_score,
+                enable_sentiment_filter=False,
+            )
+            raw_action = raw_status.get("action")
+
+            # Authoritative filtered signal check
             status = SignalGenerator.evaluate(
                 confirmed_row,
                 current_side,
@@ -191,11 +177,10 @@ class DecisionEngine:
             action = status.get("action")
             close_price = float(confirmed_row["close"])
 
-            meta: dict[str, Any] = {"signal_status": status}
+            meta: dict[str, Any] = {"signal_status": status, "raw_status": raw_status}
             for col in ("atr", "atr_14", "rsi", "macd", "sma200", "adx"):
                 if col in confirmed_row:
                     meta[col] = float(confirmed_row[col])
-
 
             if action in ("CLOSE_LONG", "CLOSE_SHORT"):
                 candidates.append(
@@ -241,8 +226,39 @@ class DecisionEngine:
                             metadata=meta,
                         )
                     )
+            elif (
+                enable_sentiment_filter
+                and raw_action in ("OPEN_LONG", "OPEN_SHORT")
+                and action == "NONE"
+                and "BLOCKED (SENTIMENT)" in status.get("label", "")
+            ):
+                # Auditable sentiment veto: technical entry existed but was vetoed by sentiment
+                if confirmed_ts != processed_map.get(symbol):
+                    cand_type = (
+                        CandidateType.ENTRY_LONG
+                        if raw_action == "OPEN_LONG"
+                        else CandidateType.ENTRY_SHORT
+                    )
+                    candidates.append(
+                        DecisionCandidate(
+                            symbol=symbol,
+                            candidate_type=cand_type,
+                            action=raw_action,
+                            signal_price=close_price,
+                            confirmed_ts=confirmed_ts,
+                            score=score,
+                            sentiment_score=sentiment_score,
+                            market_data_fresh=is_fresh,
+                            metadata={
+                                **meta,
+                                "sentiment_veto": True,
+                                "sentiment_reason": "SENTIMENT_REJECTED",
+                            },
+                        )
+                    )
 
         return cls.sort_candidates(candidates)
+
 
     @classmethod
     def plan_decisions(
@@ -257,11 +273,13 @@ class DecisionEngine:
         net_external_cashflow_today: float = 0.0,
         asset_class: Optional[Any] = None,
         now: Optional[datetime] = None,
+        cycle_id: Optional[str] = None,
     ) -> DecisionPlan:
         """Evaluate sorted candidates against portfolio constraints and risk engine.
 
         Maintains a working portfolio projection across candidates so that
         exits free capacity and earlier approved entries consume cash/slots.
+        Pre-execution approved decisions are assigned DecisionOutcome.APPROVED.
         """
         sorted_candidates = cls.sort_candidates(candidates)
         working_cash = float(portfolio.cash)
@@ -272,8 +290,9 @@ class DecisionEngine:
         allocation_per_trade = float(cfg.allocation_per_trade) if cfg is not None else 1000.0
         live_prices = dict(current_prices or {})
 
-        eval_ts = (now or datetime.now(timezone.utc)).isoformat()
-        cycle_prefix = f"plan_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+        eval_dt = now or datetime.now(timezone.utc)
+        eval_ts = eval_dt.isoformat()
+        cycle_prefix = cycle_id if cycle_id is not None else f"plan_{int(eval_dt.timestamp() * 1000)}"
 
         planned_decisions: list[PlannedDecision] = []
 
@@ -285,11 +304,11 @@ class DecisionEngine:
                 if cand.symbol in working_positions:
                     pos = working_positions[cand.symbol]
                     exit_price = cand.signal_price
-                    if pos.position_side == "LONG":
-                        pnl = (exit_price - pos.entry_price) * pos.amount
-                    else:
-                        pnl = (pos.entry_price - exit_price) * pos.amount
-                    working_cash += pos.margin + pnl
+
+                    pnl_pct, proceeds = calculate_close_proceeds(
+                        pos.position_side, pos.entry_price, exit_price, pos.amount, pos.margin
+                    )
+                    working_cash += proceeds
                     del working_positions[cand.symbol]
                     working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
 
@@ -299,7 +318,7 @@ class DecisionEngine:
                         symbol=cand.symbol,
                         action=cand.action,
                         candidate_type=cand.candidate_type,
-                        outcome=DecisionOutcome.EXECUTED,
+                        outcome=DecisionOutcome.APPROVED,
                         reasons=(cand.action,),
                         position_id=pos.position_id,
                     )
@@ -321,7 +340,23 @@ class DecisionEngine:
                     )
                 continue
 
-            # 2. Entry candidates: evaluate against working portfolio capacity and risk limits
+            # 2. Sentiment Veto Candidate: auditable record, no execution
+            if cand.metadata.get("sentiment_veto") is True:
+                rec = DecisionRecord(
+                    decision_id=cand_id,
+                    timestamp=eval_ts,
+                    symbol=cand.symbol,
+                    action=cand.action,
+                    candidate_type=cand.candidate_type,
+                    outcome=DecisionOutcome.BLOCKED_SENTIMENT,
+                    reasons=(cand.metadata.get("sentiment_reason", "SENTIMENT_REJECTED"),),
+                )
+                planned_decisions.append(
+                    PlannedDecision(candidate=cand, record=rec, approved=False)
+                )
+                continue
+
+            # 3. Entry candidates: evaluate against working portfolio capacity and risk limits
             side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"
 
             if cand.symbol in working_positions:
@@ -358,7 +393,6 @@ class DecisionEngine:
                     PlannedDecision(candidate=cand, record=rec, approved=False)
                 )
                 continue
-
 
             if len(working_positions) >= max_concurrent:
                 rec = DecisionRecord(
@@ -398,6 +432,8 @@ class DecisionEngine:
                 if cand.symbol not in sym_prices:
                     sym_prices[cand.symbol] = cand.signal_price
 
+                cand_asset_class = cand.asset_class or asset_class
+
                 sizing_result = risk_engine.evaluate_entry(
                     symbol=cand.symbol,
                     side=side,
@@ -408,7 +444,7 @@ class DecisionEngine:
                     open_positions_risk=constructed_open_risk,
                     starting_day_equity=starting_day_equity,
                     net_external_cashflow_today=net_external_cashflow_today,
-                    asset_class=asset_class,
+                    asset_class=cand_asset_class,
                 )
 
                 if (
@@ -444,7 +480,7 @@ class DecisionEngine:
                         symbol=cand.symbol,
                         action=cand.action,
                         candidate_type=cand.candidate_type,
-                        outcome=DecisionOutcome.EXECUTED,
+                        outcome=DecisionOutcome.APPROVED,
                         reasons=sizing_result.reasons,
                         risk_result=sizing_result,
                     )
@@ -501,7 +537,7 @@ class DecisionEngine:
                         symbol=cand.symbol,
                         action=cand.action,
                         candidate_type=cand.candidate_type,
-                        outcome=DecisionOutcome.EXECUTED,
+                        outcome=DecisionOutcome.APPROVED,
                         reasons=("ALLOW",),
                     )
                     planned_decisions.append(
@@ -528,5 +564,8 @@ class DecisionEngine:
                     )
                     working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
 
-
-        return DecisionPlan(decisions=tuple(planned_decisions))
+        return DecisionPlan(
+            decisions=tuple(planned_decisions),
+            cycle_id=cycle_prefix,
+            timestamp=eval_ts,
+        )

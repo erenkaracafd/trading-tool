@@ -155,8 +155,9 @@ class TestExitFirstCapacityRecyclingEndToEnd:
             entry_sma200=90.0,
         )
 
-        df_held = _make_sample_df(long_exit=True, live_close=110.0, confirmed_close=110.0)
+        df_held = _make_sample_df(long_exit=True, live_close=100.0, confirmed_close=100.0)
         df_entry1 = _make_sample_df(long_entry=True, live_close=50.0, confirmed_close=50.0)
+
         df_entry2 = _make_sample_df(long_entry=True, live_close=25.0, confirmed_close=25.0)
 
         # Pass in non-ranked dict order
@@ -452,7 +453,7 @@ class TestDecisionObservabilityAndPresentation:
         assert not df_pres.empty
         assert "Rank" in df_pres.columns
         assert df_pres.iloc[0]["Symbol"] == "BTC/USDT"
-        assert df_pres.iloc[0]["Status"] == "APPROVED"
+        assert df_pres.iloc[0]["Status"] == "EXECUTED"
 
         # Console printing
         buf = io.StringIO()
@@ -460,5 +461,5 @@ class TestDecisionObservabilityAndPresentation:
             print_decision_plan_summary(plan)
         out = buf.getvalue()
         assert "BTC/USDT" in out
-        assert "APPROVED" in out
+        assert "EXECUTED" in out
         assert "Total Evaluated: 1" in out

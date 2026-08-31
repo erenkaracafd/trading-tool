@@ -112,8 +112,9 @@ class TestDecisionPipelineIntegration:
             entry_sma200=90.0,
         )
 
-        df_old = _make_ohlcv_df(long_exit=True, live_close=105.0, confirmed_close=105.0)
+        df_old = _make_ohlcv_df(long_exit=True, live_close=100.0, confirmed_close=100.0)
         df_new = _make_ohlcv_df(long_entry=True, live_close=50.0, confirmed_close=50.0)
+
 
         # Pass in reverse order: NEW first, OLD second
         data = {
