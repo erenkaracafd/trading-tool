@@ -180,7 +180,7 @@ class EntryAttemptResult:
     reasons: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        from trade_tool.risk.models import is_risk_reason_retryable
+        from trade_tool.decision.models import is_decision_attempt_retryable
 
         active_reasons = self.reasons or ()
         if hasattr(self.risk_result, "reasons") and not active_reasons:
@@ -188,15 +188,11 @@ class EntryAttemptResult:
         if active_reasons and not self.reasons:
             object.__setattr__(self, "reasons", active_reasons)
 
-        # Authoritative attempt retryability classifier combining risk and decision/sentiment reasons
-        reason_set = set(active_reasons)
-        if any(r in ("BLOCKED_SENTIMENT", "SENTIMENT_REJECTED", "SENTIMENT_VETO") for r in reason_set):
-            derived_retryable = not self.executed
-        else:
-            derived_retryable = (
-                False if self.executed else is_risk_reason_retryable(active_reasons)
-            )
+        derived_retryable = (
+            False if self.executed else is_decision_attempt_retryable(active_reasons)
+        )
         object.__setattr__(self, "retryable", derived_retryable)
+
 
 
 

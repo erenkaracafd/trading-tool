@@ -20,34 +20,37 @@ hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
 portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), Phase 2D closeout (issue #112), Phase 2D final architecture cleanup (issue #114), Phase 2E1 (issue #116), Phase 2E2 (issue #118), Phase 2E3 (issue #120), Phase 2E4 (issue #122), Phase 2E5 (issue #124), and Phase 2E stabilization (issue #126) are merged.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
-**Phase 2E Status:** FINAL CLOSED = YES (all functional milestones complete per issue #124 / PR #125 and #126 / PR #127; final readiness cleanup delivered in issue #128).
+**Phase 2E Status:** Implementation complete. Final Phase-3-readiness cleanup implemented in PR #129 (issue #128) pending independent exact-head review and merge.
 - Phase 2E Final Readiness Cleanup (issue #128) delivered:
-  * Non-silent, visible decision audit persistence failure handling (`DecisionAuditError`, `executor.last_decision_audit_error`) with zero trade rollback/duplication.
-  * Runtime-authoritative reconciled `DecisionPlan` reflecting actual `TradeExecutor` lock-time state, trade/position IDs, sizing, and structured outcome mapping.
+  * Unified `DecisionCycleAudit` containing `DecisionReplaySnapshot` (deterministic pre-execution planning inputs), `planned_plan`, and `final_plan`.
+  * Real disk-backed planning boundary replay verification reproducing exact pre-execution baseline plans.
+  * Non-silent, visible decision audit persistence failure handling (`DecisionAuditError`, `executor.last_decision_audit_error`) with zero trade rollback/duplication and durable fsync.
+  * Runtime-authoritative reconciled `DecisionPlan` reflecting actual `TradeExecutor` lock-time state, trade/position IDs, sizing, and structured failure outcome mapping.
+  * Failure mapper contract: `map_failure_reasons_to_decision_outcome` strictly forbidden from emitting `DecisionOutcome.EXECUTED`.
+  * Centralized decision-level retry classifier (`is_decision_attempt_retryable`) unifying sentiment, stale data, capacity, and risk reasons without duplication.
   * Production canonical asset identity population (`canonical_id`, `asset_class`) on all candidates using existing instrument domain.
-  * Fail-safe scanner scoring preventing silent degradation into alphabetical entry winner allocation.
+  * Fail-safe scanner scoring preventing silent degradation into alphabetical entry winner allocation (`DecisionOutcome.BLOCKED_DATA`).
   * Clean dependency direction: neutral `trade_tool/locking.py` and `trade_tool/stops.py` modules preventing decision core from importing execution engine.
-  * Purified risk retry policy (decision/sentiment concepts removed from `is_risk_reason_retryable` and handled at pipeline/decision layer).
-  * Hardened durable decision/risk deserialization rejecting bool coercion, strings, and non-finite numbers.
-  * Versioned decision plan snapshot (`schema_version=1`) supporting deterministic replay at the planning boundary.
-  * Concurrency-safe, isolated JSONL decision audit persistence.
+  * Hardened durable decision/risk deserialization rejecting bool coercion, strings, and non-finite numbers, with explicit integer `schema_version=1`.
+  * Concurrency-safe, isolated JSONL decision audit persistence with strict final-plan validation.
 - Phase 3 Status: NOT IMPLEMENTED. No LLM calls, AI scoring, AI trade authority, shadow AI evaluation, or real-money execution.
-- Next dependency: Phase 3A may begin only after this cleanup PR (#129) receives independent exact-head-SHA approval and squash-merge.
+- Phase 3A safe to begin: NO (safe only after PR #129 receives independent exact-head-SHA approval and merge).
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured issue #128 branch baseline: decision engine suite **65 tests passing** (Phase 2E stabilization suite **27**, Phase 2E acceptance suite **9**, decision audit suite **5**, decision display suite **5**, decision pipeline suite **3**, decision allocation suite **5**, decision engine suite **6**, decision models suite **5**),
+- Measured issue #128 branch baseline: decision engine suite **73 tests passing** (Phase 2E stabilization suite **35**, Phase 2E acceptance suite **9**, decision audit suite **8**, decision display suite **5**, decision pipeline suite **3**, decision allocation suite **5**, decision engine suite **6**, decision models suite **5**),
   Phase 2D focused acceptance suite **48**, risk suite **115**, execution suite **34**,
   pipeline suite **69**, CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
   and scanner suite **34** tests passing; full offline/deterministic suite
-  **2155 tests passing** (0 failed) in the project-local venv. Final exact-head validation must repeat
+  **2172 tests passing** (0 failed) in the project-local venv. Final exact-head validation must repeat
   these counts.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
 - Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
+
 
 
 

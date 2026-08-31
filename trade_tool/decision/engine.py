@@ -410,13 +410,14 @@ class DecisionEngine:
                     symbol=cand.symbol,
                     action=cand.action,
                     candidate_type=cand.candidate_type,
-                    outcome=DecisionOutcome.BLOCKED_RISK,
+                    outcome=DecisionOutcome.BLOCKED_DATA,
                     reasons=("BLOCK_SCANNER_SCORING_FAILED",),
                 )
                 planned_decisions.append(
                     PlannedDecision(candidate=cand, record=rec, approved=False)
                 )
                 continue
+
 
             # 4. Entry candidates: evaluate against working portfolio capacity and risk limits
             side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"

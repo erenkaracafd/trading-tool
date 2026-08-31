@@ -193,8 +193,8 @@ class PositionSizingResult:
             raise TypeError(f"decision must be RiskDecision, got {type(self.decision).__name__}")
         _check_risk_finite_float(self.amount, "amount", min_val=0.0)
         _check_risk_finite_float(self.margin, "margin", min_val=0.0)
-        if not isinstance(self.side, str) or not self.side.strip():
-            raise ValueError(f"side must be non-empty str, got {self.side!r}")
+        if not isinstance(self.side, str) or self.side not in VALID_SIDES:
+            raise ValueError(f"side must be one of {VALID_SIDES}, got {self.side!r}")
         if self.stop_levels is not None and not isinstance(self.stop_levels, StopLevels):
             raise TypeError(f"stop_levels must be StopLevels or None, got {type(self.stop_levels).__name__}")
         _check_risk_finite_float(self.risk_amount, "risk_amount", min_val=0.0)
@@ -219,19 +219,38 @@ class PositionSizingResult:
         if not isinstance(d, Mapping):
             raise TypeError(f"Expected mapping for PositionSizingResult, got {type(d).__name__}")
         dec_raw = d.get("decision")
-        decision = dec_raw if isinstance(dec_raw, RiskDecision) else RiskDecision(str(dec_raw))
+        if isinstance(dec_raw, RiskDecision):
+            decision = dec_raw
+        elif isinstance(dec_raw, str):
+            try:
+                decision = RiskDecision(dec_raw)
+            except ValueError:
+                raise ValueError(f"Unknown decision: {dec_raw!r}")
+        else:
+            raise ValueError(f"decision must be RiskDecision or valid string, got {dec_raw!r}")
+
+        side_raw = d.get("side")
+        if not isinstance(side_raw, str) or side_raw not in VALID_SIDES:
+            raise ValueError(f"side must be one of {VALID_SIDES}, got {side_raw!r}")
+
         sl_dict = d.get("stop_levels")
         stop_levels = StopLevels.from_dict(sl_dict) if sl_dict is not None else None
+
+        reasons_raw = d.get("reasons", ())
+        if not isinstance(reasons_raw, (list, tuple)):
+            raise ValueError(f"reasons must be list or tuple, got {type(reasons_raw).__name__}")
+
         return cls(
             decision=decision,
-            amount=_check_risk_finite_float(d.get("amount"), "amount", min_val=0.0),
-            margin=_check_risk_finite_float(d.get("margin"), "margin", min_val=0.0),
-            side=str(d.get("side", "LONG")),
+            amount=_check_risk_finite_float(d.get("amount"), "amount", min_val=0.0),  # type: ignore[arg-type]
+            margin=_check_risk_finite_float(d.get("margin"), "margin", min_val=0.0),  # type: ignore[arg-type]
+            side=side_raw,
             stop_levels=stop_levels,
-            risk_amount=_check_risk_finite_float(d.get("risk_amount", 0.0), "risk_amount", min_val=0.0),
-            risk_pct=_check_risk_finite_float(d.get("risk_pct", 0.0), "risk_pct", min_val=0.0),
-            reasons=tuple(str(r) for r in d.get("reasons", ())),
+            risk_amount=_check_risk_finite_float(d.get("risk_amount", 0.0), "risk_amount", min_val=0.0),  # type: ignore[arg-type]
+            risk_pct=_check_risk_finite_float(d.get("risk_pct", 0.0), "risk_pct", min_val=0.0),  # type: ignore[arg-type]
+            reasons=tuple(str(r) for r in reasons_raw),
         )
+
 
 
 
