@@ -4,7 +4,11 @@ Provides candidate extraction, deterministic multi-opportunity ranking,
 auditable decision records, and durable decision audit storage.
 """
 
-from trade_tool.decision.audit import DEFAULT_AUDIT_PATH, DecisionAuditStore
+from trade_tool.decision.audit import (
+    DEFAULT_AUDIT_PATH,
+    DecisionAuditError,
+    DecisionAuditStore,
+)
 from trade_tool.decision.engine import DecisionEngine
 from trade_tool.decision.models import (
     CandidateType,
@@ -17,6 +21,7 @@ from trade_tool.decision.models import (
 
 __all__ = [
     "CandidateType",
+    "DecisionAuditError",
     "DecisionAuditStore",
     "DecisionCandidate",
     "DecisionEngine",

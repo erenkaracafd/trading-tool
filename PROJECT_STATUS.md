@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-08-31
-**Validated merged base before current PR:** `main` at `326d850` after PR #125 merged issue #124
-(Phase 2E5 decision engine final acceptance and stabilization audit). **Current change:** issue #126 (`Phase 2E post-merge stabilization: production ranking, execution reconciliation, replay safety, and Phase 3 readiness`)
-is implemented on `issue-126-phase-2e-post-merge-stabilization` pending exact-SHA review.
+**Validated merged base before current PR:** `main` at `7ae1fe98bccc4e9eb7ddc9b3ccafedc7e848e5c6` after PR #127 merged issue #126
+(Phase 2E post-merge stabilization: production ranking, execution reconciliation, replay safety, and Phase 3 readiness). **Current change:** issue #128 (`Phase 2E final readiness cleanup: authoritative runtime audit, canonical identity, and deterministic replay contract`)
+is implemented on `issue-128-phase-2e-final-readiness` pending independent exact-SHA review.
 Phase 2B1 (issue #42), Phase 2B2
 (issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
 reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
@@ -17,36 +17,38 @@ equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
 features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
 Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
 hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), Phase 2D closeout (issue #112), Phase 2D final architecture cleanup (issue #114), Phase 2E1 (issue #116), Phase 2E2 (issue #118), Phase 2E3 (issue #120), Phase 2E4 (issue #122), and Phase 2E5 (issue #124) are merged.
+portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), Phase 2D closeout (issue #112), Phase 2D final architecture cleanup (issue #114), Phase 2E1 (issue #116), Phase 2E2 (issue #118), Phase 2E3 (issue #120), Phase 2E4 (issue #122), Phase 2E5 (issue #124), and Phase 2E stabilization (issue #126) are merged.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
-**Phase 2E Status:** FINAL CLOSED = YES (closed per issue #124 / PR #125).
-- Phase 2E Stabilization (issue #126) delivered:
-  * Automated Phase 2C scanner composite scoring in production evaluation.
-  * Shared pure helpers `calculate_position_pnl_pct`, `calculate_close_proceeds` (floored at 0.0), and `check_position_stop_trigger` for legacy percentage SL/TP alignment.
-  * Post-execution DecisionPlan reconciliation (`EXECUTED` with real `trade_id`/`position_id`, `BLOCKED_*` on failure).
-  * Concurrency-safe, thread-safe daily baseline equity locking via public `ensure_daily_risk_baseline`.
-  * Strict fail-closed `from_dict` and finite numeric validation on candidate/record models.
-  * Auditable sentiment veto candidates (`BLOCKED_SENTIMENT`) with non-advancing retryability.
-  * Isolated durable JSONL audit store (`DecisionAuditStore`).
-  * Canonical asset identity fields (`canonical_id`, `asset_class`) on candidates without enabling equity execution.
-- Next dependency: Next roadmap milestone / Phase 3 planning.
+**Phase 2E Status:** FINAL CLOSED = YES (all functional milestones complete per issue #124 / PR #125 and #126 / PR #127; final readiness cleanup delivered in issue #128).
+- Phase 2E Final Readiness Cleanup (issue #128) delivered:
+  * Non-silent, visible decision audit persistence failure handling (`DecisionAuditError`, `executor.last_decision_audit_error`) with zero trade rollback/duplication.
+  * Runtime-authoritative reconciled `DecisionPlan` reflecting actual `TradeExecutor` lock-time state, trade/position IDs, sizing, and structured outcome mapping.
+  * Production canonical asset identity population (`canonical_id`, `asset_class`) on all candidates using existing instrument domain.
+  * Fail-safe scanner scoring preventing silent degradation into alphabetical entry winner allocation.
+  * Clean dependency direction: neutral `trade_tool/locking.py` and `trade_tool/stops.py` modules preventing decision core from importing execution engine.
+  * Purified risk retry policy (decision/sentiment concepts removed from `is_risk_reason_retryable` and handled at pipeline/decision layer).
+  * Hardened durable decision/risk deserialization rejecting bool coercion, strings, and non-finite numbers.
+  * Versioned decision plan snapshot (`schema_version=1`) supporting deterministic replay at the planning boundary.
+  * Concurrency-safe, isolated JSONL decision audit persistence.
+- Phase 3 Status: NOT IMPLEMENTED. No LLM calls, AI scoring, AI trade authority, shadow AI evaluation, or real-money execution.
+- Next dependency: Phase 3A may begin only after this cleanup PR (#129) receives independent exact-head-SHA approval and squash-merge.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Measured issue #126 branch baseline: decision engine suite **66 tests passing** (Phase 2E stabilization suite **19**, Phase 2E acceptance suite **9**, decision audit suite **5**, decision display suite **5**, decision pipeline suite **3**, decision allocation suite **5**, decision engine suite **6**, decision models suite **5**),
+- Measured issue #128 branch baseline: decision engine suite **65 tests passing** (Phase 2E stabilization suite **27**, Phase 2E acceptance suite **9**, decision audit suite **5**, decision display suite **5**, decision pipeline suite **3**, decision allocation suite **5**, decision engine suite **6**, decision models suite **5**),
   Phase 2D focused acceptance suite **48**, risk suite **115**, execution suite **34**,
   pipeline suite **69**, CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
   and scanner suite **34** tests passing; full offline/deterministic suite
-  **2156 tests passing** in the project-local venv. The preceding merged-main
-  baseline was **2123 tests passing**. Final exact-head validation must repeat
+  **2155 tests passing** (0 failed) in the project-local venv. Final exact-head validation must repeat
   these counts.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
 - Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
+
 
 
 

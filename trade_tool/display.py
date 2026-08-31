@@ -80,8 +80,15 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
 
 
 
-def print_decision_plan_summary(plan: Optional[object], title: str = "Decision Engine Audit & Execution Plan") -> None:
+def print_decision_plan_summary(
+    plan: Optional[object],
+    title: str = "Decision Engine Audit & Execution Plan",
+    audit_error: Optional[str] = None,
+) -> None:
     """Print formatted terminal summary table of evaluated candidates and decision outcomes."""
+    if audit_error:
+        print(f"WARNING: {audit_error}")
+
     if plan is None or not getattr(plan, "decisions", None):
         return
 
@@ -112,6 +119,7 @@ def print_decision_plan_summary(plan: Optional[object], title: str = "Decision E
         f"Blocked/Skipped: {len(plan.blocked_decisions)}"
     )
     print("=" * 112)
+
 
 
 def decision_plan_to_dataframe(plan: Optional[object]) -> pd.DataFrame:

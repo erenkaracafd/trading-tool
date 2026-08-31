@@ -19,8 +19,7 @@ from trade_tool.decision.models import (
     DecisionRecord,
     PlannedDecision,
 )
-from trade_tool.execution import calculate_close_proceeds, check_position_stop_trigger
-from trade_tool.instruments import AssetClass
+from trade_tool.instruments import AssetClass, Instrument, MarketType, instrument_from_canonical_id
 from trade_tool.models import Portfolio, PositionRecord
 from trade_tool.risk.models import (
     OpenPositionRiskInput,
@@ -29,6 +28,33 @@ from trade_tool.risk.models import (
     RiskReason,
 )
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+from trade_tool.stops import calculate_close_proceeds, check_position_stop_trigger
+
+
+def _resolve_canonical_identity(symbol: str) -> tuple[Optional[str], Optional[AssetClass]]:
+    """Determine authoritative canonical_id and asset_class from symbol string."""
+    if symbol.startswith(("CRYPTO:", "EQUITY:", "ETF:", "INDEX:")):
+        try:
+            inst = instrument_from_canonical_id(symbol)
+            return inst.canonical_id, inst.asset_class
+        except Exception:
+            return symbol, None
+    elif "/" in symbol:
+        parts = symbol.split("/")
+        if len(parts) == 2 and parts[0] and parts[1]:
+            base, quote = parts[0].upper(), parts[1].upper()
+            try:
+                inst = Instrument.crypto(
+                    venue="BINANCE",
+                    symbol=base,
+                    base_currency=base,
+                    quote_currency=quote,
+                    market_type=MarketType.SPOT,
+                )
+                return inst.canonical_id, inst.asset_class
+            except Exception:
+                return f"CRYPTO:BINANCE:SPOT:{base}-{quote}", AssetClass.CRYPTO
+    return None, None
 
 
 class DecisionEngine:
@@ -113,7 +139,11 @@ class DecisionEngine:
             sent_info = sentiment_map.get(symbol, {})
             sentiment_score = sent_info.get("sentiment_score")
 
+            canonical_id, asset_class = _resolve_canonical_identity(symbol)
+
             # Score calculation: authoritative Phase 2C score if scanner_scores not supplied
+            scoring_failed = False
+            scoring_error = None
             if scanner_scores is None:
                 try:
                     from trade_tool.scanner import score_candidate
@@ -122,8 +152,12 @@ class DecisionEngine:
                         score = float(cand_res.composite_score)
                     else:
                         score = 0.0
-                except Exception:
+                        scoring_failed = True
+                        scoring_error = "Scanner returned invalid score"
+                except Exception as exc:
                     score = 0.0
+                    scoring_failed = True
+                    scoring_error = str(exc)
             else:
                 score = float(scores_map.get(symbol, 0.0))
 
@@ -141,46 +175,50 @@ class DecisionEngine:
                             action=trigger_reason,
                             signal_price=live_price,
                             confirmed_ts=confirmed_ts,
-                            score=9999.0,
+                            score=score,
                             sentiment_score=sentiment_score,
                             market_data_fresh=is_fresh,
+                            canonical_id=canonical_id,
+                            asset_class=asset_class,
                             metadata={
-                                "trigger": trigger_reason,
-                                "note": note,
+                                "trigger_reason": trigger_reason,
                                 "pnl_pct": pnl_pct,
                                 "target_price": target_price,
+                                "note": note,
                             },
                         )
                     )
                     continue
 
-            # 2. Strategy signal evaluation on confirmed closed candle
-            current_side = portfolio.side_of(symbol)
-
-            # Raw technical signal check (without sentiment filter) to audit sentiment vetoes
-            raw_status = SignalGenerator.evaluate(
-                confirmed_row,
-                current_side,
-                sentiment_score=sentiment_score,
-                enable_sentiment_filter=False,
-            )
-            raw_action = raw_status.get("action")
-
-            # Authoritative filtered signal check
+            # 2. Confirmed candle signals (exits or new entries)
             status = SignalGenerator.evaluate(
                 confirmed_row,
-                current_side,
+                pos.position_side if pos else None,
                 sentiment_score=sentiment_score,
                 sentiment_reject_threshold=sentiment_reject_threshold,
                 enable_sentiment_filter=enable_sentiment_filter,
             )
-            action = status.get("action")
+
+
+            action = status.get("action", "NONE")
+            label = status.get("label", "")
+            if "BLOCKED (SENTIMENT)" in label:
+                raw_action = "OPEN_LONG" if "LONG" in label else "OPEN_SHORT"
+            else:
+                raw_action = action
             close_price = float(confirmed_row["close"])
 
-            meta: dict[str, Any] = {"signal_status": status, "raw_status": raw_status}
-            for col in ("atr", "atr_14", "rsi", "macd", "sma200", "adx"):
-                if col in confirmed_row:
-                    meta[col] = float(confirmed_row[col])
+            meta: dict[str, Any] = {
+                "rsi": float(confirmed_row.get("rsi", 50.0)),
+                "macd": float(confirmed_row.get("macd", 0.0)),
+                "macd_signal": float(confirmed_row.get("macd_signal", 0.0)),
+                "sma200": float(confirmed_row.get("sma200", close_price)),
+                "atr": float(confirmed_row.get("atr", confirmed_row.get("atr_14", 0.0))),
+                "status_label": label,
+            }
+            if scoring_failed:
+                meta["scoring_failed"] = True
+                meta["scoring_error"] = scoring_error
 
             if action in ("CLOSE_LONG", "CLOSE_SHORT"):
                 candidates.append(
@@ -190,9 +228,11 @@ class DecisionEngine:
                         action=action,
                         signal_price=close_price,
                         confirmed_ts=confirmed_ts,
-                        score=9000.0,
+                        score=score,
                         sentiment_score=sentiment_score,
                         market_data_fresh=is_fresh,
+                        canonical_id=canonical_id,
+                        asset_class=asset_class,
                         metadata=meta,
                     )
                 )
@@ -208,6 +248,8 @@ class DecisionEngine:
                             score=score,
                             sentiment_score=sentiment_score,
                             market_data_fresh=is_fresh,
+                            canonical_id=canonical_id,
+                            asset_class=asset_class,
                             metadata=meta,
                         )
                     )
@@ -223,6 +265,8 @@ class DecisionEngine:
                             score=score,
                             sentiment_score=sentiment_score,
                             market_data_fresh=is_fresh,
+                            canonical_id=canonical_id,
+                            asset_class=asset_class,
                             metadata=meta,
                         )
                     )
@@ -230,7 +274,7 @@ class DecisionEngine:
                 enable_sentiment_filter
                 and raw_action in ("OPEN_LONG", "OPEN_SHORT")
                 and action == "NONE"
-                and "BLOCKED (SENTIMENT)" in status.get("label", "")
+                and "BLOCKED (SENTIMENT)" in label
             ):
                 # Auditable sentiment veto: technical entry existed but was vetoed by sentiment
                 if confirmed_ts != processed_map.get(symbol):
@@ -249,6 +293,8 @@ class DecisionEngine:
                             score=score,
                             sentiment_score=sentiment_score,
                             market_data_fresh=is_fresh,
+                            canonical_id=canonical_id,
+                            asset_class=asset_class,
                             metadata={
                                 **meta,
                                 "sentiment_veto": True,
@@ -257,8 +303,8 @@ class DecisionEngine:
                         )
                     )
 
-        return cls.sort_candidates(candidates)
 
+        return cls.sort_candidates(candidates)
 
     @classmethod
     def plan_decisions(
@@ -356,7 +402,23 @@ class DecisionEngine:
                 )
                 continue
 
-            # 3. Entry candidates: evaluate against working portfolio capacity and risk limits
+            # 3. Scanner score failure: fail closed, do not allow alphabetical entry winner
+            if cand.metadata.get("scoring_failed") is True:
+                rec = DecisionRecord(
+                    decision_id=cand_id,
+                    timestamp=eval_ts,
+                    symbol=cand.symbol,
+                    action=cand.action,
+                    candidate_type=cand.candidate_type,
+                    outcome=DecisionOutcome.BLOCKED_RISK,
+                    reasons=("BLOCK_SCANNER_SCORING_FAILED",),
+                )
+                planned_decisions.append(
+                    PlannedDecision(candidate=cand, record=rec, approved=False)
+                )
+                continue
+
+            # 4. Entry candidates: evaluate against working portfolio capacity and risk limits
             side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"
 
             if cand.symbol in working_positions:
@@ -504,17 +566,17 @@ class DecisionEngine:
                         amount=sizing_result.amount,
                         entry_price=cand.signal_price,
                         margin=sizing_result.margin,
-                        position_id=len(working_positions) + 1,
+                        position_id=0,
                         entry_time=eval_ts,
-                        entry_rsi=float(cand.metadata.get("rsi", 0.0)),
-                        entry_macd=float(cand.metadata.get("macd", 0.0)),
-                        entry_sma200=float(cand.metadata.get("sma200", 0.0)),
+                        entry_rsi=cand.metadata.get("rsi", 50.0),
+                        entry_macd=cand.metadata.get("macd", 0.0),
+                        entry_sma200=cand.metadata.get("sma200", cand.signal_price),
                         stop_loss_price=sl,
                         take_profit_price=tp,
                     )
                     working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
             else:
-                # Legacy risk-less mode
+                # Legacy allocation without RiskEngine
                 if working_cash < allocation_per_trade:
                     rec = DecisionRecord(
                         decision_id=cand_id,
@@ -523,14 +585,13 @@ class DecisionEngine:
                         action=cand.action,
                         candidate_type=cand.candidate_type,
                         outcome=DecisionOutcome.BLOCKED_PORTFOLIO,
-                        reasons=(RiskReason.BLOCK_INSUFFICIENT_CASH.value,),
+                        reasons=("BLOCK_INSUFFICIENT_CASH",),
                     )
                     planned_decisions.append(
                         PlannedDecision(candidate=cand, record=rec, approved=False)
                     )
                 else:
-                    margin = allocation_per_trade
-                    amount = margin / cand.signal_price
+                    coin_amount = allocation_per_trade / cand.signal_price
                     rec = DecisionRecord(
                         decision_id=cand_id,
                         timestamp=eval_ts,
@@ -538,29 +599,29 @@ class DecisionEngine:
                         action=cand.action,
                         candidate_type=cand.candidate_type,
                         outcome=DecisionOutcome.APPROVED,
-                        reasons=("ALLOW",),
+                        reasons=("OK",),
                     )
                     planned_decisions.append(
                         PlannedDecision(
                             candidate=cand,
                             record=rec,
                             approved=True,
-                            allocated_margin=margin,
-                            allocated_amount=amount,
+                            allocated_margin=allocation_per_trade,
+                            allocated_amount=coin_amount,
                         )
                     )
-                    working_cash -= margin
+                    working_cash -= allocation_per_trade
                     working_positions[cand.symbol] = PositionRecord(
                         symbol=cand.symbol,
                         position_side=side,
-                        amount=amount,
+                        amount=coin_amount,
                         entry_price=cand.signal_price,
-                        margin=margin,
-                        position_id=len(working_positions) + 1,
+                        margin=allocation_per_trade,
+                        position_id=0,
                         entry_time=eval_ts,
-                        entry_rsi=float(cand.metadata.get("rsi", 0.0)),
-                        entry_macd=float(cand.metadata.get("macd", 0.0)),
-                        entry_sma200=float(cand.metadata.get("sma200", 0.0)),
+                        entry_rsi=cand.metadata.get("rsi", 50.0),
+                        entry_macd=cand.metadata.get("macd", 0.0),
+                        entry_sma200=cand.metadata.get("sma200", cand.signal_price),
                     )
                     working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
 

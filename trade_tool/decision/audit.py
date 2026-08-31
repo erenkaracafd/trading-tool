@@ -1,7 +1,7 @@
 """Durable and thread-safe persistence for Decision Engine audit records (Phase 2E).
 
 Persists and retrieves reconciled DecisionPlan snapshots independently from trades.json.
-Uses FileLock for atomic concurrent-write safety.
+Uses FileLock from trade_tool.locking for atomic concurrent-write safety.
 """
 
 from __future__ import annotations
@@ -12,10 +12,15 @@ from pathlib import Path
 from typing import Optional
 
 from trade_tool.decision.models import DecisionPlan
-from trade_tool.execution import FileLock
+from trade_tool.locking import FileLock
 
 
 DEFAULT_AUDIT_PATH = os.path.join("storage", "decision_audit.jsonl")
+
+
+class DecisionAuditError(Exception):
+    """Raised when decision plan audit persistence or retrieval fails."""
+    pass
 
 
 class DecisionAuditStore:
@@ -34,13 +39,21 @@ class DecisionAuditStore:
         if not isinstance(plan, DecisionPlan):
             raise TypeError(f"Expected DecisionPlan instance, got {type(plan).__name__}")
 
-        payload = plan.to_dict()
-        line = json.dumps(payload, ensure_ascii=False)
+        try:
+            payload = plan.to_dict()
+            line = json.dumps(payload, ensure_ascii=False)
 
-        with FileLock(str(self.lock_path)):
-            self._ensure_dir()
-            with open(self.audit_path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with FileLock(str(self.lock_path)):
+                self._ensure_dir()
+                with open(self.audit_path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+                    f.flush()
+        except Exception as exc:
+            if isinstance(exc, (TypeError, ValueError)):
+                raise
+            raise DecisionAuditError(
+                f"Failed to record decision plan to {self.audit_path}: {exc}"
+            ) from exc
 
     def load_decision_plans(self) -> list[DecisionPlan]:
         """Load all persisted DecisionPlans in chronological order."""
@@ -80,4 +93,3 @@ class DecisionAuditStore:
         """Load the most recently persisted DecisionPlan, or None if empty."""
         plans = self.load_decision_plans()
         return plans[-1] if plans else None
-

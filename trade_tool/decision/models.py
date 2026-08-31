@@ -1,7 +1,7 @@
 """Domain models and enumerations for the Deterministic Decision Engine (Phase 2E).
 
 Provides immutable data structures representing evaluated candidates,
-ranking metrics, and audit-ready decision records.
+ranking metrics, audit-ready decision records, and versioned decision plans.
 """
 
 from __future__ import annotations
@@ -12,6 +12,48 @@ import math
 from typing import Any, Mapping, Optional
 
 from trade_tool.risk.models import AssetClass, PositionSizingResult
+
+
+def _check_finite_float(
+    val: Any,
+    name: str,
+    *,
+    min_val: Optional[float] = None,
+    allow_none: bool = False,
+) -> Optional[float]:
+    """Strictly validate and return a finite float, rejecting bools, NaN, inf, and out-of-bound values."""
+    if val is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{name} cannot be None")
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        raise ValueError(f"{name} must be a finite float, got {val!r} ({type(val).__name__})")
+    f = float(val)
+    if min_val is not None and f < min_val:
+        raise ValueError(f"{name} must be >= {min_val}, got {f}")
+    return f
+
+
+def _check_bool(val: Any, name: str, *, allow_none: bool = False) -> Optional[bool]:
+    """Strictly validate and return a bool, rejecting string booleans or int coercions."""
+    if val is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{name} cannot be None")
+    if not isinstance(val, bool):
+        raise ValueError(f"{name} must be a bool, got {val!r} ({type(val).__name__})")
+    return val
+
+
+def _check_int_id(val: Any, name: str, *, allow_none: bool = False) -> Optional[int]:
+    """Strictly validate and return a positive integer ID, rejecting bools and non-positive ints."""
+    if val is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{name} cannot be None")
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise ValueError(f"{name} must be a positive integer, got {val!r} ({type(val).__name__})")
+    return int(val)
 
 
 class CandidateType(str, Enum):
@@ -34,6 +76,32 @@ class DecisionOutcome(str, Enum):
     BLOCKED_STALE = "BLOCKED_STALE"
     SKIPPED_CAPACITY = "SKIPPED_CAPACITY"
     NO_ACTION = "NO_ACTION"
+
+
+def map_reasons_to_decision_outcome(reasons: tuple[str, ...] | list[str] | set[str]) -> DecisionOutcome:
+    """Deterministic, policy-driven mapping from execution/risk reasons to a DecisionOutcome."""
+    r_set = set(reasons or ())
+    if not r_set or "OK" in r_set or "ALLOW" in r_set:
+        return DecisionOutcome.EXECUTED
+    if "BLOCK_STALE_MARKET_DATA" in r_set or any("STALE" in r for r in r_set):
+        return DecisionOutcome.BLOCKED_STALE
+    if any(r in ("BLOCKED_SENTIMENT", "SENTIMENT_REJECTED", "SENTIMENT_VETO") for r in r_set):
+        return DecisionOutcome.BLOCKED_SENTIMENT
+    if "BLOCK_MAX_CONCURRENT_POSITIONS" in r_set:
+        return DecisionOutcome.SKIPPED_CAPACITY
+    if any(
+        r in (
+            "BLOCK_INSUFFICIENT_CASH",
+            "BLOCK_GROSS_EXPOSURE_EXCEEDED",
+            "BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED",
+            "BLOCK_MAX_PORTFOLIO_RISK_EXCEEDED",
+        )
+        for r in r_set
+    ):
+        return DecisionOutcome.BLOCKED_PORTFOLIO
+    if any(r in ("ALREADY_HOLDING_POSITION", "NO_ACTIVE_POSITION", "NOT_TRIGGERED") for r in r_set):
+        return DecisionOutcome.NO_ACTION
+    return DecisionOutcome.BLOCKED_RISK
 
 
 @dataclass(frozen=True)
@@ -63,30 +131,14 @@ class DecisionCandidate:
             raise ValueError(f"candidate_type must be a CandidateType enum, got {self.candidate_type!r}")
         if not isinstance(self.action, str) or not self.action.strip():
             raise ValueError(f"action must be a non-empty string, got {self.action!r}")
-        if (
-            not isinstance(self.signal_price, (int, float))
-            or isinstance(self.signal_price, bool)
-            or not math.isfinite(self.signal_price)
-            or self.signal_price <= 0
-        ):
-            raise ValueError(f"signal_price must be a positive finite number, got {self.signal_price!r}")
+        _check_finite_float(self.signal_price, "signal_price", min_val=1e-12)
         if not isinstance(self.confirmed_ts, str) or not self.confirmed_ts.strip():
             raise ValueError(f"confirmed_ts must be a non-empty string, got {self.confirmed_ts!r}")
-        if (
-            not isinstance(self.score, (int, float))
-            or isinstance(self.score, bool)
-            or not math.isfinite(self.score)
-        ):
-            raise ValueError(f"score must be a finite float, got {self.score!r}")
+        _check_finite_float(self.score, "score")
         if self.sentiment_score is not None:
-            if (
-                not isinstance(self.sentiment_score, (int, float))
-                or isinstance(self.sentiment_score, bool)
-                or not math.isfinite(self.sentiment_score)
-            ):
-                raise ValueError(f"sentiment_score must be a finite float or None, got {self.sentiment_score!r}")
-        if self.market_data_fresh is not None and not isinstance(self.market_data_fresh, bool):
-            raise ValueError(f"market_data_fresh must be a bool or None, got {self.market_data_fresh!r}")
+            _check_finite_float(self.sentiment_score, "sentiment_score")
+        if self.market_data_fresh is not None:
+            _check_bool(self.market_data_fresh, "market_data_fresh")
         if self.canonical_id is not None and (not isinstance(self.canonical_id, str) or not self.canonical_id.strip()):
             raise ValueError(f"canonical_id must be a non-empty string or None, got {self.canonical_id!r}")
         if self.asset_class is not None and not isinstance(self.asset_class, AssetClass):
@@ -109,6 +161,8 @@ class DecisionCandidate:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> DecisionCandidate:
+        if not isinstance(d, Mapping):
+            raise TypeError(f"Expected dict-like mapping for DecisionCandidate, got {type(d).__name__}")
         candidate_type_raw = d.get("candidate_type")
         candidate_type = (
             candidate_type_raw
@@ -116,14 +170,10 @@ class DecisionCandidate:
             else CandidateType(str(candidate_type_raw))
         )
 
-        # Strict validation of market_data_fresh
-        if "market_data_fresh" in d and d["market_data_fresh"] is not None:
-            raw_fresh = d["market_data_fresh"]
-            if not isinstance(raw_fresh, bool):
-                raise ValueError(f"market_data_fresh must be a bool or None, got {type(raw_fresh).__name__} ({raw_fresh!r})")
-            market_data_fresh: Optional[bool] = raw_fresh
-        else:
-            market_data_fresh = None
+        signal_price = _check_finite_float(d.get("signal_price"), "signal_price", min_val=1e-12)
+        score = _check_finite_float(d.get("score", 0.0), "score")
+        sentiment_score = _check_finite_float(d.get("sentiment_score"), "sentiment_score", allow_none=True)
+        market_data_fresh = _check_bool(d.get("market_data_fresh"), "market_data_fresh", allow_none=True)
 
         asset_class_raw = d.get("asset_class")
         if asset_class_raw is not None:
@@ -139,10 +189,10 @@ class DecisionCandidate:
             symbol=str(d["symbol"]),
             candidate_type=candidate_type,
             action=str(d["action"]),
-            signal_price=float(d["signal_price"]),
+            signal_price=signal_price,  # type: ignore[arg-type]
             confirmed_ts=str(d["confirmed_ts"]),
-            score=float(d.get("score", 0.0)),
-            sentiment_score=float(d["sentiment_score"]) if d.get("sentiment_score") is not None else None,
+            score=score,  # type: ignore[arg-type]
+            sentiment_score=sentiment_score,
             market_data_fresh=market_data_fresh,
             canonical_id=str(d["canonical_id"]) if d.get("canonical_id") is not None else None,
             asset_class=asset_class,
@@ -181,6 +231,10 @@ class DecisionRecord:
             raise ValueError(f"outcome must be a DecisionOutcome enum, got {self.outcome!r}")
         if not isinstance(self.reasons, tuple):
             object.__setattr__(self, "reasons", tuple(self.reasons))
+        if self.trade_id is not None:
+            _check_int_id(self.trade_id, "trade_id")
+        if self.position_id is not None:
+            _check_int_id(self.position_id, "position_id")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -199,6 +253,8 @@ class DecisionRecord:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> DecisionRecord:
+        if not isinstance(d, Mapping):
+            raise TypeError(f"Expected dict-like mapping for DecisionRecord, got {type(d).__name__}")
         candidate_type_raw = d.get("candidate_type")
         candidate_type = (
             candidate_type_raw
@@ -211,6 +267,9 @@ class DecisionRecord:
             if isinstance(outcome_raw, DecisionOutcome)
             else DecisionOutcome(str(outcome_raw))
         )
+        trade_id = _check_int_id(d.get("trade_id"), "trade_id", allow_none=True)
+        position_id = _check_int_id(d.get("position_id"), "position_id", allow_none=True)
+
         risk_result_dict = d.get("risk_result")
         risk_result = (
             PositionSizingResult.from_dict(risk_result_dict)
@@ -225,8 +284,8 @@ class DecisionRecord:
             candidate_type=candidate_type,
             outcome=outcome,
             reasons=tuple(str(r) for r in d.get("reasons", ())),
-            trade_id=int(d["trade_id"]) if d.get("trade_id") is not None else None,
-            position_id=int(d["position_id"]) if d.get("position_id") is not None else None,
+            trade_id=trade_id,
+            position_id=position_id,
             risk_result=risk_result,
             metadata=dict(d.get("metadata", {})),
         )
@@ -244,6 +303,19 @@ class PlannedDecision:
     allocated_amount: float = 0.0
     stop_loss_price: Optional[float] = None
     take_profit_price: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.candidate, DecisionCandidate):
+            raise TypeError(f"candidate must be DecisionCandidate, got {type(self.candidate).__name__}")
+        if not isinstance(self.record, DecisionRecord):
+            raise TypeError(f"record must be DecisionRecord, got {type(self.record).__name__}")
+        _check_bool(self.approved, "approved")
+        _check_finite_float(self.allocated_margin, "allocated_margin", min_val=0.0)
+        _check_finite_float(self.allocated_amount, "allocated_amount", min_val=0.0)
+        if self.stop_loss_price is not None:
+            _check_finite_float(self.stop_loss_price, "stop_loss_price", min_val=1e-12)
+        if self.take_profit_price is not None:
+            _check_finite_float(self.take_profit_price, "take_profit_price", min_val=1e-12)
 
     @property
     def symbol(self) -> str:
@@ -267,20 +339,32 @@ class PlannedDecision:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> PlannedDecision:
+        if not isinstance(d, Mapping):
+            raise TypeError(f"Expected dict-like mapping for PlannedDecision, got {type(d).__name__}")
         candidate = DecisionCandidate.from_dict(d["candidate"])
         record = DecisionRecord.from_dict(d["record"])
         sizing_dict = d.get("sizing_result")
         sizing_result = PositionSizingResult.from_dict(sizing_dict) if sizing_dict is not None else None
+
+        approved = _check_bool(d.get("approved", False), "approved")
+        allocated_margin = _check_finite_float(d.get("allocated_margin", 0.0), "allocated_margin", min_val=0.0)
+        allocated_amount = _check_finite_float(d.get("allocated_amount", 0.0), "allocated_amount", min_val=0.0)
+        stop_loss_price = _check_finite_float(d.get("stop_loss_price"), "stop_loss_price", min_val=1e-12, allow_none=True)
+        take_profit_price = _check_finite_float(d.get("take_profit_price"), "take_profit_price", min_val=1e-12, allow_none=True)
+
         return cls(
             candidate=candidate,
             record=record,
             sizing_result=sizing_result,
-            approved=bool(d.get("approved", False)),
-            allocated_margin=float(d.get("allocated_margin", 0.0)),
-            allocated_amount=float(d.get("allocated_amount", 0.0)),
-            stop_loss_price=float(d["stop_loss_price"]) if d.get("stop_loss_price") is not None else None,
-            take_profit_price=float(d["take_profit_price"]) if d.get("take_profit_price") is not None else None,
+            approved=approved,  # type: ignore[arg-type]
+            allocated_margin=allocated_margin,  # type: ignore[arg-type]
+            allocated_amount=allocated_amount,  # type: ignore[arg-type]
+            stop_loss_price=stop_loss_price,
+            take_profit_price=take_profit_price,
         )
+
+
+CURRENT_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -290,6 +374,16 @@ class DecisionPlan:
     decisions: tuple[PlannedDecision, ...] = ()
     cycle_id: Optional[str] = None
     timestamp: Optional[str] = None
+    schema_version: int = CURRENT_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.decisions, tuple):
+            object.__setattr__(self, "decisions", tuple(self.decisions))
+        for i, d in enumerate(self.decisions):
+            if not isinstance(d, PlannedDecision):
+                raise TypeError(f"decisions[{i}] must be PlannedDecision, got {type(d).__name__}")
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version != CURRENT_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported schema_version: {self.schema_version!r} (expected {CURRENT_SCHEMA_VERSION})")
 
     @property
     def approved_decisions(self) -> tuple[PlannedDecision, ...]:
@@ -309,6 +403,7 @@ class DecisionPlan:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "schema_version": self.schema_version,
             "cycle_id": self.cycle_id,
             "timestamp": self.timestamp,
             "decisions": [d.to_dict() for d in self.decisions],
@@ -316,9 +411,19 @@ class DecisionPlan:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> DecisionPlan:
-        decisions_list = d.get("decisions", [])
+        if not isinstance(d, Mapping):
+            raise TypeError(f"Expected dict-like mapping for DecisionPlan, got {type(d).__name__}")
+        version_raw = d.get("schema_version", CURRENT_SCHEMA_VERSION)
+        if isinstance(version_raw, bool) or not isinstance(version_raw, int) or version_raw != CURRENT_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported schema_version {version_raw!r} in DecisionPlan (supported: {CURRENT_SCHEMA_VERSION})")
+
+        decisions_raw = d.get("decisions", [])
+        if not isinstance(decisions_raw, (list, tuple)):
+            raise ValueError(f"decisions must be a list, got {type(decisions_raw).__name__}")
+
         return cls(
-            decisions=tuple(PlannedDecision.from_dict(item) for item in decisions_list),
+            decisions=tuple(PlannedDecision.from_dict(item) for item in decisions_raw),
             cycle_id=str(d["cycle_id"]) if d.get("cycle_id") is not None else None,
             timestamp=str(d["timestamp"]) if d.get("timestamp") is not None else None,
+            schema_version=version_raw,
         )

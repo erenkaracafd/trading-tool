@@ -30,7 +30,9 @@ from trade_tool.decision import (
     DecisionRecord,
     PlannedDecision,
 )
+from trade_tool.decision.models import map_reasons_to_decision_outcome
 from trade_tool.market_data import DataFetcher
+
 from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.service import MarketDataService
 from trade_tool.models import EntryAttemptResult, TradeRecord
@@ -360,11 +362,14 @@ def _is_retryable(
             if hasattr(entry_attempt, "retryable"):
                 return bool(entry_attempt.retryable)
             reasons = getattr(entry_attempt, "reasons", ())
+            if any(r in ("BLOCKED_SENTIMENT", "SENTIMENT_REJECTED", "SENTIMENT_VETO") for r in reasons):
+                return True
             return is_risk_reason_retryable(reasons)
         return False
     if action == "NONE" and "BLOCKED (SENTIMENT)" in status.get("label", ""):
         return True
     return False
+
 
 
 def evaluate_and_trade_symbol(
@@ -677,6 +682,16 @@ def evaluate_and_trade_all(
                     executor._save()
                     executed.append(trade)
                     live_prices[symbol] = float(get_live_row(df)["close"])
+                    runtime_risk_res = (
+                        executor.last_entry_attempt.risk_result
+                        if executor.last_entry_attempt and executor.last_entry_attempt.risk_result is not None
+                        else decision.record.risk_result
+                    )
+                    runtime_reasons = (
+                        executor.last_entry_attempt.reasons
+                        if executor.last_entry_attempt and executor.last_entry_attempt.reasons
+                        else decision.record.reasons
+                    )
                     reconciled_rec = DecisionRecord(
                         decision_id=decision.record.decision_id,
                         timestamp=decision.record.timestamp,
@@ -684,19 +699,24 @@ def evaluate_and_trade_all(
                         action=decision.record.action,
                         candidate_type=decision.record.candidate_type,
                         outcome=DecisionOutcome.EXECUTED,
-                        reasons=decision.record.reasons,
+                        reasons=runtime_reasons,
                         trade_id=trade.id,
                         position_id=trade.position_id,
-                        risk_result=decision.record.risk_result,
+                        risk_result=runtime_risk_res,
                         metadata=decision.record.metadata,
+                    )
+                    pos_margin = (
+                        executor.portfolio.active_positions[symbol].margin
+                        if symbol in executor.portfolio.active_positions
+                        else decision.allocated_margin
                     )
                     reconciled_decisions.append(
                         PlannedDecision(
                             candidate=cand,
                             record=reconciled_rec,
-                            sizing_result=decision.sizing_result,
+                            sizing_result=runtime_risk_res,
                             approved=True,
-                            allocated_margin=decision.allocated_margin,
+                            allocated_margin=pos_margin,
                             allocated_amount=trade.amount,
                             stop_loss_price=trade.stop_loss_price,
                             take_profit_price=trade.take_profit_price,
@@ -706,14 +726,8 @@ def evaluate_and_trade_all(
                 else:
                     attempt = executor.last_entry_attempt
                     reasons = attempt.reasons if attempt is not None else decision.record.reasons
-                    if any("STALE" in str(r) for r in reasons):
-                        outcome = DecisionOutcome.BLOCKED_STALE
-                    elif any("CASH" in str(r) or "CONCURRENT" in str(r) for r in reasons):
-                        outcome = DecisionOutcome.BLOCKED_PORTFOLIO
-                    elif any("SENTIMENT" in str(r) for r in reasons):
-                        outcome = DecisionOutcome.BLOCKED_SENTIMENT
-                    else:
-                        outcome = DecisionOutcome.BLOCKED_RISK
+                    outcome = map_reasons_to_decision_outcome(reasons)
+                    runtime_risk_res = attempt.risk_result if attempt is not None else decision.record.risk_result
 
                     reconciled_rec = DecisionRecord(
                         decision_id=decision.record.decision_id,
@@ -723,14 +737,14 @@ def evaluate_and_trade_all(
                         candidate_type=decision.record.candidate_type,
                         outcome=outcome,
                         reasons=reasons,
-                        risk_result=attempt.risk_result if attempt is not None else decision.record.risk_result,
+                        risk_result=runtime_risk_res,
                         metadata=decision.record.metadata,
                     )
                     reconciled_decisions.append(
                         PlannedDecision(
                             candidate=cand,
                             record=reconciled_rec,
-                            sizing_result=decision.sizing_result,
+                            sizing_result=runtime_risk_res,
                             approved=False,
                         )
                     )
@@ -743,6 +757,7 @@ def evaluate_and_trade_all(
                 reconciled_decisions.append(decision)
                 is_retry = (
                     cand.metadata.get("sentiment_veto") is True
+                    or any(r in ("BLOCKED_SENTIMENT", "SENTIMENT_REJECTED", "SENTIMENT_VETO") for r in decision.record.reasons)
                     or is_risk_reason_retryable(decision.record.reasons)
                 )
                 executor.last_entry_attempt = EntryAttemptResult(
@@ -794,18 +809,19 @@ def evaluate_and_trade_all(
     executor.last_decision_plan = final_plan
 
     # 6. Durable Decision Audit Persistence (isolated from trades.json)
+    executor.last_decision_audit_error = None
     if audit_store is not None:
         try:
             audit_store.record_decision_plan(final_plan)
-        except Exception:
-            pass
+        except Exception as exc:
+            executor.last_decision_audit_error = f"Decision audit persistence failed: {exc}"
     elif hasattr(executor, "storage_path") and executor.storage_path:
         try:
             import os
             audit_dir = os.path.dirname(executor.storage_path) or "storage"
             audit_file = os.path.join(audit_dir, "decision_audit.jsonl")
             DecisionAuditStore(audit_file).record_decision_plan(final_plan)
-        except Exception:
-            pass
+        except Exception as exc:
+            executor.last_decision_audit_error = f"Decision audit persistence failed: {exc}"
 
     return executed
