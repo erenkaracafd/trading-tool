@@ -7,6 +7,7 @@ Uses FileLock from trade_tool.locking for atomic concurrent-write safety.
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -31,13 +32,49 @@ class DecisionAuditError(Exception):
     pass
 
 
+def validate_planned_plan_for_audit(planned_plan: DecisionPlan) -> None:
+    """Validate that a pre-execution DecisionPlan contains valid pre-execution outcomes."""
+    if not isinstance(planned_plan, DecisionPlan):
+        raise TypeError(f"Expected DecisionPlan instance, got {type(planned_plan).__name__}")
+    if not planned_plan.cycle_id or not planned_plan.timestamp:
+        raise DecisionAuditError(
+            f"planned_plan must have non-empty cycle_id and timestamp, got cycle_id={planned_plan.cycle_id!r}, timestamp={planned_plan.timestamp!r}"
+        )
+    for i, dec in enumerate(planned_plan.decisions):
+        rec = dec.record
+        if rec.outcome is DecisionOutcome.EXECUTED:
+            raise DecisionAuditError(
+                f"Invalid planned DecisionPlan at index {i} ({rec.symbol}): "
+                f"Outcome is EXECUTED in pre-execution planned plan."
+            )
+        if rec.outcome is DecisionOutcome.APPROVED:
+            if not dec.approved:
+                raise DecisionAuditError(
+                    f"Invalid planned DecisionPlan at index {i} ({rec.symbol}): "
+                    f"Outcome is APPROVED but approved is False."
+                )
+        else:
+            if dec.approved:
+                raise DecisionAuditError(
+                    f"Invalid planned DecisionPlan at index {i} ({rec.symbol}): "
+                    f"Outcome is {rec.outcome.value} but approved is True."
+                )
+
+
 def validate_final_plan_for_audit(final_plan: DecisionPlan) -> None:
     """Validate that a final reconciled DecisionPlan contains only truthful runtime execution outcomes.
 
     Rules:
-    1. Pre-execution APPROVED outcomes are forbidden in final runtime plans (must be EXECUTED, BLOCKED_*, etc.).
-    2. EXECUTED outcomes must contain valid positive trade_id and position_id.
+    1. Pre-execution APPROVED outcomes are forbidden in final runtime plans.
+    2. EXECUTED outcomes must contain approved=True and valid positive trade_id and position_id.
+    3. Non-EXECUTED outcomes (BLOCKED_*, SKIPPED_*, NO_ACTION) must have approved=False and no execution IDs.
     """
+    if not isinstance(final_plan, DecisionPlan):
+        raise TypeError(f"Expected DecisionPlan instance, got {type(final_plan).__name__}")
+    if not final_plan.cycle_id or not final_plan.timestamp:
+        raise DecisionAuditError(
+            f"final_plan must have non-empty cycle_id and timestamp, got cycle_id={final_plan.cycle_id!r}, timestamp={final_plan.timestamp!r}"
+        )
     for i, dec in enumerate(final_plan.decisions):
         rec = dec.record
         if rec.outcome is DecisionOutcome.APPROVED:
@@ -46,11 +83,119 @@ def validate_final_plan_for_audit(final_plan: DecisionPlan) -> None:
                 f"Outcome is still pre-execution APPROVED. Final plan must record actual runtime outcome."
             )
         if rec.outcome is DecisionOutcome.EXECUTED:
+            if not dec.approved:
+                raise DecisionAuditError(
+                    f"Invalid final DecisionPlan at index {i} ({rec.symbol}): "
+                    f"Outcome is EXECUTED but approved is False."
+                )
             if rec.trade_id is None or rec.position_id is None:
                 raise DecisionAuditError(
                     f"Invalid final DecisionPlan at index {i} ({rec.symbol}): "
                     f"Outcome is EXECUTED but trade_id={rec.trade_id} or position_id={rec.position_id} is missing."
                 )
+        else:
+            if dec.approved:
+                raise DecisionAuditError(
+                    f"Invalid final DecisionPlan at index {i} ({rec.symbol}): "
+                    f"Outcome is {rec.outcome.value} but approved is True."
+                )
+            if rec.trade_id is not None or rec.position_id is not None:
+                raise DecisionAuditError(
+                    f"Invalid final DecisionPlan at index {i} ({rec.symbol}): "
+                    f"Outcome is {rec.outcome.value} but trade_id={rec.trade_id} or position_id={rec.position_id} is present."
+                )
+
+
+def validate_decision_cycle_audit(cycle_audit: DecisionCycleAudit) -> None:
+    """Authoritative cycle-audit validator enforcing complete Phase 2E audit invariants.
+
+    Enforces:
+    1. Supported schema versions.
+    2. Replay snapshot validity: non-null cycle_id/timestamp and strict config validation.
+    3. Planned plan validity and outcome/approved consistency.
+    4. Final plan validity and outcome/approved consistency.
+    5. Identity and timestamp cross-record alignment.
+    6. Replay snapshot reproduces planned_plan exactly.
+    """
+    from trade_tool.config import StrategyConfig
+    from trade_tool.decision.models import replay_decision_snapshot
+    from trade_tool.risk.config import RiskConfig
+
+    if not isinstance(cycle_audit, DecisionCycleAudit):
+        raise TypeError(f"Expected DecisionCycleAudit instance, got {type(cycle_audit).__name__}")
+
+    snap = cycle_audit.replay_snapshot
+    planned = cycle_audit.planned_plan
+    final = cycle_audit.final_plan
+
+    if cycle_audit.schema_version != CURRENT_SCHEMA_VERSION:
+        raise ValueError(f"Unsupported schema_version: {cycle_audit.schema_version} (expected {CURRENT_SCHEMA_VERSION})")
+
+    if not snap.cycle_id or not snap.timestamp:
+        raise DecisionAuditError(
+            f"replay_snapshot must have non-empty cycle_id and timestamp, got cycle_id={snap.cycle_id!r}, timestamp={snap.timestamp!r}"
+        )
+
+    # Validate snapshot configurations against complete strict schema
+    StrategyConfig.from_dict(snap.config)
+    if snap.risk_config is not None:
+        RiskConfig.from_dict(snap.risk_config)
+
+    # Validate planned and final plans
+    validate_planned_plan_for_audit(planned)
+    validate_final_plan_for_audit(final)
+
+    # Cross-object identity consistency
+    if snap.cycle_id != planned.cycle_id or planned.cycle_id != final.cycle_id:
+        raise DecisionAuditError(
+            f"Cycle ID mismatch across audit components: snapshot={snap.cycle_id!r}, "
+            f"planned={planned.cycle_id!r}, final={final.cycle_id!r}"
+        )
+    def _canon_ts(ts_val: str) -> str:
+        try:
+            return datetime.fromisoformat(ts_val).isoformat()
+        except Exception:
+            return ts_val
+
+    if _canon_ts(snap.timestamp) != _canon_ts(planned.timestamp) or _canon_ts(planned.timestamp) != _canon_ts(final.timestamp):
+        raise DecisionAuditError(
+            f"Timestamp mismatch across audit components: snapshot={snap.timestamp!r}, "
+            f"planned={planned.timestamp!r}, final={final.timestamp!r}"
+        )
+
+    if len(planned.decisions) != len(final.decisions):
+        raise DecisionAuditError(
+            f"Decision count mismatch between planned ({len(planned.decisions)}) and final ({len(final.decisions)}) plans"
+        )
+
+    for i, (d_planned, d_final) in enumerate(zip(planned.decisions, final.decisions)):
+        if d_planned.record.decision_id != d_final.record.decision_id:
+            raise DecisionAuditError(
+                f"Decision ID mismatch at index {i}: planned={d_planned.record.decision_id!r}, "
+                f"final={d_final.record.decision_id!r}"
+            )
+        if d_planned.symbol != d_final.symbol:
+            raise DecisionAuditError(
+                f"Decision symbol mismatch at index {i}: planned={d_planned.symbol!r}, "
+                f"final={d_final.symbol!r}"
+            )
+        if d_planned.record.action != d_final.record.action:
+            raise DecisionAuditError(
+                f"Decision action mismatch at index {i}: planned={d_planned.record.action!r}, "
+                f"final={d_final.record.action!r}"
+            )
+        if d_planned.candidate.candidate_type != d_final.candidate.candidate_type:
+            raise DecisionAuditError(
+                f"Decision candidate_type mismatch at index {i}: planned={d_planned.candidate.candidate_type!r}, "
+                f"final={d_final.candidate.candidate_type!r}"
+            )
+
+    # Prove replay_snapshot reproduces planned_plan exactly
+    replayed = replay_decision_snapshot(snap)
+    if replayed.to_dict() != planned.to_dict():
+        raise DecisionAuditError(
+            f"Replay plan verification failed: replay_snapshot does not reproduce planned_plan (cycle_id={snap.cycle_id!r})"
+        )
 
 
 class DecisionAuditStore:
@@ -69,8 +214,8 @@ class DecisionAuditStore:
         if not isinstance(cycle_audit, DecisionCycleAudit):
             raise TypeError(f"Expected DecisionCycleAudit instance, got {type(cycle_audit).__name__}")
 
-        # Validate that final plan contains only runtime truth (no raw APPROVED, EXECUTED has IDs)
-        validate_final_plan_for_audit(cycle_audit.final_plan)
+        # Run authoritative cycle audit validation before touching disk or lock
+        validate_decision_cycle_audit(cycle_audit)
 
         try:
             payload = cycle_audit.to_dict()
@@ -104,8 +249,6 @@ class DecisionAuditStore:
         if not isinstance(final_plan, DecisionPlan):
             raise TypeError(f"Expected DecisionPlan instance, got {type(final_plan).__name__}")
 
-        validate_final_plan_for_audit(final_plan)
-
         if replay_snapshot is not None and planned_plan is not None:
             cycle_audit = DecisionCycleAudit(
                 replay_snapshot=replay_snapshot,
@@ -114,6 +257,8 @@ class DecisionAuditStore:
             )
             self.record_cycle_audit(cycle_audit)
             return
+
+        validate_final_plan_for_audit(final_plan)
 
         # Direct legacy final plan recording fallback (enforces durability and truth validation)
         try:
@@ -193,11 +338,21 @@ class DecisionAuditStore:
                         )
 
                     try:
-                        if "final_plan" in data:
-                            plans.append(DecisionPlan.from_dict(data["final_plan"]))
+                        if "replay_snapshot" in data:
+                            # Complete cycle records must go through full cycle audit validation
+                            audit = DecisionCycleAudit.from_dict(data)
+                            plans.append(audit.final_plan)
+                        elif "final_plan" in data:
+                            plan = DecisionPlan.from_dict(data["final_plan"])
+                            validate_final_plan_for_audit(plan)
+                            plans.append(plan)
                         else:
-                            plans.append(DecisionPlan.from_dict(data))
+                            plan = DecisionPlan.from_dict(data)
+                            validate_final_plan_for_audit(plan)
+                            plans.append(plan)
                     except Exception as exc:
+                        if isinstance(exc, (ValueError, TypeError, DecisionAuditError)):
+                            raise
                         raise ValueError(
                             f"Invalid decision audit schema at line {line_idx} in {self.audit_path}: {exc}"
                         ) from exc

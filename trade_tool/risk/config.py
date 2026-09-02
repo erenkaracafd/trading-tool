@@ -92,21 +92,47 @@ class RiskConfig:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RiskConfig:
-        """Strictly deserialize and validate risk configuration from a dictionary."""
+        """Strictly deserialize and validate risk configuration from a dictionary.
+
+        Rejects missing keys, unknown keys, bool numeric coercion, non-finite floats,
+        and invalid bounds. Never silently inserts defaults.
+        """
         if not isinstance(data, (dict, Mapping)):
             raise ValueError(f"Expected mapping for RiskConfig, got {type(data).__name__}")
 
-        def _get_float(key: str, default: float) -> float:
-            if key not in data:
-                return default
+        schema_keys = frozenset({
+            "max_risk_per_trade_pct",
+            "atr_stop_multiplier",
+            "take_profit_risk_multiplier",
+            "min_stop_distance_pct",
+            "max_stop_distance_pct",
+            "min_risk_reward_ratio",
+            "max_allocation_per_trade",
+            "max_daily_loss_pct",
+            "max_portfolio_risk_pct",
+            "max_gross_exposure_pct",
+            "max_directional_exposure_pct",
+            "min_notional_crypto",
+            "min_notional_equity",
+            "default_crypto_step_size",
+            "default_equity_step_size",
+        })
+
+        extra_keys = set(data.keys()) - schema_keys
+        if extra_keys:
+            raise ValueError(f"Unknown keys in RiskConfig payload: {sorted(extra_keys)}")
+
+        missing_keys = schema_keys - set(data.keys())
+        if missing_keys:
+            raise ValueError(f"Missing required keys in RiskConfig payload: {sorted(missing_keys)}")
+
+        def _get_float(key: str) -> float:
             val = data[key]
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                 raise ValueError(f"RiskConfig.{key} must be a finite number, got {val!r}")
             return float(val)
 
-        def _get_optional_float(key: str, default: Optional[float]) -> Optional[float]:
-            if key not in data:
-                return default
+        def _get_optional_float(key: str) -> Optional[float]:
             val = data[key]
             if val is None:
                 return None
@@ -115,19 +141,19 @@ class RiskConfig:
             return float(val)
 
         return cls(
-            max_risk_per_trade_pct=_get_float("max_risk_per_trade_pct", 1.0),
-            atr_stop_multiplier=_get_float("atr_stop_multiplier", 2.0),
-            take_profit_risk_multiplier=_get_float("take_profit_risk_multiplier", 2.0),
-            min_stop_distance_pct=_get_float("min_stop_distance_pct", 0.5),
-            max_stop_distance_pct=_get_float("max_stop_distance_pct", 10.0),
-            min_risk_reward_ratio=_get_float("min_risk_reward_ratio", 1.5),
-            max_allocation_per_trade=_get_optional_float("max_allocation_per_trade", None),
-            max_daily_loss_pct=_get_float("max_daily_loss_pct", 3.0),
-            max_portfolio_risk_pct=_get_float("max_portfolio_risk_pct", 6.0),
-            max_gross_exposure_pct=_get_float("max_gross_exposure_pct", 100.0),
-            max_directional_exposure_pct=_get_float("max_directional_exposure_pct", 75.0),
-            min_notional_crypto=_get_float("min_notional_crypto", 10.0),
-            min_notional_equity=_get_float("min_notional_equity", 1.0),
-            default_crypto_step_size=_get_float("default_crypto_step_size", 0.0001),
-            default_equity_step_size=_get_float("default_equity_step_size", 1.0),
+            max_risk_per_trade_pct=_get_float("max_risk_per_trade_pct"),
+            atr_stop_multiplier=_get_float("atr_stop_multiplier"),
+            take_profit_risk_multiplier=_get_float("take_profit_risk_multiplier"),
+            min_stop_distance_pct=_get_float("min_stop_distance_pct"),
+            max_stop_distance_pct=_get_float("max_stop_distance_pct"),
+            min_risk_reward_ratio=_get_float("min_risk_reward_ratio"),
+            max_allocation_per_trade=_get_optional_float("max_allocation_per_trade"),
+            max_daily_loss_pct=_get_float("max_daily_loss_pct"),
+            max_portfolio_risk_pct=_get_float("max_portfolio_risk_pct"),
+            max_gross_exposure_pct=_get_float("max_gross_exposure_pct"),
+            max_directional_exposure_pct=_get_float("max_directional_exposure_pct"),
+            min_notional_crypto=_get_float("min_notional_crypto"),
+            min_notional_equity=_get_float("min_notional_equity"),
+            default_crypto_step_size=_get_float("default_crypto_step_size"),
+            default_equity_step_size=_get_float("default_equity_step_size"),
         )

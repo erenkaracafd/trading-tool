@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Optional
 
 from trade_tool.instruments import AssetClass
@@ -230,6 +231,7 @@ class DecisionCandidate:
             _check_non_empty_str(self.canonical_id, "canonical_id")
         if self.asset_class is not None and not isinstance(self.asset_class, AssetClass):
             raise ValueError(f"asset_class must be an AssetClass enum or None, got {self.asset_class!r}")
+        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -439,6 +441,16 @@ class PlannedDecision:
         if not isinstance(self.record, DecisionRecord):
             raise TypeError(f"record must be DecisionRecord, got {type(self.record).__name__}")
         _check_bool(self.approved, "approved")
+        if self.record.outcome in (DecisionOutcome.APPROVED, DecisionOutcome.EXECUTED):
+            if not self.approved:
+                raise ValueError(
+                    f"PlannedDecision outcome is {self.record.outcome.value} but approved=False for {self.symbol}"
+                )
+        else:
+            if self.approved:
+                raise ValueError(
+                    f"PlannedDecision outcome is {self.record.outcome.value} but approved=True for {self.symbol}"
+                )
         _check_finite_float(self.allocated_margin, "allocated_margin", min_val=0.0)
         _check_finite_float(self.allocated_amount, "allocated_amount", min_val=0.0)
         if self.stop_loss_price is not None:
@@ -560,14 +572,101 @@ class DecisionPlan:
         )
 
 
-def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> PositionRecord:
+class FrozenReplayPosition(PositionRecord):
+    """Immutable PositionRecord subclass for replay snapshots.
+
+    Prevents in-place mutation of replay position state while maintaining
+    full compatibility with Portfolio, DecisionEngine, and RiskEngine calculations.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        object.__setattr__(self, "_frozen", True)
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if getattr(self, "_frozen", False):
+            raise TypeError(f"FrozenReplayPosition is immutable; cannot modify {key!r}")
+        super().__setattr__(key, value)
+
+    def __delattr__(self, key: str) -> None:
+        if getattr(self, "_frozen", False):
+            raise TypeError(f"FrozenReplayPosition is immutable; cannot delete {key!r}")
+        super().__delattr__(key)
+
+
+class FrozenReplayPortfolio(Portfolio):
+    """Immutable Portfolio subclass for replay snapshots.
+
+    Prevents in-place mutation of cash or active_positions mapping.
+    """
+
+    def __init__(self, cash: float, active_positions: Mapping[str, PositionRecord]) -> None:
+        frozen_positions = MappingProxyType(dict(active_positions))
+        super().__init__(cash=cash, active_positions=frozen_positions)  # type: ignore[arg-type]
+        object.__setattr__(self, "_frozen", True)
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if getattr(self, "_frozen", False):
+            raise TypeError(f"FrozenReplayPortfolio is immutable; cannot modify {key!r}")
+        super().__setattr__(key, value)
+
+    def __delattr__(self, key: str) -> None:
+        if getattr(self, "_frozen", False):
+            raise TypeError(f"FrozenReplayPortfolio is immutable; cannot delete {key!r}")
+        super().__delattr__(key)
+
+
+REPLAY_POSITION_REQUIRED_KEYS: frozenset[str] = frozenset({
+    "symbol",
+    "position_side",
+    "amount",
+    "entry_price",
+    "margin",
+    "position_id",
+    "entry_time",
+})
+
+REPLAY_POSITION_KNOWN_KEYS: frozenset[str] = frozenset({
+    "symbol",
+    "position_side",
+    "amount",
+    "entry_price",
+    "margin",
+    "position_id",
+    "entry_time",
+    "entry_rsi",
+    "entry_macd",
+    "entry_sma200",
+    "entry_sentiment_score",
+    "sentiment_score",
+    "stop_loss_price",
+    "take_profit_price",
+    "risk_pct",
+    "risk_decision",
+})
+
+
+def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> FrozenReplayPosition:
     """Strictly deserialize and validate a PositionRecord specifically for replay snapshots.
 
-    Replay snapshots require strict types, non-negative amounts/margins, positive entry prices,
-    positive integer position_ids, and valid position sides.
+    Authoritative Replay Position Schema:
+    - Required fields: symbol, position_side, amount, entry_price, margin, position_id, entry_time.
+    - Optional fields: stop_loss_price, take_profit_price, risk_pct, risk_decision,
+      entry_rsi, entry_macd, entry_sma200, entry_sentiment_score.
+    - Rejects missing required keys and unknown keys.
+    - If present, stop_loss_price and take_profit_price must be strictly positive finite numbers (> 0).
+    - Returns an immutable FrozenReplayPosition.
     """
     if not isinstance(pos_d, Mapping):
         raise TypeError(f"Expected mapping for replay position snapshot, got {type(pos_d).__name__}")
+
+    extra = set(pos_d.keys()) - REPLAY_POSITION_KNOWN_KEYS
+    if extra:
+        raise ValueError(f"Unknown keys in replay position: {sorted(extra)}")
+
+    missing = REPLAY_POSITION_REQUIRED_KEYS - set(pos_d.keys())
+    if missing:
+        raise ValueError(f"Missing required keys in replay position: {sorted(missing)}")
 
     symbol = _check_non_empty_str(pos_d.get("symbol"), "position symbol")
     side = _check_non_empty_str(pos_d.get("position_side"), "position_side")
@@ -583,13 +682,20 @@ def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> PositionRecord:
     entry_rsi = _check_finite_float(pos_d.get("entry_rsi"), "entry_rsi", allow_none=True)
     entry_macd = _check_finite_float(pos_d.get("entry_macd"), "entry_macd", allow_none=True)
     entry_sma200 = _check_finite_float(pos_d.get("entry_sma200"), "entry_sma200", allow_none=True)
-    entry_sentiment_score = _check_finite_float(pos_d.get("entry_sentiment_score", pos_d.get("sentiment_score")), "entry_sentiment_score", allow_none=True)
-    stop_loss_price = _check_finite_float(pos_d.get("stop_loss_price"), "stop_loss_price", min_val=0.0, allow_none=True)
-    take_profit_price = _check_finite_float(pos_d.get("take_profit_price"), "take_profit_price", min_val=0.0, allow_none=True)
+    entry_sentiment_score = _check_finite_float(
+        pos_d.get("entry_sentiment_score", pos_d.get("sentiment_score")),
+        "entry_sentiment_score",
+        allow_none=True,
+    )
+
+    # Stop levels: if present, must be strictly positive (> 0), never 0 or negative
+    stop_loss_price = _check_finite_float(pos_d.get("stop_loss_price"), "stop_loss_price", min_val=1e-12, allow_none=True)
+    take_profit_price = _check_finite_float(pos_d.get("take_profit_price"), "take_profit_price", min_val=1e-12, allow_none=True)
+
     risk_pct = _check_finite_float(pos_d.get("risk_pct"), "risk_pct", min_val=0.0, allow_none=True)
     risk_decision = _check_non_empty_str(pos_d.get("risk_decision"), "risk_decision", allow_none=True)
 
-    return PositionRecord(
+    return FrozenReplayPosition(
         symbol=symbol,  # type: ignore[arg-type]
         position_side=side,  # type: ignore[arg-type]
         amount=amount,  # type: ignore[arg-type]
@@ -608,10 +714,17 @@ def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> PositionRecord:
     )
 
 
-def _copy_position(pos: PositionRecord) -> PositionRecord:
-    return PositionRecord(
-        symbol=pos.symbol,
-        position_side=pos.position_side,
+def _copy_position(pos: PositionRecord) -> FrozenReplayPosition:
+    sl = float(pos.stop_loss_price) if pos.stop_loss_price is not None else None
+    if sl is not None and sl <= 0:
+        raise ValueError(f"stop_loss_price must be > 0, got {sl}")
+    tp = float(pos.take_profit_price) if pos.take_profit_price is not None else None
+    if tp is not None and tp <= 0:
+        raise ValueError(f"take_profit_price must be > 0, got {tp}")
+
+    return FrozenReplayPosition(
+        symbol=str(pos.symbol),
+        position_side=str(pos.position_side),
         amount=float(pos.amount),
         entry_price=float(pos.entry_price),
         margin=float(pos.margin),
@@ -621,8 +734,8 @@ def _copy_position(pos: PositionRecord) -> PositionRecord:
         entry_macd=float(pos.entry_macd) if pos.entry_macd is not None else None,
         entry_sma200=float(pos.entry_sma200) if pos.entry_sma200 is not None else None,
         entry_sentiment_score=float(pos.entry_sentiment_score) if pos.entry_sentiment_score is not None else None,
-        stop_loss_price=float(pos.stop_loss_price) if pos.stop_loss_price is not None else None,
-        take_profit_price=float(pos.take_profit_price) if pos.take_profit_price is not None else None,
+        stop_loss_price=sl,
+        take_profit_price=tp,
         risk_pct=float(pos.risk_pct) if pos.risk_pct is not None else None,
         risk_decision=str(pos.risk_decision) if pos.risk_decision is not None else None,
     )
@@ -639,16 +752,19 @@ class DecisionReplaySnapshot:
 
     candidates: tuple[DecisionCandidate, ...]
     portfolio: Portfolio
-    current_prices: dict[str, float]
-    config: dict[str, Any]
+    current_prices: Mapping[str, float]
+    config: Mapping[str, Any]
     cycle_id: Optional[str] = None
     timestamp: Optional[str] = None
-    risk_config: Optional[dict[str, Any]] = None
+    risk_config: Optional[Mapping[str, Any]] = None
     starting_day_equity: Optional[float] = None
     net_external_cashflow_today: float = 0.0
     schema_version: int = CURRENT_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        from trade_tool.config import StrategyConfig
+        from trade_tool.risk.config import RiskConfig
+
         copied_cands = []
         for i, c in enumerate(self.candidates):
             if not isinstance(c, DecisionCandidate):
@@ -670,7 +786,6 @@ class DecisionReplaySnapshot:
             )
         object.__setattr__(self, "candidates", tuple(copied_cands))
 
-
         if not isinstance(self.portfolio, Portfolio):
             raise TypeError(f"portfolio must be Portfolio, got {type(self.portfolio).__name__}")
         copied_positions = {
@@ -679,29 +794,35 @@ class DecisionReplaySnapshot:
         object.__setattr__(
             self,
             "portfolio",
-            Portfolio(cash=float(self.portfolio.cash), active_positions=copied_positions),
+            FrozenReplayPortfolio(cash=float(self.portfolio.cash), active_positions=copied_positions),
         )
 
-        if not isinstance(self.current_prices, dict):
-            raise TypeError(f"current_prices must be a dict, got {type(self.current_prices).__name__}")
+        if not isinstance(self.current_prices, (dict, Mapping)):
+            raise TypeError(f"current_prices must be a mapping, got {type(self.current_prices).__name__}")
         copied_prices = {}
         for k, v in self.current_prices.items():
             _check_non_empty_str(k, "current_prices key")
             copied_prices[k] = _check_finite_float(v, f"current_prices[{k}]", min_val=0.0)
-        object.__setattr__(self, "current_prices", copied_prices)
+        object.__setattr__(self, "current_prices", MappingProxyType(copied_prices))
 
-        if not isinstance(self.config, dict):
-            raise TypeError(f"config must be a dict, got {type(self.config).__name__}")
-        object.__setattr__(self, "config", dict(self.config))
+        if not isinstance(self.config, (dict, Mapping)):
+            raise TypeError(f"config must be a mapping, got {type(self.config).__name__}")
+        # Strictly validate config against StrategyConfig schema
+        StrategyConfig.from_dict(self.config)
+        object.__setattr__(self, "config", MappingProxyType(dict(self.config)))
 
         if self.cycle_id is not None:
             _check_non_empty_str(self.cycle_id, "cycle_id")
         if self.timestamp is not None:
             _check_non_empty_str(self.timestamp, "timestamp")
+
         if self.risk_config is not None:
-            if not isinstance(self.risk_config, dict):
-                raise TypeError(f"risk_config must be a dict or None, got {type(self.risk_config).__name__}")
-            object.__setattr__(self, "risk_config", dict(self.risk_config))
+            if not isinstance(self.risk_config, (dict, Mapping)):
+                raise TypeError(f"risk_config must be a mapping or None, got {type(self.risk_config).__name__}")
+            # Strictly validate risk_config against RiskConfig schema
+            RiskConfig.from_dict(self.risk_config)
+            object.__setattr__(self, "risk_config", MappingProxyType(dict(self.risk_config)))
+
         if self.starting_day_equity is not None:
             _check_finite_float(self.starting_day_equity, "starting_day_equity", min_val=0.0)
         _check_finite_float(self.net_external_cashflow_today, "net_external_cashflow_today")
@@ -735,10 +856,10 @@ class DecisionReplaySnapshot:
         from trade_tool.risk.engine import RiskEngine
         from trade_tool.decision.engine import DecisionEngine
 
-        cfg = StrategyConfig.from_dict(self.config) if hasattr(StrategyConfig, "from_dict") else StrategyConfig(**self.config)
+        cfg = StrategyConfig.from_dict(self.config)
         risk_engine = None
         if self.risk_config is not None:
-            risk_cfg = RiskConfig.from_dict(self.risk_config) if hasattr(RiskConfig, "from_dict") else RiskConfig(**self.risk_config)
+            risk_cfg = RiskConfig.from_dict(self.risk_config)
             risk_engine = RiskEngine(risk_cfg)
 
         eval_now = datetime.fromisoformat(self.timestamp) if self.timestamp else None
@@ -747,7 +868,7 @@ class DecisionReplaySnapshot:
             portfolio=self.portfolio,
             cfg=cfg,
             risk_engine=risk_engine,
-            current_prices=self.current_prices,
+            current_prices=dict(self.current_prices),
             starting_day_equity=self.starting_day_equity,
             net_external_cashflow_today=self.net_external_cashflow_today,
             now=eval_now,
@@ -756,6 +877,9 @@ class DecisionReplaySnapshot:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> DecisionReplaySnapshot:
+        from trade_tool.config import StrategyConfig
+        from trade_tool.risk.config import RiskConfig
+
         if not isinstance(d, Mapping):
             raise TypeError(f"Expected dict-like mapping for DecisionReplaySnapshot, got {type(d).__name__}")
         version_raw = _check_schema_version(d, CURRENT_SCHEMA_VERSION)
@@ -789,10 +913,15 @@ class DecisionReplaySnapshot:
         config = d.get("config")
         if not isinstance(config, Mapping):
             raise ValueError(f"config must be a mapping, got {type(config).__name__}")
+        # Immediately validate StrategyConfig
+        StrategyConfig.from_dict(config)
 
         risk_config = d.get("risk_config")
-        if risk_config is not None and not isinstance(risk_config, Mapping):
-            raise ValueError(f"risk_config must be a mapping or None, got {type(risk_config).__name__}")
+        if risk_config is not None:
+            if not isinstance(risk_config, Mapping):
+                raise ValueError(f"risk_config must be a mapping or None, got {type(risk_config).__name__}")
+            # Immediately validate RiskConfig
+            RiskConfig.from_dict(risk_config)
 
         starting_day_equity = _check_finite_float(d.get("starting_day_equity"), "starting_day_equity", min_val=0.0, allow_none=True)
         net_cashflow = _check_finite_float(d.get("net_external_cashflow_today", 0.0), "net_external_cashflow_today")
@@ -878,53 +1007,13 @@ class DecisionCycleAudit:
             raise ValueError(f"final_plan must be a mapping, got {type(final_raw).__name__}")
         final_plan = DecisionPlan.from_dict(final_raw)
 
-        # 1. Read-time truth validation on final_plan
-        from trade_tool.decision.audit import validate_final_plan_for_audit
-        validate_final_plan_for_audit(final_plan)
-
-        # 2. Cross-object identity consistency validation
-        if replay_snapshot.cycle_id != planned_plan.cycle_id or planned_plan.cycle_id != final_plan.cycle_id:
-            raise ValueError(
-                f"Cycle ID mismatch across audit components: snapshot={replay_snapshot.cycle_id!r}, "
-                f"planned={planned_plan.cycle_id!r}, final={final_plan.cycle_id!r}"
-            )
-        if replay_snapshot.timestamp != planned_plan.timestamp or planned_plan.timestamp != final_plan.timestamp:
-            raise ValueError(
-                f"Timestamp mismatch across audit components: snapshot={replay_snapshot.timestamp!r}, "
-                f"planned={planned_plan.timestamp!r}, final={final_plan.timestamp!r}"
-            )
-
-        if len(planned_plan.decisions) != len(final_plan.decisions):
-            raise ValueError(
-                f"Decision count mismatch between planned ({len(planned_plan.decisions)}) "
-                f"and final ({len(final_plan.decisions)}) plans"
-            )
-
-        for i, (d_planned, d_final) in enumerate(zip(planned_plan.decisions, final_plan.decisions)):
-            if d_planned.record.decision_id != d_final.record.decision_id:
-                raise ValueError(
-                    f"Decision ID mismatch at index {i}: planned={d_planned.record.decision_id!r}, "
-                    f"final={d_final.record.decision_id!r}"
-                )
-            if d_planned.symbol != d_final.symbol:
-                raise ValueError(
-                    f"Decision symbol mismatch at index {i}: planned={d_planned.symbol!r}, "
-                    f"final={d_final.symbol!r}"
-                )
-            if d_planned.record.action != d_final.record.action:
-                raise ValueError(
-                    f"Decision action mismatch at index {i}: planned={d_planned.record.action!r}, "
-                    f"final={d_final.record.action!r}"
-                )
-            if d_planned.candidate.candidate_type != d_final.candidate.candidate_type:
-                raise ValueError(
-                    f"Decision candidate_type mismatch at index {i}: planned={d_planned.candidate.candidate_type!r}, "
-                    f"final={d_final.candidate.candidate_type!r}"
-                )
-
-        return cls(
+        audit = cls(
             replay_snapshot=replay_snapshot,
             planned_plan=planned_plan,
             final_plan=final_plan,
             schema_version=version_raw,
         )
+
+        from trade_tool.decision.audit import validate_decision_cycle_audit
+        validate_decision_cycle_audit(audit)
+        return audit

@@ -20,20 +20,21 @@ hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
 portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), Phase 2D closeout (issue #112), Phase 2D final architecture cleanup (issue #114), Phase 2E1 (issue #116), Phase 2E2 (issue #118), Phase 2E3 (issue #120), Phase 2E4 (issue #122), Phase 2E5 (issue #124), and Phase 2E stabilization (issue #126) are merged.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
-**Phase 2E Status:** Implementation complete. Final Phase-3-readiness cleanup implemented in PR #129 (issue #128) pending independent exact-head review and merge.
-  * Unified `DecisionCycleAudit` containing `DecisionReplaySnapshot` (deterministic pre-execution planning inputs), `planned_plan`, and `final_plan`.
-  * Real disk-backed planning boundary replay verification reproducing exact pre-execution baseline plans.
-  * Non-silent, visible decision audit persistence failure handling (`DecisionAuditError`, `executor.last_decision_audit_error`) with zero trade rollback/duplication and durable fsync.
-  * Hardened durable decision/risk deserialization rejecting bool coercion, strings, and non-finite numbers, with explicit integer `schema_version=1`.
-  * Concurrency-safe, isolated JSONL decision audit persistence with strict final-plan validation.
+**Phase 2E Status:** Implementation complete. Final Phase-3-readiness cleanup and audit/replay hardening implemented in PR #129 (issue #128) pending independent exact-head review and merge.
+  * Complete, strict config replay contract (`StrategyConfig.from_dict` and `RiskConfig.from_dict` require full canonical schemas without silent defaults, rejecting missing/unknown keys).
+  * Truly immutable `DecisionReplaySnapshot` (`FrozenReplayPortfolio`, `FrozenReplayPosition`, `MappingProxyType` on metadata, configs, and current prices).
+  * Replay reproducibility verification (`replay_decision_snapshot(snap).to_dict() == planned_plan.to_dict()`) enforced at persistence and load time.
+  * Centralized `validate_decision_cycle_audit` and strict pre-execution vs reconciled final plan outcome semantics (`EXECUTED` requires `approved=True` and IDs; non-executed requires `approved=False` and no IDs).
+  * Fail-closed process and thread locking (`FileLock` releases thread lock on OS open error or timeout).
+  * Strict replay position validation (rejecting 0/negative target prices, non-finite values, and invalid schemas).
 - Phase 3A safe to begin: NO (safe only after PR #129 receives independent exact-head-SHA approval and merge).
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
   Phase 2D focused acceptance suite **48**, risk suite **115**, execution suite **34**,
-  pipeline suite **69**, decision suite **105**, CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
-  **2204 tests passing** (0 failed) in the project-local venv. Final exact-head validation must repeat
+  pipeline suite **69**, decision suite **136**, CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
+  **2235 tests passing** (0 failed) in the project-local venv. Final exact-head validation must repeat
   these counts.
 - Protected data: `trades.json` SHA-256 =
 

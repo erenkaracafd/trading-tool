@@ -35,40 +35,44 @@ class FileLock:
         self._fd: Optional[int] = None
 
     def __enter__(self):
-        self._thread_lock.acquire()
-        start_time = time.time()
-        parent_dir = os.path.dirname(self.lock_path)
-        if parent_dir and not os.path.exists(parent_dir):
-            try:
-                os.makedirs(parent_dir, exist_ok=True)
-            except OSError:
-                pass
+        acquired = self._thread_lock.acquire(timeout=self.timeout)
+        if not acquired:
+            raise TimeoutError(f"could not acquire thread lock on '{self.lock_path}' within {self.timeout}s")
 
         try:
-            self._fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR)
-        except OSError:
-            # Best effort fallback
-            return self
+            start_time = time.time()
+            parent_dir = os.path.dirname(self.lock_path)
+            if parent_dir and not os.path.exists(parent_dir):
+                try:
+                    os.makedirs(parent_dir, exist_ok=True)
+                except OSError:
+                    pass
 
-        while True:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except (OSError, IOError):
-                if time.time() - start_time >= self.timeout:
-                    try:
-                        os.close(self._fd)
-                    except OSError:
-                        pass
-                    self._fd = None
-                    self._thread_lock.release()
-                    raise TimeoutError(f"could not acquire file lock on '{self.lock_path}' within {self.timeout}s")
-                time.sleep(self.poll_interval)
+            self._fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR)
+
+            while True:
+                try:
+                    if sys.platform == "win32":
+                        import msvcrt
+                        msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return self
+                except (OSError, IOError):
+                    if time.time() - start_time >= self.timeout:
+                        raise TimeoutError(f"could not acquire file lock on '{self.lock_path}' within {self.timeout}s")
+                    time.sleep(self.poll_interval)
+        except BaseException:
+            if self._fd is not None:
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = None
+            self._thread_lock.release()
+            raise
+
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self._fd is not None:

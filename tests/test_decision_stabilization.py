@@ -889,46 +889,81 @@ class TestAuditStoreAndReplaySnapshot:
         pos = PositionRecord("ETH/USDT", "LONG", 1.0, 50.0, 50.0, 1, "2026-08-31T00:00:00Z", 50.0, 0.0, 50.0)
         portfolio = Portfolio(cash=1000.0, active_positions={"ETH/USDT": pos})
 
-
         snapshot = DecisionReplaySnapshot(
             candidates=(cand,),
             portfolio=portfolio,
             current_prices={"BTC/USDT": 100.0},
-            config={"max_concurrent_positions": 2},
+            config=StrategyConfig(max_concurrent_positions=2).to_dict(),
         )
 
         # Mutate original objects after snapshot
         portfolio.active_positions["ETH/USDT"].amount = 999.0  # type: ignore[misc]
         portfolio.cash = 0.0
-        cand.metadata["note"] = "mutated"
 
-        # Snapshot must remain unchanged
+        # Snapshot must remain unchanged from original mutations
         assert snapshot.portfolio.cash == 1000.0
         assert snapshot.portfolio.active_positions["ETH/USDT"].amount == 1.0
         assert snapshot.candidates[0].metadata["note"] == "original"
+
+        # Direct mutation through snapshot must be impossible (truly immutable)
+        with pytest.raises(TypeError):
+            snapshot.portfolio.cash = 500.0  # type: ignore[misc]
+
+        with pytest.raises(TypeError):
+            snapshot.portfolio.active_positions["ETH/USDT"].amount = 500.0  # type: ignore[misc]
+
+        with pytest.raises(TypeError):
+            snapshot.portfolio.active_positions["NEW"] = pos  # type: ignore[index]
+
+        with pytest.raises(TypeError):
+            snapshot.config["max_concurrent_positions"] = 99  # type: ignore[index]
+
+        with pytest.raises(TypeError):
+            snapshot.current_prices["BTC/USDT"] = 999.0  # type: ignore[index]
+
+        with pytest.raises(TypeError):
+            snapshot.candidates[0].metadata["note"] = "mutated"  # type: ignore[index]
 
     def test_real_persisted_replay_snapshot_round_trip(self, tmp_path):
         audit_file = tmp_path / "audit.jsonl"
         store = DecisionAuditStore(str(audit_file))
 
-        cand = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T00:00:00Z", score=90.0)
+        cand = DecisionCandidate("BTC/USDT", CandidateType.ENTRY_LONG, "OPEN_LONG", 100.0, "2026-08-31T00:00:00+00:00", score=90.0)
+        cfg = StrategyConfig(max_concurrent_positions=2, allocation_per_trade=1000.0)
         snapshot = DecisionReplaySnapshot(
             candidates=(cand,),
             portfolio=Portfolio(cash=10000.0),
             current_prices={"BTC/USDT": 100.0},
-            config={"max_concurrent_positions": 2, "allocation_per_trade": 1000.0},
+            config=cfg.to_dict(),
             cycle_id="cycle_replay",
-            timestamp="2026-08-31T00:00:00Z",
+            timestamp="2026-08-31T00:00:00+00:00",
         )
-        plan = DecisionPlan(
-            decisions=(PlannedDecision(cand, DecisionRecord("dec_1", "2026-08-31T00:00:00Z", "BTC/USDT", "OPEN_LONG", CandidateType.ENTRY_LONG, DecisionOutcome.EXECUTED, trade_id=1, position_id=1), approved=True),),
-            cycle_id="cycle_replay",
-            timestamp="2026-08-31T00:00:00Z",
-        )
+        planned_plan = snapshot.replay_plan()
+        final_decisions = [
+            PlannedDecision(
+                candidate=d.candidate,
+                record=DecisionRecord(
+                    decision_id=d.record.decision_id,
+                    timestamp=d.record.timestamp,
+                    symbol=d.record.symbol,
+                    action=d.record.action,
+                    candidate_type=d.record.candidate_type,
+                    outcome=DecisionOutcome.EXECUTED,
+                    reasons=d.record.reasons,
+                    trade_id=1,
+                    position_id=1,
+                ),
+                approved=True,
+                allocated_margin=d.allocated_margin,
+                allocated_amount=d.allocated_amount,
+            )
+            for d in planned_plan.decisions
+        ]
+        final_plan = DecisionPlan(tuple(final_decisions), cycle_id="cycle_replay", timestamp=planned_plan.timestamp)
         cycle_audit = DecisionCycleAudit(
             replay_snapshot=snapshot,
-            planned_plan=plan,
-            final_plan=plan,
+            planned_plan=planned_plan,
+            final_plan=final_plan,
         )
 
         store.record_cycle_audit(cycle_audit)
@@ -939,6 +974,7 @@ class TestAuditStoreAndReplaySnapshot:
         assert restored.candidates[0].symbol == "BTC/USDT"
         assert restored.portfolio.cash == 10000.0
         assert restored.current_prices["BTC/USDT"] == 100.0
+
 
 
 # ===========================================================================
