@@ -18,7 +18,7 @@ import re
 import sys
 from typing import Any, Sequence
 
-from trade_tool.instruments import AssetClass, Instrument, Timeframe
+from trade_tool.instruments import AdjustmentPolicy, AssetClass, Instrument, Timeframe
 from trade_tool.market_data.bootstrap import build_application_market_data_service
 from trade_tool.market_data.diagnostics import (
     EquityDailyFreshnessState,
@@ -66,8 +66,9 @@ def run_twelve_data_smoke_test(
 ) -> tuple[bool, list[dict[str, Any]]]:
     """Execute the Gate A Twelve Data BIST smoke test across representative symbols.
 
-    Separately reports provider search verification and daily OHLCV fetch results.
-    Does not silently claim search verification when search is unverified or errors.
+    Explicitly requests AdjustmentPolicy.SPLIT_ADJUSTED matching the application
+    equity analysis path. Separately reports provider search verification, daily
+    OHLCV fetch results, and conservative freshness status.
 
     Args:
         api_key: The non-blank Twelve Data API key.
@@ -77,9 +78,9 @@ def run_twelve_data_smoke_test(
 
     Returns:
         A tuple of (all_passed: bool, results: list[dict[str, Any]]).
-        all_passed is True only if at least one representative symbol achieves
-        verified provider search and successful fetch/validation, and no symbol
-        encounters unhandled fatal errors or credential leaks.
+        all_passed is True only if ALL requested representative symbols achieve
+        verified provider search, successful split-adjusted fetch, schema validation,
+        and CURRENT freshness under the conservative template.
     """
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key must be a non-empty, non-whitespace string")
@@ -91,8 +92,6 @@ def run_twelve_data_smoke_test(
     )
 
     reports: list[dict[str, Any]] = []
-    has_verified_search = False
-    all_fetches_succeeded = True
     any_fatal_error = False
 
     for sym in symbols:
@@ -107,6 +106,7 @@ def run_twelve_data_smoke_test(
             "canonical_id": f"EQUITY:XIST:{sym_clean}",
             "venue": "XIST",
             "provider_mapping": "TWELVE_DATA (unresolved)",
+            "adjustment": "SPLIT_ADJUSTED",
             "fetch_mode": "DIRECT_CANONICAL_PROBE",
             "fetch_status": "PENDING",
             "candle_count": 0,
@@ -137,7 +137,6 @@ def run_twelve_data_smoke_test(
                 ):
                     resolved_instrument = res.instrument
                     report["search_status"] = "VERIFIED"
-                    has_verified_search = True
                     break
             if resolved_instrument is None:
                 report["search_status"] = "NOT_FOUND"
@@ -145,10 +144,12 @@ def run_twelve_data_smoke_test(
             report["search_status"] = "ERROR"
             report["search_error_category"] = "AuthenticationError"
             report["search_error_details"] = _sanitize_error_message(str(exc), api_key)
+            any_fatal_error = True
         except RateLimitError as exc:
             report["search_status"] = "ERROR"
             report["search_error_category"] = "RateLimitError"
             report["search_error_details"] = _sanitize_error_message(str(exc), api_key)
+            any_fatal_error = True
         except ProviderUnavailableError as exc:
             report["search_status"] = "ERROR"
             report["search_error_category"] = "ProviderUnavailableError"
@@ -181,15 +182,17 @@ def run_twelve_data_smoke_test(
             report["fetch_status"] = "FAILURE"
             report["error_category"] = type(map_err).__name__
             report["error_details"] = _sanitize_error_message(str(map_err), api_key)
-            all_fetches_succeeded = False
             any_fatal_error = True
             reports.append(report)
             continue
 
-        # 4. Fetch daily OHLCV & validate
+        # 4. Fetch daily OHLCV with explicit SPLIT_ADJUSTED policy & validate
         try:
             market_result = service.fetch_ohlcv(
-                target_instrument, Timeframe("1d"), limit=limit
+                target_instrument,
+                Timeframe("1d"),
+                limit=limit,
+                adjustment=AdjustmentPolicy.SPLIT_ADJUSTED,
             )
             validate_daily_ohlcv(market_result.candles)
 
@@ -209,54 +212,60 @@ def run_twelve_data_smoke_test(
             report["session_status"] = f"{diag.timezone} ({diag.session_status})"
 
             # Symbol PASS/FAIL semantics:
-            # Full PASS requires verified provider search AND successful fetch/validation.
-            # Direct probe without search verification yields PARTIAL.
-            if report["search_status"] == "VERIFIED":
+            # Full PASS requires:
+            #   - search_status == VERIFIED
+            #   - fetch_status == SUCCESS
+            #   - daily_data_status == VALID
+            #   - freshness_assessment == CURRENT
+            is_search_verified = report["search_status"] == "VERIFIED"
+            is_fresh_current = (
+                report["freshness_assessment"] == EquityDailyFreshnessState.CURRENT.value
+            )
+
+            if is_search_verified and is_fresh_current:
                 report["pass_status"] = "PASS"
                 report["passed"] = True
             else:
-                report["pass_status"] = "PARTIAL (direct fetch succeeded, search unverified)"
+                # Fetch and validation succeeded, but search unverified and/or freshness not CURRENT
+                reasons: list[str] = []
+                if not is_search_verified:
+                    reasons.append("search unverified")
+                if not is_fresh_current:
+                    reasons.append(f"freshness {report['freshness_assessment']}")
+                report["pass_status"] = f"PARTIAL ({', '.join(reasons)})"
                 report["passed"] = False
 
         except AuthenticationError as exc:
-            all_fetches_succeeded = False
             any_fatal_error = True
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "AuthenticationError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except RateLimitError as exc:
-            all_fetches_succeeded = False
             any_fatal_error = True
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "RateLimitError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except InstrumentNotFoundError as exc:
-            all_fetches_succeeded = False
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "InstrumentNotFoundError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except ProviderUnavailableError as exc:
-            all_fetches_succeeded = False
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "ProviderUnavailableError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except NetworkError as exc:
-            all_fetches_succeeded = False
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "NetworkError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except InvalidResponseError as exc:
-            all_fetches_succeeded = False
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "InvalidResponseError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except InsufficientDataError as exc:
-            all_fetches_succeeded = False
             report["fetch_status"] = "FAILURE"
             report["error_category"] = "InsufficientDataError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except Exception as exc:
-            all_fetches_succeeded = False
             report["fetch_status"] = "FAILURE"
             report["error_category"] = type(exc).__name__
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
@@ -264,11 +273,11 @@ def run_twelve_data_smoke_test(
         reports.append(report)
 
     # Gate A overall verification assessment:
-    # Requires at least one representative symbol with verified search AND all fetches successful.
-    overall_passed = bool(
-        has_verified_search and all_fetches_succeeded and not any_fatal_error
+    # Requires every requested representative symbol to achieve full PASS.
+    all_symbols_passed = bool(
+        reports and all(r.get("passed") is True for r in reports)
     )
-    return overall_passed, reports
+    return all_symbols_passed, reports
 
 
 def format_smoke_test_report(
@@ -281,6 +290,13 @@ def format_smoke_test_report(
         "==================================================",
     ]
 
+    has_fatal_failure = any(
+        rep.get("fetch_status") != "SUCCESS"
+        or rep.get("daily_data_status") != "VALID"
+        or rep.get("search_error_category") in ("AuthenticationError", "RateLimitError")
+        for rep in reports
+    )
+
     for rep in reports:
         lines.append(f"Provider configured: {rep.get('provider_configured', 'UNKNOWN')}")
         lines.append(f"Query: {rep.get('query', 'UNKNOWN')}")
@@ -291,6 +307,7 @@ def format_smoke_test_report(
         lines.append(f"Canonical ID: {rep.get('canonical_id', 'N/A')}")
         lines.append(f"Venue: {rep.get('venue', 'N/A')}")
         lines.append(f"Provider mapping: {rep.get('provider_mapping')}")
+        lines.append(f"Adjustment: {rep.get('adjustment', 'SPLIT_ADJUSTED')}")
         lines.append(f"Fetch mode: {rep.get('fetch_mode')}")
         lines.append(f"Fetch status: {rep.get('fetch_status')}")
 
@@ -314,16 +331,20 @@ def format_smoke_test_report(
         lines.append("--------------------------------------------------")
 
     if overall_passed:
-        lines.append("OVERALL GATE A ASSESSMENT: PASS (Verified provider search and daily data)")
+        lines.append(
+            "OVERALL GATE A ASSESSMENT: PASS "
+            "(All requested representative symbols verified with split-adjusted daily data and CURRENT freshness)"
+        )
+    elif not has_fatal_failure and reports:
+        lines.append(
+            "OVERALL GATE A ASSESSMENT: PARTIAL "
+            "(Data fetched, but one or more symbols lack search verification or CURRENT freshness - review required)"
+        )
     else:
-        # Check if all fetches succeeded but search was unverified
-        all_fetch_ok = all(r.get("fetch_status") == "SUCCESS" for r in reports)
-        if all_fetch_ok and reports:
-            lines.append(
-                "OVERALL GATE A ASSESSMENT: PARTIAL (Direct fetch succeeded, provider search unverified - review required)"
-            )
-        else:
-            lines.append("OVERALL GATE A ASSESSMENT: FAIL (One or more fetches or authentications failed)")
+        lines.append(
+            "OVERALL GATE A ASSESSMENT: FAIL "
+            "(One or more symbols failed data fetch, validation, or authentication)"
+        )
     lines.append("==================================================")
 
     return "\n".join(lines)
@@ -379,10 +400,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\nSUCCESS: Gate A BIST market data smoke test PASSED.")
         return 0
     else:
-        print(
-            "\nNOTICE: Gate A BIST smoke test did not achieve full verified pass.",
-            file=sys.stderr,
+        # Check if partial or fatal fail
+        has_fatal_failure = any(
+            rep.get("fetch_status") != "SUCCESS"
+            or rep.get("daily_data_status") != "VALID"
+            or rep.get("search_error_category") in ("AuthenticationError", "RateLimitError")
+            for rep in reports
         )
+        if not has_fatal_failure and reports:
+            print(
+                "\nNOTICE: Gate A BIST smoke test completed with PARTIAL status (review required).",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "\nFAILURE: Gate A BIST smoke test FAILED.",
+                file=sys.stderr,
+            )
         return 1
 
 

@@ -8,7 +8,7 @@ is implemented on `issue-132-gate-a-bist-market-data` pending independent exact-
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
 **Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
 **Gate A Status:** IN PROGRESS (issue #132).
-  * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) reporting search verification and direct-fetch coverage separately.
+  * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) requesting `AdjustmentPolicy.SPLIT_ADJUSTED`, reporting search verification, direct-fetch coverage, and conservative freshness separately, requiring full PASS on all representative symbols.
   * Strict daily OHLCV validation (`validate_daily_ohlcv`) enforcing monotonic UTC timestamps, numeric finiteness, strictly positive prices, non-negative volume, and OHLC invariants.
   * Conservative session and freshness diagnostics (`diagnose_equity_daily_freshness`) respecting static XIST regular-session template with explicit holiday/half-day limitations (Mon-Fri 10:00-18:10 Europe/Istanbul), avoiding false weekend/closed-market stale alerts.
   * Provider health classification (`ProviderHealthStatus`) and safe error category mappings without secret leakage.
@@ -19,7 +19,7 @@ is implemented on `issue-132-gate-a-bist-market-data` pending independent exact-
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-- Full test suite: **2,275 tests passing** (0 failed) in the project-local venv (including 40 Gate A tests in `tests/test_gate_a_market_data.py`).
+- Full test suite: **2,283 tests passing** (0 failed) in the project-local venv (including 48 Gate A tests in `tests/test_gate_a_market_data.py`).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.

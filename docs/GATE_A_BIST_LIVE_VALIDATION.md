@@ -62,7 +62,7 @@ python -m trade_tool.market_data.smoke_test_twelve_data --symbols THYAO,ASELS,TU
 The utility will:
 1. Search and resolve the canonical instrument on XIST via provider search (e.g. `EQUITY:XIST:THYAO`).
 2. Resolve provider mapping through `MarketDataService`.
-3. Fetch normalized daily OHLCV candles (`Timeframe('1d')`).
+3. Fetch normalized split-adjusted daily OHLCV candles (`AdjustmentPolicy.SPLIT_ADJUSTED`, `Timeframe('1d')`).
 4. Validate OHLCV price relationships, positivity, monotonicity, and non-empty volume.
 5. Perform conservative session and freshness diagnostics respecting Istanbul time (`Europe/Istanbul`) and market hours (10:00 - 18:10 local regular template).
 6. Print the sanitized summary.
@@ -84,6 +84,7 @@ Instrument: [e.g. THYAO]
 Canonical ID: [e.g. EQUITY:XIST:THYAO]
 Venue: XIST
 Provider mapping: TWELVE_DATA (symbol=THYAO, venue_id=BIST)
+Adjustment: SPLIT_ADJUSTED
 Fetch mode: [SEARCH_VERIFIED / DIRECT_CANONICAL_PROBE]
 Fetch status: [SUCCESS / FAILURE]
 Candle count: [e.g. 30]
@@ -106,7 +107,7 @@ PASS/FAIL: [PASS / PARTIAL / FAIL]
 Gate A is considered **PASSED** when:
 1. The user's live test with their real key succeeds for representative BIST equities (`THYAO`, `ASELS`, `TUPRS`).
 2. Provider search verifies exact XIST instruments.
-3. Daily OHLCV data is returned with valid numeric fields and monotonic UTC timestamps.
-4. Session/timezone diagnostics confirm XIST calendar and timing behavior.
+3. Daily split-adjusted OHLCV data is returned with valid numeric fields and monotonic UTC timestamps.
+4. Session/timezone diagnostics are consistent with the static XIST regular-session template, with explicit limitations for exchange holidays, half-days, exceptional closures, and provider publication delay.
 5. No secret has entered git or logs.
 6. Upon confirmation, Gate A is marked complete in `PROJECT_STATUS.md`, unlocking Gate B / Phase 3A.
