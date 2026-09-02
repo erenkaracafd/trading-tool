@@ -1,0 +1,523 @@
+"""Offline unit and integration tests for Gate A BIST market data preparation (Issue #132).
+
+Zero live network calls, zero real API keys. Tests all validation, session diagnostics,
+error translation, secret protection, keyless behavior, and smoke-test utilities.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time as dt_time, timedelta, timezone
+from unittest.mock import MagicMock
+import numpy as np
+import pandas as pd
+import pytest
+import requests
+
+from trade_tool.instruments import (
+    AdjustmentPolicy,
+    AssetClass,
+    Instrument,
+    MarketType,
+    Timeframe,
+)
+from trade_tool.market_data import (
+    EquityDailyDiagnostics,
+    ProviderHealthStatus,
+    diagnose_equity_daily_freshness,
+    run_twelve_data_smoke_test,
+    validate_daily_ohlcv,
+)
+from trade_tool.market_data.bootstrap import build_application_market_data_service
+from trade_tool.market_data.provider import (
+    AuthenticationError,
+    InstrumentNotFoundError,
+    InsufficientDataError,
+    InvalidResponseError,
+    MarketDataResult,
+    NetworkError,
+    ProviderUnavailableError,
+    RateLimitError,
+)
+from trade_tool.market_data.providers.twelve_data import TwelveDataProvider
+from trade_tool.market_data.service import RouteRule
+
+
+# ===========================================================================
+# Helpers for building valid/invalid test DataFrames
+# ===========================================================================
+
+def _make_valid_daily_df(n: int = 10, start_date: str = "2026-08-01") -> pd.DataFrame:
+    """Construct a strictly valid normalized daily OHLCV DataFrame."""
+    dates = pd.date_range(start=start_date, periods=n, freq="D", tz="UTC")
+    data = {
+        "open": [100.0 + i for i in range(n)],
+        "high": [105.0 + i for i in range(n)],
+        "low": [98.0 + i for i in range(n)],
+        "close": [102.0 + i for i in range(n)],
+        "volume": [1000.0 * (i + 1) for i in range(n)],
+    }
+    return pd.DataFrame(data, index=dates)
+
+
+def _make_mock_response(status_code: int = 200, json_data: dict | list | None = None) -> MagicMock:
+    """Construct a mock requests.Response."""
+    resp = MagicMock(spec=requests.Response)
+    resp.status_code = status_code
+    resp.json.return_value = json_data if json_data is not None else {}
+    if status_code >= 400:
+        http_err = requests.exceptions.HTTPError(f"HTTP {status_code}")
+        resp.raise_for_status.side_effect = http_err
+    else:
+        resp.raise_for_status.return_value = None
+    return resp
+
+
+# ===========================================================================
+# 1-3. Secret Handling & Keyless Mode
+# ===========================================================================
+
+class TestSecretManagementAndKeylessMode:
+    def test_missing_api_key_builds_valid_crypto_only_service(self):
+        service = build_application_market_data_service(twelve_data_api_key=None)
+        assert "CCXT_BINANCE" in service._providers
+        assert "TWELVE_DATA" not in service._providers
+
+        # Crypto instrument resolves normally
+        crypto_inst = Instrument.crypto(
+            venue="BINANCE", symbol="BTC", base_currency="BTC", quote_currency="USDT", market_type=MarketType.SPOT
+        )
+        pi = service.resolve_provider_instrument(crypto_inst)
+        assert pi.provider == "CCXT_BINANCE"
+
+        # Equity instrument fails closed (no route)
+        equity_inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        with pytest.raises(InstrumentNotFoundError, match="(?i)no route for instrument"):
+            service.resolve_provider_instrument(equity_inst)
+
+    def test_blank_api_key_yields_crypto_only_service(self):
+        for blank in ("", "   ", "\t\n"):
+            service = build_application_market_data_service(twelve_data_api_key=blank)
+            assert "TWELVE_DATA" not in service._providers
+
+    def test_provider_rejects_missing_or_blank_key_at_construction(self):
+        with pytest.raises(ValueError, match="api_key must be a non-empty, non-whitespace string"):
+            TwelveDataProvider("")
+        with pytest.raises(ValueError, match="api_key must be a non-empty, non-whitespace string"):
+            TwelveDataProvider("   ")
+
+    def test_key_never_exposed_in_repr_or_error_messages(self):
+        secret = "secret-twelve-data-key-99999"
+        provider = TwelveDataProvider(secret)
+
+        # Repr does not contain secret
+        assert secret not in repr(provider)
+
+        # Mock 401 error response
+        session = MagicMock()
+        session.get.return_value = _make_mock_response(401, {"code": 401, "message": "Invalid API key"})
+        provider._session = session
+
+        from trade_tool.instruments import ProviderInstrument
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        pi = ProviderInstrument(
+            instrument=inst,
+            provider="TWELVE_DATA",
+            provider_symbol="THYAO",
+            provider_venue_id="BIST",
+        )
+
+        with pytest.raises(AuthenticationError) as exc_info:
+            provider.fetch_ohlcv(pi, Timeframe("1d"))
+
+        # Secret not in exception text
+        assert secret not in str(exc_info.value)
+        assert "Twelve Data rejected the API key" in str(exc_info.value)
+
+    def test_smoke_test_rejects_missing_key_cleanly(self):
+        with pytest.raises(ValueError, match="api_key must be a non-empty, non-whitespace string"):
+            run_twelve_data_smoke_test("")
+
+
+# ===========================================================================
+# 4-6. Provider Resolution & Search Normalization (XIST)
+# ===========================================================================
+
+class TestProviderResolutionAndSearch:
+    def test_configured_path_registers_twelve_data(self):
+        service = build_application_market_data_service(twelve_data_api_key="valid-dummy-key")
+        assert "TWELVE_DATA" in service._providers
+        assert "CCXT_BINANCE" in service._providers
+
+        # XIST equity resolves to TWELVE_DATA
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        pi = service.resolve_provider_instrument(inst)
+        assert pi.provider == "TWELVE_DATA"
+        assert pi.provider_symbol == "THYAO"
+        assert pi.provider_venue_id == "BIST"
+
+    def test_representative_xist_search_normalization(self):
+        session = MagicMock()
+        search_data = {
+            "status": "ok",
+            "data": [
+                {
+                    "symbol": "THYAO",
+                    "instrument_name": "Turk Hava Yollari",
+                    "exchange": "BIST",
+                    "mic_code": "XIST",
+                    "currency": "TRY",
+                    "instrument_type": "Common Stock",
+                },
+                {
+                    "symbol": "ASELS",
+                    "instrument_name": "Aselsan Elektronik",
+                    "exchange": "BIST",
+                    "mic_code": "XIST",
+                    "currency": "TRY",
+                    "instrument_type": "Common Stock",
+                },
+                {
+                    # Non-common stock or non-supported venue should be filtered out
+                    "symbol": "FAKE",
+                    "instrument_name": "Fake ETF",
+                    "exchange": "BIST",
+                    "mic_code": "XIST",
+                    "instrument_type": "ETF",
+                },
+            ],
+        }
+        session.get.return_value = _make_mock_response(200, search_data)
+        service = build_application_market_data_service(
+            twelve_data_api_key="valid-dummy-key",
+            twelve_data_session=session,
+        )
+
+        results = service.search_instruments("THYAO", AssetClass.EQUITY)
+        assert len(results) == 2
+        symbols = [r.instrument.symbol for r in results]
+        assert "THYAO" in symbols
+        assert "ASELS" in symbols
+        assert "FAKE" not in symbols
+
+        # Canonical identity verified
+        for r in results:
+            assert r.instrument.asset_class == AssetClass.EQUITY
+            assert r.instrument.venue == "XIST"
+            assert r.instrument.canonical_id.startswith("EQUITY:XIST:")
+
+
+# ===========================================================================
+# 7-13. Daily OHLCV Validation
+# ===========================================================================
+
+class TestDailyOHLCVValidation:
+    def test_valid_daily_df_passes(self):
+        df = _make_valid_daily_df(15)
+        # Should execute without error
+        validate_daily_ohlcv(df)
+
+    def test_empty_dataframe_rejected(self):
+        empty_df = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+        with pytest.raises(ValueError, match="candles DataFrame must not be empty"):
+            validate_daily_ohlcv(empty_df)
+
+    def test_missing_column_rejected(self):
+        df = _make_valid_daily_df(5).drop(columns=["volume"])
+        with pytest.raises(ValueError, match="candles missing required columns:.*volume"):
+            validate_daily_ohlcv(df)
+
+    def test_naive_index_rejected(self):
+        df = _make_valid_daily_df(5)
+        df.index = df.index.tz_localize(None)
+        with pytest.raises(ValueError, match="candles index must be a timezone-aware UTC DatetimeIndex"):
+            validate_daily_ohlcv(df)
+
+    def test_unordered_timestamps_rejected(self):
+        df = _make_valid_daily_df(5)
+        # Shuffle index to violate monotonicity
+        shuffled_index = [df.index[1], df.index[0], df.index[2], df.index[3], df.index[4]]
+        df.index = pd.DatetimeIndex(shuffled_index)
+        with pytest.raises(ValueError, match="candles index must be sorted ascending by timestamp"):
+            validate_daily_ohlcv(df)
+
+    def test_duplicate_timestamps_rejected(self):
+        df = _make_valid_daily_df(5)
+        duplicated_index = [df.index[0], df.index[0], df.index[2], df.index[3], df.index[4]]
+        df.index = pd.DatetimeIndex(duplicated_index)
+        with pytest.raises(ValueError, match="candles index must not contain duplicate timestamps"):
+            validate_daily_ohlcv(df)
+
+    def test_nan_values_rejected(self):
+        df = _make_valid_daily_df(5)
+        df.iloc[2, df.columns.get_loc("close")] = np.nan
+        with pytest.raises(ValueError, match="Column 'close' contains NaN or missing values"):
+            validate_daily_ohlcv(df)
+
+    def test_inf_values_rejected(self):
+        df = _make_valid_daily_df(5)
+        df.iloc[1, df.columns.get_loc("high")] = np.inf
+        with pytest.raises(ValueError, match="Column 'high' contains infinite values"):
+            validate_daily_ohlcv(df)
+
+    def test_negative_or_zero_price_rejected(self):
+        df_zero = _make_valid_daily_df(5)
+        df_zero.iloc[0, df_zero.columns.get_loc("low")] = 0.0
+        with pytest.raises(ValueError, match="prices must be strictly positive"):
+            validate_daily_ohlcv(df_zero)
+
+        df_neg = _make_valid_daily_df(5)
+        df_neg.iloc[0, df_neg.columns.get_loc("open")] = -5.0
+        with pytest.raises(ValueError, match="prices must be strictly positive"):
+            validate_daily_ohlcv(df_neg)
+
+    def test_negative_volume_rejected(self):
+        df = _make_valid_daily_df(5)
+        df.iloc[3, df.columns.get_loc("volume")] = -100.0
+        with pytest.raises(ValueError, match="Volume must be non-negative"):
+            validate_daily_ohlcv(df)
+
+    def test_ohlc_invariants_rejected(self):
+        # High lower than Open
+        df = _make_valid_daily_df(5)
+        df.iloc[0, df.columns.get_loc("high")] = 90.0
+        with pytest.raises(ValueError, match="OHLC invariant violation"):
+            validate_daily_ohlcv(df)
+
+        # Low higher than Close
+        df2 = _make_valid_daily_df(5)
+        df2.iloc[0, df2.columns.get_loc("low")] = 110.0
+        with pytest.raises(ValueError, match="OHLC invariant violation"):
+            validate_daily_ohlcv(df2)
+
+
+# ===========================================================================
+# 14-18. Error Mapping & Fail-Closed Behavior
+# ===========================================================================
+
+class TestErrorMappingAndFailClosed:
+    def _create_service_with_error(self, status_code: int, payload: dict):
+        session = MagicMock()
+        session.get.return_value = _make_mock_response(status_code, payload)
+        return build_application_market_data_service(
+            twelve_data_api_key="test-key",
+            twelve_data_session=session,
+        )
+
+    def test_authentication_error_mapping(self):
+        service = self._create_service_with_error(401, {"code": 401, "message": "Invalid API key"})
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        with pytest.raises(AuthenticationError, match="Twelve Data rejected the API key"):
+            service.fetch_ohlcv(inst, Timeframe("1d"))
+
+    def test_plan_access_forbidden_403_mapping(self):
+        service = self._create_service_with_error(403, {"code": 403, "message": "Plan does not include BIST"})
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        with pytest.raises(ProviderUnavailableError, match="plan does not grant access"):
+            service.fetch_ohlcv(inst, Timeframe("1d"))
+
+    def test_rate_limit_error_mapping_429_and_400_credits(self):
+        # 429
+        service_429 = self._create_service_with_error(429, {"code": 429, "message": "Rate limit reached"})
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        with pytest.raises(RateLimitError, match="rate limit exceeded"):
+            service_429.fetch_ohlcv(inst, Timeframe("1d"))
+
+        # 400 credit exhaustion
+        service_400 = self._create_service_with_error(400, {"code": 400, "message": "You have run out of API credits"})
+        with pytest.raises(RateLimitError, match="credits are exhausted"):
+            service_400.fetch_ohlcv(inst, Timeframe("1d"))
+
+    def test_instrument_not_found_404_mapping(self):
+        service = self._create_service_with_error(404, {"code": 404, "message": "Symbol not found"})
+        inst = Instrument.equity(venue="XIST", symbol="UNKNOWNSYMBOL")
+        with pytest.raises(InstrumentNotFoundError, match="could not find the requested instrument"):
+            service.fetch_ohlcv(inst, Timeframe("1d"))
+
+    def test_network_error_mapping(self):
+        session = MagicMock()
+        session.get.side_effect = requests.exceptions.ConnectionError("Connection refused")
+        service = build_application_market_data_service(
+            twelve_data_api_key="test-key",
+            twelve_data_session=session,
+        )
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        with pytest.raises(NetworkError, match="Failed to reach the Twelve Data API"):
+            service.fetch_ohlcv(inst, Timeframe("1d"))
+
+    def test_no_silent_fallback_to_crypto_provider(self):
+        # When Twelve Data fails on an equity, the service must NOT attempt CCXT
+        service = self._create_service_with_error(500, {"code": 500, "message": "Internal error"})
+        inst = Instrument.equity(venue="XIST", symbol="THYAO")
+        with pytest.raises(ProviderUnavailableError):
+            service.fetch_ohlcv(inst, Timeframe("1d"))
+
+
+# ===========================================================================
+# 19-20. Crypto Path Unaffected & No Execution Side Effects
+# ===========================================================================
+
+class TestCryptoIndependenceAndNoSideEffects:
+    def test_crypto_path_unaffected_when_twelve_data_is_configured(self):
+        fetcher = MagicMock()
+        idx = pd.date_range("2026-08-01", periods=2, freq="1h", tz="UTC")
+        fetcher.fetch_ohlcv.return_value = pd.DataFrame(
+            {
+                "open": [10000.0, 10050.0],
+                "high": [10100.0, 10150.0],
+                "low": [9900.0, 10000.0],
+                "close": [10050.0, 10100.0],
+                "volume": [150.0, 120.0],
+            },
+            index=idx,
+        )
+        service = build_application_market_data_service(
+            twelve_data_api_key="test-key",
+            ccxt_fetcher=fetcher,
+        )
+        crypto_inst = Instrument.crypto(
+            venue="BINANCE", symbol="BTC", base_currency="BTC", quote_currency="USDT", market_type=MarketType.SPOT
+        )
+        result = service.fetch_ohlcv(crypto_inst, Timeframe("1h"))
+        assert result.source == "CCXT_BINANCE"
+        assert len(result.candles) == 2
+
+    def test_smoke_test_has_zero_execution_side_effects(self, tmp_path, monkeypatch):
+        # Ensure smoke test does not write to trades.json or decision_audit.jsonl
+        trades_file = tmp_path / "trades.json"
+        monkeypatch.setenv("STORAGE_PATH", str(trades_file))
+
+        session = MagicMock()
+        def _get_dispatch(url, *args, **kwargs):
+            if "/symbol_search" in url:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "data": [
+                        {
+                            "symbol": "THYAO",
+                            "instrument_name": "Turk Hava Yollari",
+                            "exchange": "BIST",
+                            "mic_code": "XIST",
+                            "currency": "TRY",
+                            "instrument_type": "Common Stock",
+                        }
+                    ],
+                })
+            else:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "values": [
+                        {"datetime": "2026-08-28", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-08-31", "open": "102.0", "high": "106.0", "low": "99.0", "close": "104.0", "volume": "6000"},
+                    ],
+                })
+
+        session.get.side_effect = _get_dispatch
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key="test-secret-key-xyz",
+            symbols=["THYAO"],
+            session=session,
+        )
+
+        assert passed is True
+        assert len(reports) == 1
+        assert reports[0]["passed"] is True
+        # trades.json was never created or modified
+        assert not trades_file.exists()
+
+
+# ===========================================================================
+# 21. Smoke-Test Output Redacts Secrets
+# ===========================================================================
+
+class TestSmokeTestSecretRedaction:
+    def test_smoke_test_error_redacts_api_key(self):
+        secret_key = "super-secret-key-12345"
+        session = MagicMock()
+        # Simulate a provider error that includes the key in its raw text
+        session.get.return_value = _make_mock_response(
+            400, {"code": 400, "message": f"Bad request for key {secret_key}"}
+        )
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key=secret_key,
+            symbols=["THYAO"],
+            session=session,
+        )
+
+        assert passed is False
+        report = reports[0]
+        details = str(report.get("error_details"))
+        assert secret_key not in details
+        if "Bad request" in details:
+            assert "[REDACTED_API_KEY]" in details
+
+
+# ===========================================================================
+# 22. Session / Freshness Diagnostics Deterministic Tests
+# ===========================================================================
+
+class TestSessionAndFreshnessDiagnostics:
+    def _create_mock_result(self, last_candle_date: str, venue: str = "XIST") -> MarketDataResult:
+        inst = Instrument.equity(venue=venue, symbol="THYAO")
+        dates = pd.date_range(start="2026-08-01", end=last_candle_date, freq="D", tz="UTC")
+        n = len(dates)
+        df = pd.DataFrame(
+            {
+                "open": [100.0] * n,
+                "high": [105.0] * n,
+                "low": [95.0] * n,
+                "close": [102.0] * n,
+                "volume": [1000.0] * n,
+            },
+            index=dates,
+        )
+        return MarketDataResult(
+            instrument=inst,
+            timeframe=Timeframe("1d"),
+            candles=df,
+            source="TWELVE_DATA",
+            requested_at=datetime(2026, 9, 2, 12, 0, 0, tzinfo=timezone.utc),
+            received_at=datetime(2026, 9, 2, 12, 0, 1, tzinfo=timezone.utc),
+            last_candle_time=dates[-1].to_pydatetime(),
+            adjustment=AdjustmentPolicy.RAW,
+        )
+
+    def test_weekend_does_not_falsely_report_stale(self):
+        # 2026-08-28 is Friday; 2026-08-30 is Sunday
+        result = self._create_mock_result("2026-08-28", venue="XIST")
+        sunday_now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
+
+        diag = diagnose_equity_daily_freshness(result, now_utc=sunday_now)
+        assert diag.is_session_open is False
+        assert "Weekend" in diag.session_status
+        assert diag.freshness == "FRESH"
+        assert "matches expected most recent trading session" in diag.freshness_reason
+
+    def test_weekday_during_open_session(self):
+        # 2026-09-02 is Wednesday. At 11:00 UTC (14:00 Istanbul time), XIST is OPEN (10:00-18:10).
+        # Having Friday 2026-08-28 candle on Wednesday is STALE.
+        result_stale = self._create_mock_result("2026-08-28", venue="XIST")
+        wednesday_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+
+        diag_stale = diagnose_equity_daily_freshness(result_stale, now_utc=wednesday_now)
+        assert diag_stale.is_session_open is True
+        assert diag_stale.freshness == "STALE"
+
+        # Having Tuesday (previous day) candle while Wednesday session is in progress is FRESH
+        result_prev_day = self._create_mock_result("2026-09-01", venue="XIST")
+        diag_prev = diagnose_equity_daily_freshness(result_prev_day, now_utc=wednesday_now)
+        assert diag_prev.is_session_open is True
+        assert diag_prev.freshness == "FRESH"
+        assert "previous completed session" in diag_prev.freshness_reason
+
+    def test_pre_market_hours_uses_previous_trading_day(self):
+        # Wednesday 2026-09-02 at 05:00 UTC is 08:00 Istanbul time (before 10:00 open).
+        # Most recent expected trading day is Tuesday 2026-09-01.
+        result = self._create_mock_result("2026-09-01", venue="XIST")
+        pre_market_now = datetime(2026, 9, 2, 5, 0, 0, tzinfo=timezone.utc)
+
+        diag = diagnose_equity_daily_freshness(result, now_utc=pre_market_now)
+        assert diag.is_session_open is False
+        assert "Pre-market" in diag.session_status
+        assert diag.freshness == "FRESH"
