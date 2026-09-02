@@ -6,6 +6,7 @@ compatibility with ``from trade_tool.market_data import DataFetcher``.
 
 from trade_tool.market_data.diagnostics import (  # noqa: F401
     EquityDailyDiagnostics,
+    EquityDailyFreshnessState,
     ProviderHealthStatus,
     diagnose_equity_daily_freshness,
 )

@@ -1,11 +1,12 @@
 """Offline unit and integration tests for Gate A BIST market data preparation (Issue #132).
 
-Zero live network calls, zero real API keys. Tests all validation, session diagnostics,
-error translation, secret protection, keyless behavior, and smoke-test utilities.
+Zero live network calls, zero real API keys. Tests all validation, conservative session
+diagnostics, error translation, secret protection, keyless behavior, and smoke-test utilities.
 """
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from unittest.mock import MagicMock
 import numpy as np
@@ -18,10 +19,12 @@ from trade_tool.instruments import (
     AssetClass,
     Instrument,
     MarketType,
+    ProviderInstrument,
     Timeframe,
 )
 from trade_tool.market_data import (
     EquityDailyDiagnostics,
+    EquityDailyFreshnessState,
     ProviderHealthStatus,
     diagnose_equity_daily_freshness,
     run_twelve_data_smoke_test,
@@ -39,7 +42,10 @@ from trade_tool.market_data.provider import (
     RateLimitError,
 )
 from trade_tool.market_data.providers.twelve_data import TwelveDataProvider
-from trade_tool.market_data.service import RouteRule
+from trade_tool.market_data.smoke_test_twelve_data import (
+    _sanitize_error_message,
+    format_smoke_test_report,
+)
 
 
 # ===========================================================================
@@ -117,7 +123,6 @@ class TestSecretManagementAndKeylessMode:
         session.get.return_value = _make_mock_response(401, {"code": 401, "message": "Invalid API key"})
         provider._session = session
 
-        from trade_tool.instruments import ProviderInstrument
         inst = Instrument.equity(venue="XIST", symbol="THYAO")
         pi = ProviderInstrument(
             instrument=inst,
@@ -427,14 +432,13 @@ class TestCryptoIndependenceAndNoSideEffects:
 
 
 # ===========================================================================
-# 21. Smoke-Test Output Redacts Secrets
+# 21. Smoke-Test Output Redacts Secrets & No Credential Leakage
 # ===========================================================================
 
 class TestSmokeTestSecretRedaction:
     def test_smoke_test_error_redacts_api_key(self):
         secret_key = "super-secret-key-12345"
         session = MagicMock()
-        # Simulate a provider error that includes the key in its raw text
         session.get.return_value = _make_mock_response(
             400, {"code": 400, "message": f"Bad request for key {secret_key}"}
         )
@@ -451,6 +455,34 @@ class TestSmokeTestSecretRedaction:
         assert secret_key not in details
         if "Bad request" in details:
             assert "[REDACTED_API_KEY]" in details
+
+    def test_formatted_report_does_not_contain_api_key_or_auth_headers(self):
+        secret_key = "sensitive-api-token-888"
+        reports = [
+            {
+                "provider_configured": "YES",
+                "query": "THYAO",
+                "search_status": "ERROR",
+                "search_error_category": "NetworkError",
+                "search_error_details": f"Failed request with apikey {secret_key} and Authorization: apikey {secret_key}",
+                "instrument": "THYAO",
+                "canonical_id": "EQUITY:XIST:THYAO",
+                "venue": "XIST",
+                "provider_mapping": "TWELVE_DATA (symbol=THYAO, venue_id=BIST)",
+                "fetch_mode": "DIRECT_CANONICAL_PROBE",
+                "fetch_status": "FAILURE",
+                "daily_data_status": "INVALID",
+                "error_category": "NetworkError",
+                "error_details": _sanitize_error_message(f"apikey={secret_key}", secret_key),
+                "pass_status": "FAIL",
+            }
+        ]
+
+        formatted = format_smoke_test_report(reports, overall_passed=False)
+        assert secret_key not in formatted
+        assert "Authorization: apikey" not in formatted
+        assert f"apikey={secret_key}" not in formatted
+        assert "[REDACTED" in formatted
 
 
 # ===========================================================================
@@ -483,33 +515,39 @@ class TestSessionAndFreshnessDiagnostics:
             adjustment=AdjustmentPolicy.RAW,
         )
 
-    def test_weekend_does_not_falsely_report_stale(self):
-        # 2026-08-28 is Friday; 2026-08-30 is Sunday
+    def test_monday_during_session_with_friday_candle_is_current(self):
+        # 2026-08-28 is Friday; 2026-08-31 is Monday.
+        # At 11:00 UTC (14:00 Istanbul), Monday XIST session is OPEN.
+        # Friday is the expected previous completed session -> MUST BE CURRENT (not stale)!
         result = self._create_mock_result("2026-08-28", venue="XIST")
-        sunday_now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
+        monday_session_now = datetime(2026, 8, 31, 11, 0, 0, tzinfo=timezone.utc)
 
-        diag = diagnose_equity_daily_freshness(result, now_utc=sunday_now)
-        assert diag.is_session_open is False
-        assert "Weekend" in diag.session_status
-        assert diag.freshness == "FRESH"
-        assert "matches expected most recent trading session" in diag.freshness_reason
+        diag = diagnose_equity_daily_freshness(result, now_utc=monday_session_now)
+        assert diag.is_session_open is True
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
+        assert "matches previous completed trading session" in diag.freshness_reason
 
-    def test_weekday_during_open_session(self):
-        # 2026-09-02 is Wednesday. At 11:00 UTC (14:00 Istanbul time), XIST is OPEN (10:00-18:10).
-        # Having Friday 2026-08-28 candle on Wednesday is STALE.
-        result_stale = self._create_mock_result("2026-08-28", venue="XIST")
-        wednesday_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+    def test_tuesday_during_session_with_monday_candle_is_current(self):
+        # 2026-08-31 is Monday; 2026-09-01 is Tuesday.
+        # At 11:00 UTC (14:00 Istanbul), Tuesday XIST session is OPEN.
+        result = self._create_mock_result("2026-08-31", venue="XIST")
+        tuesday_session_now = datetime(2026, 9, 1, 11, 0, 0, tzinfo=timezone.utc)
 
-        diag_stale = diagnose_equity_daily_freshness(result_stale, now_utc=wednesday_now)
-        assert diag_stale.is_session_open is True
-        assert diag_stale.freshness == "STALE"
+        diag = diagnose_equity_daily_freshness(result, now_utc=tuesday_session_now)
+        assert diag.is_session_open is True
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
+        assert "matches previous completed trading session" in diag.freshness_reason
 
-        # Having Tuesday (previous day) candle while Wednesday session is in progress is FRESH
-        result_prev_day = self._create_mock_result("2026-09-01", venue="XIST")
-        diag_prev = diagnose_equity_daily_freshness(result_prev_day, now_utc=wednesday_now)
-        assert diag_prev.is_session_open is True
-        assert diag_prev.freshness == "FRESH"
-        assert "previous completed session" in diag_prev.freshness_reason
+    def test_wednesday_during_session_with_tuesday_candle_is_current(self):
+        # 2026-09-01 is Tuesday; 2026-09-02 is Wednesday.
+        # At 11:00 UTC (14:00 Istanbul), Wednesday XIST session is OPEN.
+        result = self._create_mock_result("2026-09-01", venue="XIST")
+        wednesday_session_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+
+        diag = diagnose_equity_daily_freshness(result, now_utc=wednesday_session_now)
+        assert diag.is_session_open is True
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
+        assert "matches previous completed trading session" in diag.freshness_reason
 
     def test_pre_market_hours_uses_previous_trading_day(self):
         # Wednesday 2026-09-02 at 05:00 UTC is 08:00 Istanbul time (before 10:00 open).
@@ -520,4 +558,183 @@ class TestSessionAndFreshnessDiagnostics:
         diag = diagnose_equity_daily_freshness(result, now_utc=pre_market_now)
         assert diag.is_session_open is False
         assert "Pre-market" in diag.session_status
-        assert diag.freshness == "FRESH"
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
+
+    def test_weekend_with_friday_candle_is_current(self):
+        # 2026-08-28 is Friday; 2026-08-30 is Sunday.
+        result = self._create_mock_result("2026-08-28", venue="XIST")
+        sunday_now = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
+
+        diag = diagnose_equity_daily_freshness(result, now_utc=sunday_now)
+        assert diag.is_session_open is False
+        assert "Weekend" in diag.session_status
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
+        assert "matches last completed weekday session" in diag.freshness_reason
+
+    def test_after_close_with_previous_session_candle_is_current(self):
+        # Tuesday 2026-09-01 at 17:00 UTC is 20:00 Istanbul time (after 18:10 close).
+        # Provider publication delay for EOD candles is unknown; Monday candle is still plausible/current.
+        result = self._create_mock_result("2026-08-31", venue="XIST")
+        post_market_now = datetime(2026, 9, 1, 17, 0, 0, tzinfo=timezone.utc)
+
+        diag = diagnose_equity_daily_freshness(result, now_utc=post_market_now)
+        assert diag.is_session_open is False
+        assert "Post-market" in diag.session_status
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
+        assert "provider EOD candle publication may be pending" in diag.freshness_reason
+
+    def test_multiple_expected_sessions_behind_is_possibly_stale(self):
+        # Wednesday 2026-09-02 at 11:00 UTC (14:00 Istanbul).
+        # Latest candle is Thursday 2026-08-27 (misses Friday 2026-08-28, Monday 2026-08-31, Tuesday 2026-09-01).
+        result = self._create_mock_result("2026-08-27", venue="XIST")
+        wednesday_session_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+
+        diag = diagnose_equity_daily_freshness(result, now_utc=wednesday_session_now)
+        assert diag.freshness_state == EquityDailyFreshnessState.POSSIBLY_STALE
+        assert "expected weekday session(s) behind" in diag.freshness_reason
+
+    def test_limitations_explicitly_acknowledges_holidays_and_templates(self):
+        result = self._create_mock_result("2026-08-28", venue="XIST")
+        diag = diagnose_equity_daily_freshness(result)
+        assert "Exchange holidays, half-days, exceptional closures" in diag.limitations
+        assert "not exchange-calendar authoritative" in diag.limitations
+
+    def test_unknown_venue_session_yields_unknown_state(self):
+        # Fake venue with no registered session
+        inst = Instrument.equity(venue="UNKNOWNVENUE", symbol="XYZ")
+        dates = pd.date_range("2026-08-01", periods=2, freq="D", tz="UTC")
+        df = pd.DataFrame(
+            {"open": [10.0, 11.0], "high": [12.0, 13.0], "low": [9.0, 10.0], "close": [11.0, 12.0], "volume": [100.0, 200.0]},
+            index=dates,
+        )
+        res = MarketDataResult(
+            instrument=inst,
+            timeframe=Timeframe("1d"),
+            candles=df,
+            source="TEST",
+            requested_at=datetime(2026, 9, 2, 12, 0, 0, tzinfo=timezone.utc),
+            received_at=datetime(2026, 9, 2, 12, 0, 1, tzinfo=timezone.utc),
+            last_candle_time=dates[-1].to_pydatetime(),
+            adjustment=AdjustmentPolicy.RAW,
+        )
+        diag = diagnose_equity_daily_freshness(res)
+        assert diag.freshness_state == EquityDailyFreshnessState.UNKNOWN
+        assert "No session template found" in diag.freshness_reason
+
+
+# ===========================================================================
+# 23. Smoke Test Search & Direct Probe Reporting Truth
+# ===========================================================================
+
+class TestSmokeTestSearchTruthAndDirectProbe:
+    def test_search_verified_leads_to_pass(self):
+        session = MagicMock()
+        def _get_dispatch(url, *args, **kwargs):
+            if "/symbol_search" in url:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "data": [
+                        {
+                            "symbol": "THYAO",
+                            "instrument_name": "Turk Hava Yollari",
+                            "exchange": "BIST",
+                            "mic_code": "XIST",
+                            "currency": "TRY",
+                            "instrument_type": "Common Stock",
+                        }
+                    ],
+                })
+            else:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "values": [
+                        {"datetime": "2026-08-28", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-08-31", "open": "102.0", "high": "106.0", "low": "99.0", "close": "104.0", "volume": "6000"},
+                    ],
+                })
+
+        session.get.side_effect = _get_dispatch
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key="test-secret-key-xyz",
+            symbols=["THYAO"],
+            session=session,
+        )
+
+        assert passed is True
+        assert reports[0]["search_status"] == "VERIFIED"
+        assert reports[0]["fetch_mode"] == "SEARCH_VERIFIED"
+        assert reports[0]["fetch_status"] == "SUCCESS"
+        assert reports[0]["pass_status"] == "PASS"
+
+    def test_search_not_found_yields_direct_probe_and_partial_status(self):
+        session = MagicMock()
+        def _get_dispatch(url, *args, **kwargs):
+            if "/symbol_search" in url:
+                # Search succeeds but returns other instruments, not THYAO
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "data": [
+                        {
+                            "symbol": "OTHER",
+                            "instrument_name": "Other Company",
+                            "exchange": "BIST",
+                            "mic_code": "XIST",
+                            "currency": "TRY",
+                            "instrument_type": "Common Stock",
+                        }
+                    ],
+                })
+            else:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "values": [
+                        {"datetime": "2026-08-28", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-08-31", "open": "102.0", "high": "106.0", "low": "99.0", "close": "104.0", "volume": "6000"},
+                    ],
+                })
+
+        session.get.side_effect = _get_dispatch
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key="test-secret-key-xyz",
+            symbols=["THYAO"],
+            session=session,
+        )
+
+        # Overall passed must NOT be True because search was unverified!
+        assert passed is False
+        assert reports[0]["search_status"] == "NOT_FOUND"
+        assert reports[0]["fetch_mode"] == "DIRECT_CANONICAL_PROBE"
+        assert reports[0]["fetch_status"] == "SUCCESS"
+        assert reports[0]["pass_status"] == "PARTIAL (direct fetch succeeded, search unverified)"
+
+    def test_search_error_yields_direct_probe_and_partial_status(self):
+        session = MagicMock()
+        def _get_dispatch(url, *args, **kwargs):
+            if "/symbol_search" in url:
+                # Search returns 403 Forbidden (e.g. basic plan lacks symbol_search access)
+                return _make_mock_response(403, {"code": 403, "message": "Plan lacks search access"})
+            else:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "values": [
+                        {"datetime": "2026-08-28", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-08-31", "open": "102.0", "high": "106.0", "low": "99.0", "close": "104.0", "volume": "6000"},
+                    ],
+                })
+
+        session.get.side_effect = _get_dispatch
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key="test-secret-key-xyz",
+            symbols=["THYAO"],
+            session=session,
+        )
+
+        assert passed is False
+        assert reports[0]["search_status"] == "ERROR"
+        assert reports[0]["search_error_category"] == "ProviderUnavailableError"
+        assert reports[0]["fetch_mode"] == "DIRECT_CANONICAL_PROBE"
+        assert reports[0]["fetch_status"] == "SUCCESS"
+        assert reports[0]["pass_status"] == "PARTIAL (direct fetch succeeded, search unverified)"

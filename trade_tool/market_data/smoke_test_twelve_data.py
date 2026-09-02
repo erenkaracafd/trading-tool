@@ -4,19 +4,26 @@ Provides a focused entry point to test real or mocked Twelve Data BIST (XIST)
 market data before relying on Phase 3A analysis.
 
 Pure analysis only: never connects to or executes any trading or portfolio paths.
-Never prints, logs, persists, or transmits secrets.
+The API key is transmitted exclusively to the configured Twelve Data HTTPS endpoint
+via the provider's HTTP Authorization header; it is never printed, never logged,
+never persisted to disk, never placed in URL query parameters, and never returned
+in diagnostics or exception messages.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from typing import Any, Sequence
 
 from trade_tool.instruments import AssetClass, Instrument, Timeframe
 from trade_tool.market_data.bootstrap import build_application_market_data_service
-from trade_tool.market_data.diagnostics import diagnose_equity_daily_freshness
+from trade_tool.market_data.diagnostics import (
+    EquityDailyFreshnessState,
+    diagnose_equity_daily_freshness,
+)
 from trade_tool.market_data.provider import (
     AuthenticationError,
     InstrumentNotFoundError,
@@ -34,12 +41,19 @@ from trade_tool.market_data.validation import validate_daily_ohlcv
 
 DEFAULT_SMOKE_SYMBOLS: tuple[str, ...] = ("THYAO", "ASELS", "TUPRS")
 
+_APIKEY_HEADER_RE = re.compile(r"(?i)apikey\s+[A-Za-z0-9_\-]+")
+_APIKEY_QUERY_RE = re.compile(r"(?i)apikey=[A-Za-z0-9_\-]+")
+_AUTH_HEADER_RE = re.compile(r"(?i)Authorization:\s+[^\r\n]+")
+
 
 def _sanitize_error_message(message: str, secret: str | None = None) -> str:
-    """Ensure any inadvertent secret string is redacted from diagnostic messages."""
+    """Ensure any inadvertent secret string or authorization header is redacted."""
     sanitized = message
     if secret and secret.strip() and secret in sanitized:
         sanitized = sanitized.replace(secret, "[REDACTED_API_KEY]")
+    sanitized = _APIKEY_HEADER_RE.sub("apikey [REDACTED_API_KEY]", sanitized)
+    sanitized = _APIKEY_QUERY_RE.sub("apikey=[REDACTED_API_KEY]", sanitized)
+    sanitized = _AUTH_HEADER_RE.sub("Authorization: [REDACTED]", sanitized)
     return sanitized
 
 
@@ -52,6 +66,9 @@ def run_twelve_data_smoke_test(
 ) -> tuple[bool, list[dict[str, Any]]]:
     """Execute the Gate A Twelve Data BIST smoke test across representative symbols.
 
+    Separately reports provider search verification and daily OHLCV fetch results.
+    Does not silently claim search verification when search is unverified or errors.
+
     Args:
         api_key: The non-blank Twelve Data API key.
         symbols: Sequence of ticker symbols on BIST (XIST) to evaluate.
@@ -60,122 +77,203 @@ def run_twelve_data_smoke_test(
 
     Returns:
         A tuple of (all_passed: bool, results: list[dict[str, Any]]).
+        all_passed is True only if at least one representative symbol achieves
+        verified provider search and successful fetch/validation, and no symbol
+        encounters unhandled fatal errors or credential leaks.
     """
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key must be a non-empty, non-whitespace string")
 
-    # Build the official application market-data service
+    # Build the application market-data service
     service: MarketDataService = build_application_market_data_service(
         twelve_data_api_key=api_key,
         twelve_data_session=session,
     )
 
-    all_passed = True
     reports: list[dict[str, Any]] = []
+    has_verified_search = False
+    all_fetches_succeeded = True
+    any_fatal_error = False
 
     for sym in symbols:
         sym_clean = sym.strip().upper()
         report: dict[str, Any] = {
             "query": sym_clean,
             "provider_configured": "YES",
+            "search_status": "NOT_FOUND",
+            "search_error_category": None,
+            "search_error_details": None,
+            "instrument": sym_clean,
+            "canonical_id": f"EQUITY:XIST:{sym_clean}",
             "venue": "XIST",
-            "passed": False,
+            "provider_mapping": "TWELVE_DATA (unresolved)",
+            "fetch_mode": "DIRECT_CANONICAL_PROBE",
+            "fetch_status": "PENDING",
+            "candle_count": 0,
+            "first_candle_time": "N/A",
+            "latest_candle_time": "N/A",
+            "latest_close": 0.0,
+            "latest_volume": 0.0,
+            "daily_data_status": "INVALID",
+            "session_status": "N/A",
+            "freshness_assessment": "UNKNOWN",
+            "freshness_limitation": "N/A",
             "error_category": None,
             "error_details": None,
+            "pass_status": "FAIL",
+            "passed": False,
         }
 
+        # 1. Search instrument explicitly via provider search
+        resolved_instrument: Instrument | None = None
         try:
-            # 1. Search / Resolve instrument
-            resolved_instrument: Instrument | None = None
-            try:
-                search_results = service.search_instruments(
-                    sym_clean, AssetClass.EQUITY, limit=10
-                )
-                for res in search_results:
-                    if res.instrument.venue == "XIST" and res.instrument.symbol.upper() == sym_clean:
-                        resolved_instrument = res.instrument
-                        break
-            except Exception as search_err:
-                # If search endpoint fails or is limited on plan, fall back to direct canonical resolution
-                report["search_note"] = f"Search lookup notice: {_sanitize_error_message(str(search_err), api_key)}"
-
-            if resolved_instrument is None:
-                # Direct canonical construction for XIST
-                resolved_instrument = Instrument.equity(venue="XIST", symbol=sym_clean)
-
-            report["instrument"] = resolved_instrument.symbol
-            report["canonical_id"] = resolved_instrument.canonical_id
-
-            # 2. Resolve provider mapping
-            provider_inst = service.resolve_provider_instrument(resolved_instrument)
-            report["provider_symbol"] = provider_inst.provider_symbol
-            report["provider_venue_id"] = provider_inst.provider_venue_id
-
-            # 3. Fetch normalized daily OHLCV
-            market_result = service.fetch_ohlcv(
-                resolved_instrument, Timeframe("1d"), limit=limit
+            search_results = service.search_instruments(
+                sym_clean, AssetClass.EQUITY, limit=10
             )
+            for res in search_results:
+                if (
+                    res.instrument.venue == "XIST"
+                    and res.instrument.symbol.upper() == sym_clean
+                ):
+                    resolved_instrument = res.instrument
+                    report["search_status"] = "VERIFIED"
+                    has_verified_search = True
+                    break
+            if resolved_instrument is None:
+                report["search_status"] = "NOT_FOUND"
+        except AuthenticationError as exc:
+            report["search_status"] = "ERROR"
+            report["search_error_category"] = "AuthenticationError"
+            report["search_error_details"] = _sanitize_error_message(str(exc), api_key)
+        except RateLimitError as exc:
+            report["search_status"] = "ERROR"
+            report["search_error_category"] = "RateLimitError"
+            report["search_error_details"] = _sanitize_error_message(str(exc), api_key)
+        except ProviderUnavailableError as exc:
+            report["search_status"] = "ERROR"
+            report["search_error_category"] = "ProviderUnavailableError"
+            report["search_error_details"] = _sanitize_error_message(str(exc), api_key)
+        except Exception as exc:
+            report["search_status"] = "ERROR"
+            report["search_error_category"] = type(exc).__name__
+            report["search_error_details"] = _sanitize_error_message(str(exc), api_key)
 
-            # 4. Strict OHLCV schema and price validation
+        # 2. Select target instrument and fetch mode
+        if report["search_status"] == "VERIFIED" and resolved_instrument is not None:
+            target_instrument = resolved_instrument
+            report["fetch_mode"] = "SEARCH_VERIFIED"
+        else:
+            # Direct canonical probe for diagnostic coverage (search unverified)
+            target_instrument = Instrument.equity(venue="XIST", symbol=sym_clean)
+            report["fetch_mode"] = "DIRECT_CANONICAL_PROBE"
+
+        report["instrument"] = target_instrument.symbol
+        report["canonical_id"] = target_instrument.canonical_id
+
+        # 3. Resolve provider instrument mapping
+        try:
+            provider_inst = service.resolve_provider_instrument(target_instrument)
+            report["provider_mapping"] = (
+                f"{provider_inst.provider} "
+                f"(symbol={provider_inst.provider_symbol}, venue_id={provider_inst.provider_venue_id})"
+            )
+        except Exception as map_err:
+            report["fetch_status"] = "FAILURE"
+            report["error_category"] = type(map_err).__name__
+            report["error_details"] = _sanitize_error_message(str(map_err), api_key)
+            all_fetches_succeeded = False
+            any_fatal_error = True
+            reports.append(report)
+            continue
+
+        # 4. Fetch daily OHLCV & validate
+        try:
+            market_result = service.fetch_ohlcv(
+                target_instrument, Timeframe("1d"), limit=limit
+            )
             validate_daily_ohlcv(market_result.candles)
 
             df = market_result.candles
+            report["fetch_status"] = "SUCCESS"
+            report["daily_data_status"] = "VALID"
             report["candle_count"] = len(df)
             report["first_candle_time"] = str(df.index[0])
             report["latest_candle_time"] = str(df.index[-1])
             report["latest_close"] = float(df["close"].iloc[-1])
             report["latest_volume"] = float(df["volume"].iloc[-1])
 
-            # 5. Session and Freshness Diagnostics
+            # 5. Conservative session and freshness diagnostics
             diag = diagnose_equity_daily_freshness(market_result)
-            report["freshness"] = diag.freshness
-            report["freshness_reason"] = diag.freshness_reason
+            report["freshness_assessment"] = diag.freshness_state.value
+            report["freshness_limitation"] = diag.limitations
             report["session_status"] = f"{diag.timezone} ({diag.session_status})"
-            report["passed"] = True
+
+            # Symbol PASS/FAIL semantics:
+            # Full PASS requires verified provider search AND successful fetch/validation.
+            # Direct probe without search verification yields PARTIAL.
+            if report["search_status"] == "VERIFIED":
+                report["pass_status"] = "PASS"
+                report["passed"] = True
+            else:
+                report["pass_status"] = "PARTIAL (direct fetch succeeded, search unverified)"
+                report["passed"] = False
 
         except AuthenticationError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            any_fatal_error = True
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "AuthenticationError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except RateLimitError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            any_fatal_error = True
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "RateLimitError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except InstrumentNotFoundError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "InstrumentNotFoundError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except ProviderUnavailableError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "ProviderUnavailableError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except NetworkError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "NetworkError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except InvalidResponseError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "InvalidResponseError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except InsufficientDataError as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = "InsufficientDataError"
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
-        except MarketDataError as exc:
-            all_passed = False
-            report["error_category"] = type(exc).__name__
-            report["error_details"] = _sanitize_error_message(str(exc), api_key)
         except Exception as exc:
-            all_passed = False
+            all_fetches_succeeded = False
+            report["fetch_status"] = "FAILURE"
             report["error_category"] = type(exc).__name__
             report["error_details"] = _sanitize_error_message(str(exc), api_key)
 
         reports.append(report)
 
-    return all_passed, reports
+    # Gate A overall verification assessment:
+    # Requires at least one representative symbol with verified search AND all fetches successful.
+    overall_passed = bool(
+        has_verified_search and all_fetches_succeeded and not any_fatal_error
+    )
+    return overall_passed, reports
 
 
-def format_smoke_test_report(reports: Sequence[dict[str, Any]]) -> str:
+def format_smoke_test_report(
+    reports: Sequence[dict[str, Any]], overall_passed: bool
+) -> str:
     """Format diagnostic reports into the standard Gate A review template."""
     lines: list[str] = [
         "==================================================",
@@ -185,25 +283,48 @@ def format_smoke_test_report(reports: Sequence[dict[str, Any]]) -> str:
 
     for rep in reports:
         lines.append(f"Provider configured: {rep.get('provider_configured', 'UNKNOWN')}")
-        lines.append(f"Instrument: {rep.get('instrument', rep.get('query', 'UNKNOWN'))}")
+        lines.append(f"Query: {rep.get('query', 'UNKNOWN')}")
+        lines.append(f"Search status: {rep.get('search_status')}")
+        if rep.get("search_error_category"):
+            lines.append(f"Search error category: {rep.get('search_error_category')}")
+        lines.append(f"Instrument: {rep.get('instrument', 'UNKNOWN')}")
         lines.append(f"Canonical ID: {rep.get('canonical_id', 'N/A')}")
         lines.append(f"Venue: {rep.get('venue', 'N/A')}")
+        lines.append(f"Provider mapping: {rep.get('provider_mapping')}")
+        lines.append(f"Fetch mode: {rep.get('fetch_mode')}")
+        lines.append(f"Fetch status: {rep.get('fetch_status')}")
 
-        if rep.get("passed"):
+        if rep.get("fetch_status") == "SUCCESS":
             lines.append(f"Candle count: {rep.get('candle_count')}")
+            lines.append(f"First candle timestamp: {rep.get('first_candle_time')}")
             lines.append(f"Latest candle timestamp: {rep.get('latest_candle_time')}")
             lines.append(f"Latest close: {rep.get('latest_close')}")
             lines.append(f"Latest volume: {rep.get('latest_volume')}")
-            lines.append(f"Freshness: {rep.get('freshness')}")
-            lines.append(f"Session/timezone: {rep.get('session_status')}")
+            lines.append(f"Daily-data status: {rep.get('daily_data_status')}")
+            lines.append(f"Session status: {rep.get('session_status')}")
+            lines.append(f"Freshness assessment: {rep.get('freshness_assessment')}")
+            lines.append(f"Freshness limitation: {rep.get('freshness_limitation')}")
             lines.append("Error category: None")
-            lines.append("PASS/FAIL: PASS")
         else:
+            lines.append(f"Daily-data status: {rep.get('daily_data_status')}")
             lines.append(f"Error category: {rep.get('error_category')}")
             lines.append(f"Error details: {rep.get('error_details')}")
-            lines.append("PASS/FAIL: FAIL")
 
+        lines.append(f"PASS/FAIL: {rep.get('pass_status')}")
         lines.append("--------------------------------------------------")
+
+    if overall_passed:
+        lines.append("OVERALL GATE A ASSESSMENT: PASS (Verified provider search and daily data)")
+    else:
+        # Check if all fetches succeeded but search was unverified
+        all_fetch_ok = all(r.get("fetch_status") == "SUCCESS" for r in reports)
+        if all_fetch_ok and reports:
+            lines.append(
+                "OVERALL GATE A ASSESSMENT: PARTIAL (Direct fetch succeeded, provider search unverified - review required)"
+            )
+        else:
+            lines.append("OVERALL GATE A ASSESSMENT: FAIL (One or more fetches or authentications failed)")
+    lines.append("==================================================")
 
     return "\n".join(lines)
 
@@ -251,14 +372,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         limit=args.limit,
     )
 
-    output = format_smoke_test_report(reports)
+    output = format_smoke_test_report(reports, all_passed)
     print(output)
 
     if all_passed:
-        print("\nSUCCESS: All BIST smoke test validations PASSED.")
+        print("\nSUCCESS: Gate A BIST market data smoke test PASSED.")
         return 0
     else:
-        print("\nFAILURE: One or more BIST smoke test validations FAILED.", file=sys.stderr)
+        print(
+            "\nNOTICE: Gate A BIST smoke test did not achieve full verified pass.",
+            file=sys.stderr,
+        )
         return 1
 
 

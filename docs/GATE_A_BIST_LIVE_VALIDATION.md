@@ -13,7 +13,8 @@
 > Do not paste the key into GitHub issue comments, pull request descriptions, or conversation prompts with AI assistants.
 
 - The repository is configured to read `TWELVE_DATA_API_KEY` strictly from process environment variables.
-- The smoke test never prints or logs the key, nor does it include credentials in URLs or error messages.
+- The API key is transmitted exclusively to the official Twelve Data HTTPS endpoint via the existing provider `Authorization: apikey <key>` header.
+- The key is never printed, never logged, never persisted to disk, never placed in URL query parameters, and never included in returned diagnostics or exception text.
 - `.env` is gitignored; `.env.example` contains only an empty template variable.
 - This validation is **analysis-only**: it never executes orders, never touches `trades.json`, never accesses `TradeExecutor`, and never writes to audit logs.
 
@@ -59,11 +60,11 @@ python -m trade_tool.market_data.smoke_test_twelve_data --symbols THYAO,ASELS,TU
 
 ### Step 4: Verify the Safe Diagnostic Output
 The utility will:
-1. Search and resolve the canonical instrument on XIST (e.g. `EQUITY:XIST:THYAO`).
+1. Search and resolve the canonical instrument on XIST via provider search (e.g. `EQUITY:XIST:THYAO`).
 2. Resolve provider mapping through `MarketDataService`.
 3. Fetch normalized daily OHLCV candles (`Timeframe('1d')`).
 4. Validate OHLCV price relationships, positivity, monotonicity, and non-empty volume.
-5. Perform session and freshness diagnostics respecting Istanbul time (`Europe/Istanbul`) and market hours (10:00 - 18:10 local).
+5. Perform conservative session and freshness diagnostics respecting Istanbul time (`Europe/Istanbul`) and market hours (10:00 - 18:10 local regular template).
 6. Print the sanitized summary.
 
 ---
@@ -72,21 +73,30 @@ The utility will:
 
 After running the smoke test, copy and paste the clean output summary (which contains **zero secrets**) into the review issue/discussion.
 
-Use the following report template for each instrument:
+Standard report template output by the utility:
 
 ```text
 Provider configured: YES
+Query: [e.g. THYAO]
+Search status: [VERIFIED / NOT_FOUND / ERROR]
+Search error category: [None / Error type]
 Instrument: [e.g. THYAO]
 Canonical ID: [e.g. EQUITY:XIST:THYAO]
 Venue: XIST
+Provider mapping: TWELVE_DATA (symbol=THYAO, venue_id=BIST)
+Fetch mode: [SEARCH_VERIFIED / DIRECT_CANONICAL_PROBE]
+Fetch status: [SUCCESS / FAILURE]
 Candle count: [e.g. 30]
+First candle timestamp: [e.g. 2026-08-01 00:00:00+00:00]
 Latest candle timestamp: [e.g. 2026-09-02 00:00:00+00:00]
 Latest close: [e.g. 312.50]
 Latest volume: [e.g. 25419821.0]
-Freshness: [FRESH / STALE]
-Session/timezone: [e.g. Europe/Istanbul (Open / Closed)]
+Daily-data status: [VALID / INVALID]
+Session status: [e.g. Europe/Istanbul (Open / Closed)]
+Freshness assessment: [CURRENT / POSSIBLY_STALE / UNKNOWN]
+Freshness limitation: [Derived from static regular weekday session template...]
 Error category: [None / Error type]
-PASS/FAIL: [PASS / FAIL]
+PASS/FAIL: [PASS / PARTIAL / FAIL]
 ```
 
 ---
@@ -95,7 +105,8 @@ PASS/FAIL: [PASS / FAIL]
 
 Gate A is considered **PASSED** when:
 1. The user's live test with their real key succeeds for representative BIST equities (`THYAO`, `ASELS`, `TUPRS`).
-2. Daily OHLCV data is returned with valid numeric fields and monotonic UTC timestamps.
-3. Session/timezone diagnostics confirm XIST calendar and timing behavior.
-4. No secret has entered git or logs.
-5. Upon confirmation, Gate A is marked complete in `PROJECT_STATUS.md`, unlocking Gate B / Phase 3A.
+2. Provider search verifies exact XIST instruments.
+3. Daily OHLCV data is returned with valid numeric fields and monotonic UTC timestamps.
+4. Session/timezone diagnostics confirm XIST calendar and timing behavior.
+5. No secret has entered git or logs.
+6. Upon confirmation, Gate A is marked complete in `PROJECT_STATUS.md`, unlocking Gate B / Phase 3A.
