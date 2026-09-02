@@ -848,7 +848,11 @@ def run_cli() -> None:
             display_errors = {s: errors[s] for s in args.symbols if s in errors}
             print_radar_summary(display_data, display_errors, executor, sentiment_data, fng)
             if executor.last_decision_plan is not None:
-                print_decision_plan_summary(executor.last_decision_plan)
+                print_decision_plan_summary(
+                    executor.last_decision_plan,
+                    audit_error=executor.last_decision_audit_error,
+                )
+
         except Exception as e:  # noqa: BLE001 - keep the unattended loop alive
 
             print(f"ERROR during scan cycle: {e}")

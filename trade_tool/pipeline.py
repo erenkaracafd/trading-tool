@@ -24,19 +24,24 @@ from trade_tool.instruments import (
 from trade_tool.decision import (
     CandidateType,
     DecisionAuditStore,
+    DecisionCycleAudit,
     DecisionEngine,
     DecisionOutcome,
     DecisionPlan,
     DecisionRecord,
+    DecisionReplaySnapshot,
     PlannedDecision,
+    is_decision_attempt_retryable,
+    map_failure_reasons_to_decision_outcome,
 )
 from trade_tool.market_data import DataFetcher
+
 from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.service import MarketDataService
-from trade_tool.models import EntryAttemptResult, TradeRecord
+from trade_tool.models import EntryAttemptResult, Portfolio, TradeRecord
 
-from trade_tool.risk.models import is_risk_reason_retryable
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+
 
 
 
@@ -332,21 +337,7 @@ def _is_retryable(
 
     Returns True only when the candle must NOT be marked as processed, i.e.
     the outcome can become actionable on the SAME closed candle once the
-    blocking condition clears:
-
-    * a valid LONG/SHORT entry signal (``OPEN_LONG`` / ``OPEN_SHORT``) that
-      produced no trade — it was blocked only by dynamic conditions (such as
-      insufficient cash, concurrent-position cap, daily loss limit, portfolio risk cap,
-      or stale market data) which can clear without a new confirmed candle;
-    * an entry vetoed by sentiment (action ``NONE`` with the
-      ``"BLOCKED (SENTIMENT)"`` label) — a later, better sentiment reading on
-      the same candle may allow the entry.
-
-    Every terminal outcome returns False: a trade already happened this
-    candle (``executed`` is not None), a neutral or hold no-action state,
-    an exit signal, and terminal risk blocks (invalid price, invalid ATR, low R:R,
-    min notional, unsupported asset class, invalid overrides) that cannot change
-    without a new candle.
+    blocking condition clears.
     """
     if executed is not None:
         return False
@@ -360,11 +351,13 @@ def _is_retryable(
             if hasattr(entry_attempt, "retryable"):
                 return bool(entry_attempt.retryable)
             reasons = getattr(entry_attempt, "reasons", ())
-            return is_risk_reason_retryable(reasons)
+            return is_decision_attempt_retryable(reasons)
         return False
     if action == "NONE" and "BLOCKED (SENTIMENT)" in status.get("label", ""):
         return True
     return False
+
+
 
 
 def evaluate_and_trade_symbol(
@@ -471,7 +464,9 @@ def evaluate_and_trade_all(
     freshness_by_symbol: Optional[dict[str, bool]] = None,
     scanner_scores: Optional[dict[str, float]] = None,
     audit_store: Optional[DecisionAuditStore] = None,
+    net_external_cashflow_today: float = 0.0,
 ) -> list[TradeRecord]:
+
     """Run deterministic decision engine and execution across the whole watchlist.
 
     1. Pure candidate extraction across all symbols (stops, exits, and ranked entries).
@@ -509,6 +504,14 @@ def evaluate_and_trade_all(
         else None
     )
 
+    # Capture immutable starting portfolio snapshot for replay
+    portfolio_snapshot = Portfolio(
+        cash=float(executor.portfolio.cash),
+        active_positions={
+            sym: pos for sym, pos in executor.portfolio.active_positions.items()
+        },
+    )
+
     # 2. Decision Planning (exit-first capacity recycling, score ranking, sequential projection)
     plan = DecisionEngine.plan_decisions(
         candidates,
@@ -517,7 +520,23 @@ def evaluate_and_trade_all(
         risk_engine=risk_engine,
         current_prices=live_prices,
         starting_day_equity=starting_baseline,
+        net_external_cashflow_today=net_external_cashflow_today,
     )
+
+    # Replay Snapshot capturing exact inputs at the planning boundary
+    replay_snapshot = DecisionReplaySnapshot(
+        candidates=tuple(candidates),
+        portfolio=portfolio_snapshot,
+        current_prices=dict(live_prices),
+        config=executor.cfg.to_dict(),
+        risk_config=risk_engine.config.to_dict() if risk_engine is not None and hasattr(risk_engine, "config") else None,
+        starting_day_equity=starting_baseline,
+        net_external_cashflow_today=float(net_external_cashflow_today),
+        cycle_id=plan.cycle_id,
+        timestamp=plan.timestamp,
+    )
+
+
 
     executed: list[TradeRecord] = []
     reconciled_decisions: list[PlannedDecision] = []
@@ -669,14 +688,27 @@ def evaluate_and_trade_all(
                     sentiment_score=cand.sentiment_score,
                     risk_engine=risk_engine,
                     current_prices=live_prices,
+                    starting_day_equity=starting_baseline,
+                    net_external_cashflow_today=net_external_cashflow_today,
                     asset_class=cand.asset_class,
                     market_data_fresh=active_freshness,
                 )
+
                 if trade is not None:
                     executor.last_processed_ts[symbol] = confirmed_ts
                     executor._save()
                     executed.append(trade)
                     live_prices[symbol] = float(get_live_row(df)["close"])
+                    runtime_risk_res = (
+                        executor.last_entry_attempt.risk_result
+                        if executor.last_entry_attempt and executor.last_entry_attempt.risk_result is not None
+                        else decision.record.risk_result
+                    )
+                    runtime_reasons = (
+                        executor.last_entry_attempt.reasons
+                        if executor.last_entry_attempt and executor.last_entry_attempt.reasons
+                        else decision.record.reasons
+                    )
                     reconciled_rec = DecisionRecord(
                         decision_id=decision.record.decision_id,
                         timestamp=decision.record.timestamp,
@@ -684,19 +716,24 @@ def evaluate_and_trade_all(
                         action=decision.record.action,
                         candidate_type=decision.record.candidate_type,
                         outcome=DecisionOutcome.EXECUTED,
-                        reasons=decision.record.reasons,
+                        reasons=runtime_reasons,
                         trade_id=trade.id,
                         position_id=trade.position_id,
-                        risk_result=decision.record.risk_result,
+                        risk_result=runtime_risk_res,
                         metadata=decision.record.metadata,
+                    )
+                    pos_margin = (
+                        executor.portfolio.active_positions[symbol].margin
+                        if symbol in executor.portfolio.active_positions
+                        else decision.allocated_margin
                     )
                     reconciled_decisions.append(
                         PlannedDecision(
                             candidate=cand,
                             record=reconciled_rec,
-                            sizing_result=decision.sizing_result,
+                            sizing_result=runtime_risk_res,
                             approved=True,
-                            allocated_margin=decision.allocated_margin,
+                            allocated_margin=pos_margin,
                             allocated_amount=trade.amount,
                             stop_loss_price=trade.stop_loss_price,
                             take_profit_price=trade.take_profit_price,
@@ -706,14 +743,8 @@ def evaluate_and_trade_all(
                 else:
                     attempt = executor.last_entry_attempt
                     reasons = attempt.reasons if attempt is not None else decision.record.reasons
-                    if any("STALE" in str(r) for r in reasons):
-                        outcome = DecisionOutcome.BLOCKED_STALE
-                    elif any("CASH" in str(r) or "CONCURRENT" in str(r) for r in reasons):
-                        outcome = DecisionOutcome.BLOCKED_PORTFOLIO
-                    elif any("SENTIMENT" in str(r) for r in reasons):
-                        outcome = DecisionOutcome.BLOCKED_SENTIMENT
-                    else:
-                        outcome = DecisionOutcome.BLOCKED_RISK
+                    outcome = map_failure_reasons_to_decision_outcome(reasons)
+                    runtime_risk_res = attempt.risk_result if attempt is not None else decision.record.risk_result
 
                     reconciled_rec = DecisionRecord(
                         decision_id=decision.record.decision_id,
@@ -723,14 +754,14 @@ def evaluate_and_trade_all(
                         candidate_type=decision.record.candidate_type,
                         outcome=outcome,
                         reasons=reasons,
-                        risk_result=attempt.risk_result if attempt is not None else decision.record.risk_result,
+                        risk_result=runtime_risk_res,
                         metadata=decision.record.metadata,
                     )
                     reconciled_decisions.append(
                         PlannedDecision(
                             candidate=cand,
                             record=reconciled_rec,
-                            sizing_result=decision.sizing_result,
+                            sizing_result=runtime_risk_res,
                             approved=False,
                         )
                     )
@@ -741,10 +772,7 @@ def evaluate_and_trade_all(
                         executor._save()
             else:
                 reconciled_decisions.append(decision)
-                is_retry = (
-                    cand.metadata.get("sentiment_veto") is True
-                    or is_risk_reason_retryable(decision.record.reasons)
-                )
+                is_retry = is_decision_attempt_retryable(decision.record.reasons)
                 executor.last_entry_attempt = EntryAttemptResult(
                     symbol=symbol,
                     side=side,
@@ -793,19 +821,26 @@ def evaluate_and_trade_all(
     )
     executor.last_decision_plan = final_plan
 
-    # 6. Durable Decision Audit Persistence (isolated from trades.json)
-    if audit_store is not None:
-        try:
-            audit_store.record_decision_plan(final_plan)
-        except Exception:
-            pass
-    elif hasattr(executor, "storage_path") and executor.storage_path:
+    # 6. Durable Decision Cycle Audit Persistence (isolated from trades.json)
+    executor.last_decision_audit_error = None
+    cycle_audit = DecisionCycleAudit(
+        replay_snapshot=replay_snapshot,
+        planned_plan=plan,
+        final_plan=final_plan,
+    )
+    store_to_use = audit_store
+    if store_to_use is None and hasattr(executor, "storage_path") and executor.storage_path:
         try:
             import os
             audit_dir = os.path.dirname(executor.storage_path) or "storage"
             audit_file = os.path.join(audit_dir, "decision_audit.jsonl")
-            DecisionAuditStore(audit_file).record_decision_plan(final_plan)
-        except Exception:
-            pass
+            store_to_use = DecisionAuditStore(audit_file)
+        except Exception as exc:
+            executor.last_decision_audit_error = f"Decision audit persistence failed: {exc}"
 
+    if store_to_use is not None:
+        try:
+            store_to_use.record_cycle_audit(cycle_audit)
+        except Exception as exc:
+            executor.last_decision_audit_error = f"Decision audit persistence failed: {exc}"
     return executed

@@ -37,86 +37,12 @@ import pandas as pd
 # Trade execution (paper trading now, live-ready structure for later)
 # ---------------------------------------------------------------------------
 
-_process_locks: dict[str, threading.Lock] = {}
-_process_locks_guard = threading.Lock()
-
-
-def _get_process_lock(path: str) -> threading.Lock:
-    norm = os.path.abspath(path)
-    with _process_locks_guard:
-        if norm not in _process_locks:
-            _process_locks[norm] = threading.Lock()
-        return _process_locks[norm]
-
-
-class FileLock:
-    """Cross-platform advisory file lock using msvcrt (Windows) and fcntl (POSIX)."""
-
-    def __init__(self, lock_path: str, timeout: float = 10.0, poll_interval: float = 0.02):
-        self.lock_path = lock_path
-        self.timeout = timeout
-        self.poll_interval = poll_interval
-        self._thread_lock = _get_process_lock(lock_path)
-        self._fd: Optional[int] = None
-
-    def __enter__(self):
-        self._thread_lock.acquire()
-        start_time = time.time()
-        parent_dir = os.path.dirname(self.lock_path)
-        if parent_dir and not os.path.exists(parent_dir):
-            try:
-                os.makedirs(parent_dir, exist_ok=True)
-            except OSError:
-                pass
-
-        try:
-            self._fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR)
-        except OSError:
-            # Best effort fallback
-            return self
-
-        while True:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except (OSError, IOError):
-                if time.time() - start_time >= self.timeout:
-                    try:
-                        os.close(self._fd)
-                    except OSError:
-                        pass
-                    self._fd = None
-                    self._thread_lock.release()
-                    raise TimeoutError(f"could not acquire file lock on '{self.lock_path}' within {self.timeout}s")
-                time.sleep(self.poll_interval)
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._fd is not None:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    try:
-                        msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
-                    except (OSError, IOError):
-                        pass
-                else:
-                    import fcntl
-                    try:
-                        fcntl.flock(self._fd, fcntl.LOCK_UN)
-                    except (OSError, IOError):
-                        pass
-            finally:
-                try:
-                    os.close(self._fd)
-                except OSError:
-                    pass
-                self._fd = None
-        self._thread_lock.release()
+from trade_tool.locking import FileLock
+from trade_tool.stops import (
+    calculate_close_proceeds,
+    calculate_position_pnl_pct,
+    check_position_stop_trigger,
+)
 
 
 def _is_valid_id(value) -> bool:
@@ -139,105 +65,6 @@ def _generate_corrupt_backup_path(storage_path: str) -> str:
         if not os.path.exists(seq_path):
             return seq_path
         counter += 1
-
-
-def calculate_position_pnl_pct(position_side: str, entry_price: float, current_price: float) -> float:
-
-    """Pure calculation of position PnL percentage given entry and current price."""
-    if entry_price <= 0:
-        return 0.0
-    if position_side == "LONG":
-        return ((current_price - entry_price) / entry_price) * 100.0
-    elif position_side == "SHORT":
-        return ((entry_price - current_price) / entry_price) * 100.0
-    raise ValueError(f"Unknown position side: {position_side!r}. Must be one of {VALID_SIDES}.")
-
-
-def calculate_close_proceeds(
-    position_side: str,
-    entry_price: float,
-    current_price: float,
-    amount: float,
-    margin: float,
-) -> tuple[float, float]:
-    """Pure calculation of closed position PnL % and returned cash proceeds.
-
-    Proceeds are floored at 0.0 (maximum loss is allocated margin).
-    Returns (pnl_pct, proceeds).
-    """
-    pnl_pct = calculate_position_pnl_pct(position_side, entry_price, current_price)
-    proceeds = max(margin * (1.0 + pnl_pct / 100.0), 0.0)
-    return pnl_pct, proceeds
-
-
-def check_position_stop_trigger(
-    position: PositionRecord,
-    current_price: float,
-    cfg: Optional[StrategyConfig] = None,
-) -> Optional[tuple[str, str, float, Optional[float]]]:
-    """Pure evaluation of dynamic stop loss / take profit and legacy percentage fallback.
-
-    Returns (reason, note, pnl_pct, target_price) if triggered, else None.
-    reason is either 'STOP_LOSS' or 'TAKE_PROFIT'.
-    """
-    if current_price <= 0 or position.entry_price <= 0:
-        return None
-
-    pnl_pct = calculate_position_pnl_pct(position.position_side, position.entry_price, current_price)
-
-    # 1. Dynamic ATR price levels are authoritative when recorded on position
-    if position.stop_loss_price is not None:
-        if position.position_side == "LONG" and current_price <= position.stop_loss_price:
-            return (
-                "STOP_LOSS",
-                f"Dynamic Stop-Loss triggered at price {current_price:.2f} (SL: {position.stop_loss_price:.2f}, PnL: {pnl_pct:.2f}%)",
-                pnl_pct,
-                position.stop_loss_price,
-            )
-        elif position.position_side == "SHORT" and current_price >= position.stop_loss_price:
-            return (
-                "STOP_LOSS",
-                f"Dynamic Stop-Loss triggered at price {current_price:.2f} (SL: {position.stop_loss_price:.2f}, PnL: {pnl_pct:.2f}%)",
-                pnl_pct,
-                position.stop_loss_price,
-            )
-
-    if position.take_profit_price is not None:
-        if position.position_side == "LONG" and current_price >= position.take_profit_price:
-            return (
-                "TAKE_PROFIT",
-                f"Dynamic Take-Profit triggered at price {current_price:.2f} (TP: {position.take_profit_price:.2f}, PnL: {pnl_pct:.2f}%)",
-                pnl_pct,
-                position.take_profit_price,
-            )
-        elif position.position_side == "SHORT" and current_price <= position.take_profit_price:
-            return (
-                "TAKE_PROFIT",
-                f"Dynamic Take-Profit triggered at price {current_price:.2f} (TP: {position.take_profit_price:.2f}, PnL: {pnl_pct:.2f}%)",
-                pnl_pct,
-                position.take_profit_price,
-            )
-
-    # 2. Percentage-based stop/take-profit applies only when dynamic targets are absent (legacy positions)
-    if cfg is not None:
-        if position.stop_loss_price is None and cfg.stop_loss_pct is not None:
-            if pnl_pct <= -abs(cfg.stop_loss_pct):
-                return (
-                    "STOP_LOSS",
-                    f"Auto Stop-Loss triggered at {pnl_pct:.2f}%",
-                    pnl_pct,
-                    None,
-                )
-        if position.take_profit_price is None and cfg.take_profit_pct is not None:
-            if pnl_pct >= abs(cfg.take_profit_pct):
-                return (
-                    "TAKE_PROFIT",
-                    f"Auto Take-Profit triggered at {pnl_pct:.2f}%",
-                    pnl_pct,
-                    None,
-                )
-
-    return None
 
 
 class TradeExecutor:
@@ -269,6 +96,8 @@ class TradeExecutor:
         self.risk_runtime = RiskRuntimeState()
         self.last_entry_attempt = None
         self.last_decision_plan: Optional[object] = None
+        self.last_decision_audit_error: Optional[str] = None
+
 
 
         self._last_mtime: Optional[float] = None
@@ -497,12 +326,29 @@ class TradeExecutor:
         if side not in VALID_SIDES:
             raise ValueError(f"Unknown position side: {side!r}. Must be one of {VALID_SIDES}.")
         if price <= 0:
+            self.last_entry_attempt = EntryAttemptResult(
+                symbol=symbol,
+                side=side,
+                action=f"OPEN_{side}",
+                executed=False,
+                reasons=(RiskReason.BLOCK_INVALID_PRICE.value,),
+                retryable=False,
+            )
             return None
 
         with FileLock(self.lock_path):
             self._sync_disk_state_if_modified()
             if self.portfolio.is_holding(symbol):
+                self.last_entry_attempt = EntryAttemptResult(
+                    symbol=symbol,
+                    side=side,
+                    action=f"OPEN_{side}",
+                    executed=False,
+                    reasons=("ALREADY_HOLDING_POSITION",),
+                    retryable=False,
+                )
                 return None  # one position per symbol max, regardless of direction
+
 
             if not market_data_fresh:
                 self.last_entry_attempt = EntryAttemptResult(

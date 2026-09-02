@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Any, Mapping, Optional
 
 from trade_tool.config import VALID_SIDES
 from trade_tool.instruments import AssetClass
@@ -88,9 +88,6 @@ def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) ->
         RiskReason.BLOCK_GROSS_EXPOSURE_EXCEEDED.value,
         RiskReason.BLOCK_DIRECTIONAL_EXPOSURE_EXCEEDED.value,
         RiskReason.BLOCK_STALE_MARKET_DATA.value,
-        "BLOCKED_SENTIMENT",
-        "SENTIMENT_REJECTED",
-        "SENTIMENT_VETO",
     }
 
     reason_set = set(reasons or ())
@@ -101,9 +98,17 @@ def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) ->
     return False  # Unknown reasons fail closed as non-retryable
 
 
+def _check_risk_finite_float(val: Any, name: str, min_val: Optional[float] = 0.0) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        raise ValueError(f"{name} must be a finite number, got {val!r}")
+    f = float(val)
+    if min_val is not None and f < min_val:
+        raise ValueError(f"{name} must be >= {min_val}, got {f}")
+    return f
+
+
 @dataclass(frozen=True)
 class StopLevels:
-
     """Deterministic stop-loss and take-profit levels for a trade setup."""
     entry_price: float
     stop_loss_price: float
@@ -127,8 +132,11 @@ class StopLevels:
             ("stop_distance_pct", self.stop_distance_pct),
             ("take_profit_pct", self.take_profit_pct),
         ]:
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
-                raise ValueError(f"{name} must be a non-negative finite number, got {val!r}")
+            _check_risk_finite_float(val, name, min_val=0.0)
+        if not isinstance(self.clamped_min, bool):
+            raise ValueError(f"clamped_min must be bool, got {self.clamped_min!r}")
+        if not isinstance(self.clamped_max, bool):
+            raise ValueError(f"clamped_max must be bool, got {self.clamped_max!r}")
 
     def to_dict(self) -> dict:
         return {
@@ -146,17 +154,25 @@ class StopLevels:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> StopLevels:
+        if not isinstance(d, Mapping):
+            raise TypeError(f"Expected mapping for StopLevels, got {type(d).__name__}")
+        clamped_min = d.get("clamped_min", False)
+        if not isinstance(clamped_min, bool):
+            raise ValueError(f"clamped_min must be a bool, got {clamped_min!r}")
+        clamped_max = d.get("clamped_max", False)
+        if not isinstance(clamped_max, bool):
+            raise ValueError(f"clamped_max must be a bool, got {clamped_max!r}")
         return cls(
-            entry_price=float(d["entry_price"]),
-            stop_loss_price=float(d["stop_loss_price"]),
-            take_profit_price=float(d["take_profit_price"]),
-            stop_distance=float(d["stop_distance"]),
-            take_profit_distance=float(d["take_profit_distance"]),
-            risk_reward_ratio=float(d["risk_reward_ratio"]),
-            stop_distance_pct=float(d["stop_distance_pct"]),
-            take_profit_pct=float(d["take_profit_pct"]),
-            clamped_min=bool(d.get("clamped_min", False)),
-            clamped_max=bool(d.get("clamped_max", False)),
+            entry_price=_check_risk_finite_float(d.get("entry_price"), "entry_price"),
+            stop_loss_price=_check_risk_finite_float(d.get("stop_loss_price"), "stop_loss_price"),
+            take_profit_price=_check_risk_finite_float(d.get("take_profit_price"), "take_profit_price"),
+            stop_distance=_check_risk_finite_float(d.get("stop_distance"), "stop_distance"),
+            take_profit_distance=_check_risk_finite_float(d.get("take_profit_distance"), "take_profit_distance"),
+            risk_reward_ratio=_check_risk_finite_float(d.get("risk_reward_ratio"), "risk_reward_ratio"),
+            stop_distance_pct=_check_risk_finite_float(d.get("stop_distance_pct"), "stop_distance_pct"),
+            take_profit_pct=_check_risk_finite_float(d.get("take_profit_pct"), "take_profit_pct"),
+            clamped_min=clamped_min,
+            clamped_max=clamped_max,
         )
 
 
@@ -172,6 +188,20 @@ class PositionSizingResult:
     risk_pct: float
     reasons: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.decision, RiskDecision):
+            raise TypeError(f"decision must be RiskDecision, got {type(self.decision).__name__}")
+        _check_risk_finite_float(self.amount, "amount", min_val=0.0)
+        _check_risk_finite_float(self.margin, "margin", min_val=0.0)
+        if not isinstance(self.side, str) or self.side not in VALID_SIDES:
+            raise ValueError(f"side must be one of {VALID_SIDES}, got {self.side!r}")
+        if self.stop_levels is not None and not isinstance(self.stop_levels, StopLevels):
+            raise TypeError(f"stop_levels must be StopLevels or None, got {type(self.stop_levels).__name__}")
+        _check_risk_finite_float(self.risk_amount, "risk_amount", min_val=0.0)
+        _check_risk_finite_float(self.risk_pct, "risk_pct", min_val=0.0)
+        if not isinstance(self.reasons, tuple):
+            object.__setattr__(self, "reasons", tuple(self.reasons))
+
     def to_dict(self) -> dict:
         return {
             "decision": self.decision.value,
@@ -186,20 +216,50 @@ class PositionSizingResult:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> PositionSizingResult:
-        dec_raw = d["decision"]
-        decision = dec_raw if isinstance(dec_raw, RiskDecision) else RiskDecision(str(dec_raw))
+        if not isinstance(d, Mapping):
+            raise TypeError(f"Expected mapping for PositionSizingResult, got {type(d).__name__}")
+        dec_raw = d.get("decision")
+        if isinstance(dec_raw, RiskDecision):
+            decision = dec_raw
+        elif isinstance(dec_raw, str):
+            try:
+                decision = RiskDecision(dec_raw)
+            except ValueError:
+                raise ValueError(f"Unknown decision: {dec_raw!r}")
+        else:
+            raise ValueError(f"decision must be RiskDecision or valid string, got {dec_raw!r}")
+
+        side_raw = d.get("side")
+        if not isinstance(side_raw, str) or side_raw not in VALID_SIDES:
+            raise ValueError(f"side must be one of {VALID_SIDES}, got {side_raw!r}")
+
         sl_dict = d.get("stop_levels")
         stop_levels = StopLevels.from_dict(sl_dict) if sl_dict is not None else None
+
+        reasons_raw = d.get("reasons", ())
+        if not isinstance(reasons_raw, (list, tuple)):
+            raise ValueError(f"reasons must be list or tuple, got {type(reasons_raw).__name__}")
+
+        reasons_list = []
+        for r in reasons_raw:
+            if not isinstance(r, str) or not r.strip():
+                raise ValueError(f"PositionSizingResult reason must be non-empty string, got {r!r}")
+            reasons_list.append(r)
+
         return cls(
+
             decision=decision,
-            amount=float(d["amount"]),
-            margin=float(d["margin"]),
-            side=str(d.get("side", "LONG")),
+            amount=_check_risk_finite_float(d.get("amount"), "amount", min_val=0.0),  # type: ignore[arg-type]
+            margin=_check_risk_finite_float(d.get("margin"), "margin", min_val=0.0),  # type: ignore[arg-type]
+            side=side_raw,
             stop_levels=stop_levels,
-            risk_amount=float(d.get("risk_amount", 0.0)),
-            risk_pct=float(d.get("risk_pct", 0.0)),
-            reasons=tuple(str(r) for r in d.get("reasons", ())),
+            risk_amount=_check_risk_finite_float(d.get("risk_amount", 0.0), "risk_amount", min_val=0.0),  # type: ignore[arg-type]
+            risk_pct=_check_risk_finite_float(d.get("risk_pct", 0.0), "risk_pct", min_val=0.0),  # type: ignore[arg-type]
+            reasons=tuple(reasons_list),
         )
+
+
+
 
 
 

@@ -553,11 +553,14 @@ def run_streamlit_app() -> None:
 
     # --- Decision Engine Opportunity Plan ------------------------------------
     st.subheader("🎯 Decision Engine — Opportunity & Execution Plan")
+    if getattr(executor, "last_decision_audit_error", None):
+        st.warning(f"⚠️ {executor.last_decision_audit_error}")
     if getattr(executor, "last_decision_plan", None) is not None and getattr(executor.last_decision_plan, "decisions", None):
         plan_df = decision_plan_to_dataframe(executor.last_decision_plan)
         st.dataframe(plan_df, width="stretch", hide_index=True)
     else:
         st.caption("No opportunities or active decision plan evaluated this cycle.")
+
 
     # --- Chart for the selected symbol only -----------------------------------
 
