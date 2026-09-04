@@ -63,6 +63,7 @@ def run_twelve_data_smoke_test(
     *,
     session=None,
     limit: int = 30,
+    now_utc: datetime | None = None,
 ) -> tuple[bool, list[dict[str, Any]]]:
     """Execute the Gate A Twelve Data BIST smoke test across representative symbols.
 
@@ -75,6 +76,8 @@ def run_twelve_data_smoke_test(
         symbols: Sequence of ticker symbols on BIST (XIST) to evaluate.
         session: Optional injected requests-like session for offline/mock testing.
         limit: Number of daily candles to request (default 30).
+        now_utc: Optional deterministic evaluation time for freshness diagnostics.
+            Defaults to None (evaluates against current UTC time).
 
     Returns:
         A tuple of (all_passed: bool, results: list[dict[str, Any]]).
@@ -206,7 +209,7 @@ def run_twelve_data_smoke_test(
             report["latest_volume"] = float(df["volume"].iloc[-1])
 
             # 5. Conservative session and freshness diagnostics
-            diag = diagnose_equity_daily_freshness(market_result)
+            diag = diagnose_equity_daily_freshness(market_result, now_utc=now_utc)
             report["freshness_assessment"] = diag.freshness_state.value
             report["freshness_limitation"] = diag.limitations
             report["session_status"] = f"{diag.timezone} ({diag.session_status})"

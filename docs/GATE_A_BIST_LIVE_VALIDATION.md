@@ -63,7 +63,7 @@ The utility will:
 1. Search and resolve the canonical instrument on XIST via provider search (e.g. `EQUITY:XIST:THYAO`).
 2. Resolve provider mapping through `MarketDataService`.
 3. Fetch normalized split-adjusted daily OHLCV candles (`AdjustmentPolicy.SPLIT_ADJUSTED`, `Timeframe('1d')`).
-4. Validate OHLCV price relationships, positivity, monotonicity, and non-empty volume.
+4. Validate OHLCV price relationships, positivity, monotonicity, and finite, non-negative volume.
 5. Perform conservative session and freshness diagnostics respecting Istanbul time (`Europe/Istanbul`) and market hours (10:00 - 18:10 local regular template).
 6. Print the sanitized summary.
 

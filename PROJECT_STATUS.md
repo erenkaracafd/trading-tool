@@ -19,7 +19,7 @@ is implemented on `issue-132-gate-a-bist-market-data` pending independent exact-
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-- Full test suite: **2,283 tests passing** (0 failed) in the project-local venv (including 48 Gate A tests in `tests/test_gate_a_market_data.py`).
+- Full test suite: **2,286 tests passing** (0 failed) in the project-local venv (including 51 Gate A tests in `tests/test_gate_a_market_data.py`).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.

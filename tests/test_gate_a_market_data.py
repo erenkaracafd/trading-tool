@@ -389,7 +389,8 @@ class TestCryptoIndependenceAndNoSideEffects:
         trades_file = tmp_path / "trades.json"
         monkeypatch.setenv("STORAGE_PATH", str(trades_file))
 
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+        candle_date_str = "2026-09-02"
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -410,7 +411,7 @@ class TestCryptoIndependenceAndNoSideEffects:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": candle_date_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -420,6 +421,7 @@ class TestCryptoIndependenceAndNoSideEffects:
             api_key="test-secret-key-xyz",
             symbols=["THYAO"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert len(reports) == 1
@@ -578,9 +580,23 @@ class TestSessionAndFreshnessDiagnostics:
 
     def test_limitations_explicitly_acknowledges_holidays_and_templates(self):
         result = self._create_mock_result("2026-08-28", venue="XIST")
-        diag = diagnose_equity_daily_freshness(result)
+        diag = diagnose_equity_daily_freshness(
+            result, now_utc=datetime(2026, 8, 28, 12, 0, 0, tzinfo=timezone.utc)
+        )
         assert "Exchange holidays, half-days, exceptional closures" in diag.limitations
         assert "not exchange-calendar authoritative" in diag.limitations
+
+    def test_utc_to_istanbul_date_boundary_regression(self):
+        # Sunday 2026-09-06 22:30:00 UTC is Monday 2026-09-07 01:30:00 in Europe/Istanbul.
+        # In Istanbul local time, it is Monday Pre-market. The expected completed trading session is Friday 2026-09-04.
+        now_utc = datetime(2026, 9, 6, 22, 30, 0, tzinfo=timezone.utc)
+        result_friday = self._create_mock_result("2026-09-04", venue="XIST")
+        diag = diagnose_equity_daily_freshness(result_friday, now_utc=now_utc)
+        assert diag.timezone == "Europe/Istanbul"
+        assert "2026-09-07" in diag.venue_local_time
+        assert "Pre-market" in diag.session_status
+        assert diag.expected_completed_session_date == "2026-09-04"
+        assert diag.freshness_state == EquityDailyFreshnessState.CURRENT
 
     def test_unknown_venue_session_yields_unknown_state(self):
         inst = Instrument.equity(venue="UNKNOWNVENUE", symbol="XYZ")
@@ -612,6 +628,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
     def test_smoke_test_explicitly_requests_split_adjusted(self):
         captured_params = {}
         session = MagicMock()
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
                 return _make_mock_response(200, {
@@ -630,11 +647,10 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             else:
                 params = kwargs.get("params", {})
                 captured_params.update(params)
-                today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -644,6 +660,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert captured_params.get("adjust") == "splits"
@@ -688,7 +705,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert "Twelve Data rejected the request parameters" in reports[0]["error_details"]
 
     def test_verified_success_valid_current_yields_pass(self):
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -709,7 +726,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -719,6 +736,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is True
@@ -730,8 +748,8 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert reports[0]["passed"] is True
 
     def test_verified_success_valid_possibly_stale_yields_partial(self):
-        # 30 days ago ensures it is POSSIBLY_STALE
-        stale_str = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+        stale_str = "2026-08-20"
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -762,6 +780,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is False
@@ -773,8 +792,8 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert reports[0]["passed"] is False
 
     def test_verified_success_valid_unknown_freshness_yields_partial(self):
-        # Future candle date yields UNKNOWN freshness
-        future_str = (datetime.now(timezone.utc) + timedelta(days=10)).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+        future_str = "2026-09-10"
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -805,6 +824,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is False
@@ -814,7 +834,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert reports[0]["passed"] is False
 
     def test_verified_success_invalid_ohlcv_yields_fail(self):
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -836,7 +856,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "90.0", "low": "85.0", "close": "95.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "90.0", "low": "85.0", "close": "95.0", "volume": "5000"},
                     ],
                 })
 
@@ -846,6 +866,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is False
@@ -855,7 +876,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert reports[0]["error_category"] == "ValueError"
 
     def test_all_pass_yields_overall_pass(self):
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -879,7 +900,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -889,6 +910,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO", "ASELS", "TUPRS"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is True
@@ -898,7 +920,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert "OVERALL GATE A ASSESSMENT: PASS" in report_text
 
     def test_mixed_pass_and_partial_yields_overall_partial(self):
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -924,7 +946,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -934,6 +956,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO", "ASELS", "TUPRS"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is False
@@ -945,7 +968,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert "OVERALL GATE A ASSESSMENT: PARTIAL" in report_text
 
     def test_mixed_pass_and_fail_yields_overall_fail(self):
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -972,7 +995,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -982,6 +1005,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO", "ASELS", "TUPRS"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is False
@@ -993,7 +1017,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
         assert "OVERALL GATE A ASSESSMENT: FAIL" in report_text
 
     def test_all_partial_yields_overall_partial(self):
-        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        fixed_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
         session = MagicMock()
         def _get_dispatch(url, *args, **kwargs):
             if "/symbol_search" in url:
@@ -1003,7 +1027,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
                 return _make_mock_response(200, {
                     "status": "ok",
                     "values": [
-                        {"datetime": today_str, "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
                     ],
                 })
 
@@ -1013,6 +1037,7 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
             api_key="test-secret-key-xyz",
             symbols=["THYAO", "ASELS", "TUPRS"],
             session=session,
+            now_utc=fixed_now,
         )
 
         assert passed is False
@@ -1020,6 +1045,82 @@ class TestSmokeTestSplitAdjustedAndFreshnessRules:
 
         report_text = format_smoke_test_report(reports, overall_passed=passed)
         assert "OVERALL GATE A ASSESSMENT: PARTIAL" in report_text
+
+    def test_smoke_test_accepts_injected_now_utc_and_reaches_diagnostics(self):
+        injected_now = datetime(2026, 9, 2, 11, 0, 0, tzinfo=timezone.utc)
+        session = MagicMock()
+        def _get_dispatch(url, *args, **kwargs):
+            if "/symbol_search" in url:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "data": [
+                        {
+                            "symbol": "THYAO",
+                            "instrument_name": "Turk Hava Yollari",
+                            "exchange": "BIST",
+                            "mic_code": "XIST",
+                            "currency": "TRY",
+                            "instrument_type": "Common Stock",
+                        }
+                    ],
+                })
+            else:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "values": [
+                        {"datetime": "2026-09-02", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                    ],
+                })
+
+        session.get.side_effect = _get_dispatch
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key="test-secret-key-xyz",
+            symbols=["THYAO"],
+            session=session,
+            now_utc=injected_now,
+        )
+
+        assert passed is True
+        assert "Open" in reports[0]["session_status"]
+        assert reports[0]["freshness_assessment"] == "CURRENT"
+
+    def test_smoke_test_default_now_utc_none_uses_runtime_clock(self):
+        session = MagicMock()
+        def _get_dispatch(url, *args, **kwargs):
+            if "/symbol_search" in url:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "data": [
+                        {
+                            "symbol": "THYAO",
+                            "instrument_name": "Turk Hava Yollari",
+                            "exchange": "BIST",
+                            "mic_code": "XIST",
+                            "currency": "TRY",
+                            "instrument_type": "Common Stock",
+                        }
+                    ],
+                })
+            else:
+                return _make_mock_response(200, {
+                    "status": "ok",
+                    "values": [
+                        {"datetime": "2026-08-01", "open": "100.0", "high": "105.0", "low": "95.0", "close": "102.0", "volume": "5000"},
+                    ],
+                })
+
+        session.get.side_effect = _get_dispatch
+
+        passed, reports = run_twelve_data_smoke_test(
+            api_key="test-secret-key-xyz",
+            symbols=["THYAO"],
+            session=session,
+            now_utc=None,
+        )
+
+        assert len(reports) == 1
+        assert reports[0]["fetch_status"] == "SUCCESS"
 
     def test_cli_returns_non_zero_for_partial(self, monkeypatch):
         monkeypatch.setenv("TWELVE_DATA_API_KEY", "dummy-key")
