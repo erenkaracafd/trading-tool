@@ -1,55 +1,29 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-08-31
-**Validated merged base before current PR:** `main` at `7ae1fe98bccc4e9eb7ddc9b3ccafedc7e848e5c6` after PR #127 merged issue #126
-(Phase 2E post-merge stabilization: production ranking, execution reconciliation, replay safety, and Phase 3 readiness). **Current change:** issue #128 (`Phase 2E final readiness cleanup: authoritative runtime audit, canonical identity, and deterministic replay contract`)
-is implemented on `issue-128-phase-2e-final-readiness` pending independent exact-SHA review.
-Phase 2B1 (issue #42), Phase 2B2
-(issues #43 and #74), Phase 2B3 pipeline retry semantics (issue #48), Phase 2B4
-reporting semantics (issue #49), Phase 2B5B market-data freshness (issue #50),
-Phase 2B6 concurrent state safety (issue #76), and the issue #60 workflow
-checkpoint are merged. Phase 2A9A direct searched-equity analysis (issue #62),
-Phase 2A9B bounded Streamlit equity scan-universe selection (issue #64), Phase
-2A10A explicit CLI equity discovery (issue #65), Phase 2A10B one-instrument CLI
-equity daily analysis (issue #66), Phase 2A10C CLI equity watchlist management
-(issue #70), Phase 2A10D CLI equity watchlist daily scan (issue #72), Phase
-2C1 volatility and volume indicators (issue #78), Phase 2C2 trend and structure
-features (issue #80), Phase 2C3 candidate ranking and hardening (issues #82, #84, #86),
-Phase 2C4 candidate ranking UI/CLI integration (issue #88), Phase 2C completion
-hardening (issues #90, #92), Phase 2D1 risk foundation (issue #94), Phase 2D2
-portfolio constraints (issues #96, #98, #100), Phase 2D3 multi-asset precision (issue #102), Phase 2D4 risk engine orchestrator (issue #104), Phase 2D5 risk UI/CLI controls (issue #106), Phase 2D final stabilization (issue #108), Phase 2D final post-merge fixes (issue #110), Phase 2D closeout (issue #112), Phase 2D final architecture cleanup (issue #114), Phase 2E1 (issue #116), Phase 2E2 (issue #118), Phase 2E3 (issue #120), Phase 2E4 (issue #122), Phase 2E5 (issue #124), and Phase 2E stabilization (issue #126) are merged.
+**Dated:** 2026-09-02
+**Validated merged base before current PR:** `main` at `c82d9c0a25fbba400a4aef259ae3876ae396c85c` after PR #129 / issue #128 merged Phase 2E final readiness (`8cc26905009183cdd1098945c5ac82b45c789b93`) and issue #130 added external data integration roadmap (`c82d9c0a25fbba400a4aef259ae3876ae396c85c`).
+**Current change:** issue #132 (`Activate and smoke-test real BIST market data before Phase 3A` / Gate A preparation)
+is implemented on `issue-132-gate-a-bist-market-data` pending independent exact-SHA review and manual live-key smoke validation.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
-**Phase 2E Status:** Implementation complete. Final Phase-3-readiness cleanup and audit/replay hardening implemented in PR #129 (issue #128) pending independent exact-head review and merge.
-  * Complete, strict config replay contract (`StrategyConfig.from_dict` and `RiskConfig.from_dict` require full canonical schemas without silent defaults, rejecting missing/unknown keys).
-  * Truly immutable `DecisionReplaySnapshot` (`FrozenReplayPortfolio`, `FrozenReplayPosition`, `MappingProxyType` on metadata, configs, and current prices).
-  * Replay reproducibility verification (`replay_decision_snapshot(snap).to_dict() == planned_plan.to_dict()`) enforced at persistence and load time.
-  * Centralized `validate_decision_cycle_audit` and strict pre-execution vs reconciled final plan outcome semantics (`EXECUTED` requires `approved=True` and IDs; non-executed requires `approved=False` and no IDs).
-  * Fail-closed process and thread locking (`FileLock` releases thread lock on OS open error or timeout).
-  * Strict replay position validation (rejecting 0/negative target prices, non-finite values, and invalid schemas).
-- Phase 3A safe to begin: NO (safe only after PR #129 receives independent exact-head-SHA approval and merge).
+**Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
+**Gate A Status:** IN PROGRESS (issue #132).
+  * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) requesting `AdjustmentPolicy.SPLIT_ADJUSTED`, reporting search verification, direct-fetch coverage, and conservative freshness separately, requiring full PASS on all representative symbols.
+  * Strict daily OHLCV validation (`validate_daily_ohlcv`) enforcing monotonic UTC timestamps, numeric finiteness, strictly positive prices, non-negative volume, and OHLC invariants.
+  * Conservative session and freshness diagnostics (`diagnose_equity_daily_freshness`) respecting static XIST regular-session template with explicit holiday/half-day limitations (Mon-Fri 10:00-18:10 Europe/Istanbul), avoiding false weekend/closed-market stale alerts.
+  * Provider health classification (`ProviderHealthStatus`) and safe error category mappings without secret leakage.
+  * `.env.example` template added and manual validation guide documented (`docs/GATE_A_BIST_LIVE_VALIDATION.md`).
+  * Awaiting user execution with real `TWELVE_DATA_API_KEY` in environment.
+**Phase 3A Status:** NOT STARTED. Safe to begin: NO (safe only after Gate A manual live BIST validation passes).
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-  Phase 2D focused acceptance suite **48**, risk suite **115**, execution suite **34**,
-  pipeline suite **69**, decision suite **136**, CLI suite **169**, Streamlit suite **138**, market-data timing suite **74**,
-  **2235 tests passing** (0 failed) in the project-local venv. Final exact-head validation must repeat
-  these counts.
+- Full test suite: **2,286 tests passing** (0 failed) in the project-local venv (including 51 Gate A tests in `tests/test_gate_a_market_data.py`).
 - Protected data: `trades.json` SHA-256 =
-
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
 - Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
-
-
-
-
-
-
-
-
-
 
 ## Application behavior vs foundation
 
