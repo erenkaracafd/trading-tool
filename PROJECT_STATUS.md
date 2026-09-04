@@ -1,25 +1,26 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-09-02
-**Validated merged base before current PR:** `main` at `c82d9c0a25fbba400a4aef259ae3876ae396c85c` after PR #129 / issue #128 merged Phase 2E final readiness (`8cc26905009183cdd1098945c5ac82b45c789b93`) and issue #130 added external data integration roadmap (`c82d9c0a25fbba400a4aef259ae3876ae396c85c`).
-**Current change:** issue #132 (`Activate and smoke-test real BIST market data before Phase 3A` / Gate A preparation)
-is implemented on `issue-132-gate-a-bist-market-data` pending independent exact-SHA review and manual live-key smoke validation.
+**Dated:** 2026-09-04
+**Validated merged base:** `main` at `2d93dfa112158a6394152730f793532c3a4dc7c7` after PR #134 merged the issue #132 Gate A preparation on 2026-09-04; its exact head received independent approval. Phase 2E remains final-closed at `8cc26905009183cdd1098945c5ac82b45c789b93`, and issue #130 remains the external-data integration roadmap.
+**Current follow-up:** issue #132 finalization removes the documented smoke-test command's eager-import warning, adds a keyless subprocess regression check, and records the sanitized 2026-09-04 live result. Live validation is complete, but the representative set did not fully pass.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
 **Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
-**Gate A Status:** IN PROGRESS (issue #132).
+**Gate A Status:** LIVE VALIDATION COMPLETED; FULL PASS = NO; STATUS = **COVERAGE GAP / PARTIAL PROVIDER VALIDATION** (issue #132).
   * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) requesting `AdjustmentPolicy.SPLIT_ADJUSTED`, reporting search verification, direct-fetch coverage, and conservative freshness separately, requiring full PASS on all representative symbols.
   * Strict daily OHLCV validation (`validate_daily_ohlcv`) enforcing monotonic UTC timestamps, numeric finiteness, strictly positive prices, non-negative volume, and OHLC invariants.
   * Conservative session and freshness diagnostics (`diagnose_equity_daily_freshness`) respecting static XIST regular-session template with explicit holiday/half-day limitations (Mon-Fri 10:00-18:10 Europe/Istanbul), avoiding false weekend/closed-market stale alerts.
   * Provider health classification (`ProviderHealthStatus`) and safe error category mappings without secret leakage.
   * `.env.example` template added and manual validation guide documented (`docs/GATE_A_BIST_LIVE_VALIDATION.md`).
-  * Awaiting user execution with real `TWELVE_DATA_API_KEY` in environment.
-**Phase 3A Status:** NOT STARTED. Safe to begin: NO (safe only after Gate A manual live BIST validation passes).
+  * Live validation was performed on 2026-09-04: THYAO passed end to end with 30 valid, current, split-adjusted daily candles; ASELS and TUPRS search results were VERIFIED, but both daily fetches failed with `InstrumentNotFoundError`. The representative smoke result was FAIL; see `docs/GATE_A_BIST_LIVE_RESULT_2026-09-04.md`.
+  * The credential/provider path and one real BIST instrument path were validated. Representative BIST coverage remains incomplete; no exact plan or commercial cause is inferred.
+  * The secret was not stored. No equity execution occurred, and protected `trades.json` remained untouched.
+**Phase 3A Status:** NOT STARTED (tracked by issue #133). Safe to begin: NO, pending explicit Gate A disposition / provider coverage decision under issue #130.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-- Full test suite: **2,286 tests passing** (0 failed) in the project-local venv (including 51 Gate A tests in `tests/test_gate_a_market_data.py`).
+- Full post-follow-up test baseline: **2,287 tests passing** (0 failed) in the project-local venv (including 52 Gate A tests in `tests/test_gate_a_market_data.py`; inherited pre-follow-up baseline: 2,286 / 51).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.

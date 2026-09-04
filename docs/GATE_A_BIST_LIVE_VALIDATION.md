@@ -104,6 +104,14 @@ PASS/FAIL: [PASS / PARTIAL / FAIL]
 
 ## 4. Exit Criteria for Gate A
 
+### Live result status (2026-09-04)
+
+Live validation has been executed, and the sanitized representative result is recorded in
+[`GATE_A_BIST_LIVE_RESULT_2026-09-04.md`](GATE_A_BIST_LIVE_RESULT_2026-09-04.md).
+The representative set did not achieve a full PASS: THYAO passed, while ASELS and TUPRS
+failed daily fetch with `InstrumentNotFoundError` after successful VERIFIED searches.
+Gate A remains unresolved pending an explicit coverage/provider decision under issue #130.
+
 Gate A is considered **PASSED** when:
 1. The user's live test with their real key succeeds for representative BIST equities (`THYAO`, `ASELS`, `TUPRS`).
 2. Provider search verifies exact XIST instruments.
