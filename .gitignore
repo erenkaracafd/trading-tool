@@ -29,3 +29,7 @@ watchlist.json
 
 # Local automation state/logs (never committed)
 tools/automation/state/
+
+# Runtime persistence and lock artifacts (never committed)
+/storage/
+/trades.json.lock

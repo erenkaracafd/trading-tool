@@ -7,6 +7,8 @@ diagnostics, error translation, secret protection, keyless behavior, and smoke-t
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from unittest.mock import MagicMock
 import numpy as np
@@ -142,6 +144,22 @@ class TestSecretManagementAndKeylessMode:
     def test_smoke_test_rejects_missing_key_cleanly(self):
         with pytest.raises(ValueError, match="api_key must be a non-empty, non-whitespace string"):
             run_twelve_data_smoke_test("")
+
+    def test_documented_module_command_is_warning_free_when_unconfigured(self):
+        env = os.environ.copy()
+        env.pop("TWELVE_DATA_API_KEY", None)
+
+        result = subprocess.run(
+            [sys.executable, "-m", "trade_tool.market_data.smoke_test_twelve_data"],
+            capture_output=True,
+            check=False,
+            env=env,
+            text=True,
+        )
+
+        assert result.returncode == 1
+        assert "TWELVE_DATA_API_KEY is not set or is blank" in result.stderr
+        assert "RuntimeWarning" not in result.stderr
 
 
 # ===========================================================================
