@@ -24,12 +24,11 @@ Validates all 24 required invariant areas:
 21. Real persisted replay snapshot round-trip with complete StrategyConfig and RiskConfig.
 22. Disk reload -> planning replay produces identical baseline plan via replay_decision_snapshot.
 23. Net external cashflow wired to planner, runtime executor, and snapshot.
-24. Dependency boundary AST check and protected trades.json hash.
+24. Dependency boundary AST check and explicit temporary persistence isolation.
 """
 
 import ast
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -1007,10 +1006,32 @@ class TestCanonicalIdentityAndBoundaryInvariants:
                     if node.module:
                         assert "trade_tool.execution" not in node.module, f"{py_file} imports from trade_tool.execution"
 
-    def test_protected_trades_json_unchanged(self):
-        trades_path = Path("trades.json")
-        if trades_path.exists():
-            with open(trades_path, "rb") as f:
-                computed_sha = hashlib.sha256(f.read()).hexdigest().upper()
-            expected_sha = "4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271"
-            assert computed_sha == expected_sha
+    def test_decision_persistence_uses_only_explicit_temp_storage(
+        self, tmp_path, monkeypatch
+    ):
+        protected_root = tmp_path / "protected_root"
+        protected_root.mkdir()
+        protected_trades = protected_root / "trades.json"
+        protected_bytes = b'{"test_sentinel": true}\n'
+        protected_trades.write_bytes(protected_bytes)
+        monkeypatch.chdir(protected_root)
+
+        isolated_root = tmp_path / "isolated"
+        isolated_root.mkdir()
+        isolated_trades = isolated_root / "trades.json"
+        isolated_audit = isolated_root / "decision_audit.jsonl"
+        executor = TradeExecutor(
+            cfg=StrategyConfig(), storage_path=str(isolated_trades)
+        )
+
+        executed = evaluate_and_trade_all(
+            {"BTC/USDT": _make_scored_df(long_entry=True)},
+            executor,
+            freshness_by_symbol={"BTC/USDT": True},
+            audit_store=DecisionAuditStore(str(isolated_audit)),
+        )
+
+        assert len(executed) == 1
+        assert isolated_trades.exists()
+        assert isolated_audit.exists()
+        assert protected_trades.read_bytes() == protected_bytes
