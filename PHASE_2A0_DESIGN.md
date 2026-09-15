@@ -1278,13 +1278,24 @@ Phase 2A does NOT implement: second provider, equity API adapter, WebSockets/str
 
 ---
 
-## 31. Implementation status and errata (2026-08-16)
+## 31. Implementation status and errata (historical checkpoint; reconciled 2026-09-15)
 
-Checkpoint: `main` at `54c534a0a847d466c94450e69d78d73299460b37`; **1544 tests
+Historical checkpoint (2026-08-16): `main` at
+`54c534a0a847d466c94450e69d78d73299460b37`; **1544 tests
 passing**; protected `trades.json` hash unchanged
 (`4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`);
-documentation-only checkpoint (issue #40). Live operational facts are maintained
-in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+documentation-only checkpoint (issue #40). The table and the §2 reconciliation below
+record what was true at that historical checkpoint; they are not a current backlog.
+
+Current status (2026-09-15): the reviewed merged base is `main@c46d300`; Phase 2D
+and Phase 2E are final-closed, while Gate A representative coverage is incomplete and
+Phase 3A is not started. Streamlit and CLI now expose bounded daily equity and unified
+analysis-only workflows, including CLI search, direct analysis, watchlist management
+and watchlist scanning. Original Phase 2A deferrals remain: no authoritative equity
+holiday/half-day calendar, no intraday equities, and no ETF/INDEX application support.
+For the current baseline, evidence, Gate A dependency order and exact delivered scope,
+use [`PROJECT_STATUS.md`](PROJECT_STATUS.md); §§1–30 remain the approved design/ADR
+contract and are not reinterpreted by this status note.
 
 | Slice | Commit(s) | Status | Notes |
 |-------|-----------|--------|-------|
@@ -1303,7 +1314,7 @@ in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
 | 2A8B application market-data composition | `ed19eaf` (PR #36) | COMPLETE | `build_application_market_data_service` in `trade_tool/market_data/bootstrap.py` — registers `TWELVE_DATA` only when a non-blank API key is supplied; `DEFAULT_ROUTE_POLICY` unchanged |
 | 2A8C Streamlit equity search/watchlist/daily analysis | `9abe4e9` (PR #37) | COMPLETE | First user-visible multi-market slice; EQUITY-only, XIST/XNAS/XNYS, daily (`1d`) only, analysis-only (no execution/sentiment/`trades.json` writes) |
 
-**Reconciliation of §2 constraints (what changed since design time):**
+**Historical reconciliation of §2 constraints (as of 2026-08-16):**
 
 * §2.4 `DataFetcher("binance")` instantiated directly inside `run_scan` — still true
   for the no-service compatibility path; CLI/Streamlit now pass a `MarketDataService`.
@@ -1318,16 +1329,17 @@ in [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
   search delegation) and 2A8B/2A8C (application composition + Streamlit equity
   section). The daily-only deviation itself is unchanged.
 
-**What this document does NOT claim (verified at this checkpoint):**
+**Current scope this design document does NOT expand:**
 
-* 2A8C is Streamlit-only and EQUITY-only: venues XIST/XNAS/XNYS, daily (`1d`) candles
-  only, analysis-only (no execution, no sentiment, no `trades.json` writes).
-* No CLI equity support exists; the CLI and the legacy crypto panel remain
-  Binance-oriented.
+* Equity application support is limited to venues XIST/XNAS/XNYS and daily (`1d`)
+  candles; the Streamlit and CLI equity/unified workflows are analysis-only (no equity
+  execution, no equity sentiment, no `trades.json` writes).
 * No intraday equities, ETF/INDEX UI, or IPO-calendar coverage exists.
-* Offline characterization is not live-provider validation; live Twelve Data behavior
-  is not covered by the CI suite.
-* Phase 2A is not complete (see the outstanding items in `PROJECT_STATUS.md`).
+* Offline characterization is not live-provider validation. The separate sanitized
+  Gate A run validated THYAO but did not obtain full representative coverage; live
+  behavior remains outside the CI suite.
+* The delivered application slice does not complete every original Phase 2A target;
+  see the retained deferrals and current dependencies in `PROJECT_STATUS.md`.
 
 **Historical baselines preserved:** the design contract (Sections 1–30, `c4d5c48`,
 299 tests) remains the approved Phase 2A baseline, except for the explicitly labelled
