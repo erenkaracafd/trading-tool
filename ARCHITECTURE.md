@@ -1,10 +1,11 @@
 # Trading Tool Architecture and Roadmap
 
 **Status:** Active architectural contract
-**Current stage:** Phase 2A in progress (multi-market data foundation partially implemented; not yet fully application-wired)
+**Current stage:** Gate A provider-coverage decision; Phase 2D and Phase 2E
+final-closed; Phase 3A not started
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
-**Phase 2A implementation checkpoint:** `main` at `54c534a0a847d466c94450e69d78d73299460b37` (2026-08-16), 1544 tests passing
+**Phase 2A implementation checkpoint (historical):** `main` at `54c534a0a847d466c94450e69d78d73299460b37` (2026-08-16), 1544 tests passing
 **Execution mode:** Paper trading only
 **Planned first AI provider:** DeepSeek
 **Primary product direction:** Provider-agnostic multi-market analysis and decision platform
@@ -249,9 +250,9 @@ At the Phase 1 completion checkpoint (`f7faaa8`), the application:
 
 These described current behavior at that checkpoint, not future architectural limits.
 
-### 5.2 Current application behavior (main@54c534a, 2026-08-16)
+### 5.2 Current application behavior
 
-The legacy Binance-oriented behavior is unchanged from the Phase 1 checkpoint:
+The legacy Binance-oriented behavior remains available:
 
 * The CLI and the legacy Streamlit crypto panel scan the same hard-coded 7-symbol
   crypto `WATCHLIST` through the ccxt compatibility path (`DataFetcher("binance")`
@@ -260,30 +261,33 @@ The legacy Binance-oriented behavior is unchanged from the Phase 1 checkpoint:
 * The same timeframes, indicators, signals, sentiment filter, paper portfolio and
   `trades.json` persistence apply.
 
-The first user-visible multi-market slice (2A8C, `9abe4e9`; PR #37) adds a separate
-Streamlit section, **Multi-market daily analysis (no execution)**:
+The current application also provides provider-routed, analysis-only multi-market
+daily workflows:
 
-* Explicit **EQUITY search** for supported XIST/XNAS/XNYS results through
-  `MarketDataService.search_instruments` (limit 25).
-* A **canonical-ID watchlist** persisted in `watchlist.json` (never `trades.json`;
-  bounded, order-preserving, fail-closed on corrupt data).
-* An explicit **Run daily analysis** action resolving stored IDs through
-  `instrument_from_canonical_id` and scanning via `run_instrument_scan` with daily
-  (`1d`) candles only.
-* Enabled by an environment-supplied `TWELVE_DATA_API_KEY`; the section composes its
-  service via `build_application_market_data_service` (2A8B). Without a key it shows
-  a disabled/info state and the legacy crypto panel remains fully usable.
-* Analysis-only by construction: no execution, no sentiment, no `trades.json` writes.
-* The CLI remains crypto-only: no equity search, watchlist, or equity analysis.
+* Streamlit supports explicit EQUITY search, direct selected-result analysis,
+  canonical-ID watchlist management, bounded session-local watchlist selection and
+  daily analysis for supported XIST/XNAS/XNYS instruments.
+* The CLI supports explicit equity search, one-instrument daily analysis,
+  canonical-ID watchlist list/add/remove, and watchlist daily scanning.
+* CLI and Streamlit expose a bounded unified crypto+equity daily candidate-ranking
+  workflow. Equity and unified workflows remain analysis-only.
+* `run_instrument_scan` and the unified scan preserve per-instrument error isolation,
+  canonical identity and deterministic resource bounds.
+* Equity search/data-fetch workflows require an environment-supplied
+  `TWELVE_DATA_API_KEY` and compose their provider/service route explicitly; there is
+  no silent provider fallback. Local watchlist list/add/remove operations do not fetch.
+* Watchlist state remains in `watchlist.json`; equity analysis does not invoke
+  sentiment or execution and never writes `trades.json`.
 
 No equity execution, equity sentiment, intraday equities, ETF/INDEX selection, or
 IPO-calendar coverage exists anywhere. Real-money execution remains unavailable;
 paper trading only.
 
-### 5.3 Implemented foundation (not yet fully application-wired)
+### 5.3 Implemented deterministic layers and boundaries
 
-Under Phase 2A the following foundation is implemented (details and truthful capability
-boundaries in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
+The following foundation and deterministic layers are implemented (current details,
+test evidence and truthful capability boundaries live in
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
 * Canonical instrument domain (`trade_tool/instruments.py`).
 * Market-data provider contract (`trade_tool/market_data/provider.py`).
@@ -302,11 +306,17 @@ boundaries in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
   equity session metadata (`trade_tool/market_data/sessions.py`).
 * Twelve Data daily equity adapter (`trade_tool/market_data/providers/twelve_data.py`).
 * Offline multi-market characterization through Phase 2A6B.
+* Deterministic volatility/volume/trend features and bounded candidate ranking
+  (`trade_tool/scanner.py`).
+* Deterministic ATR-based sizing, portfolio constraints, precision handling and
+  execution gating (`trade_tool/risk/` and `trade_tool/stops.py`).
+* Deterministic decision planning, runtime reconciliation and a separate decision
+  audit store (`trade_tool/decision/`; see §20).
 
-Of these, only the Streamlit equity section (2A8C, §5.2) is user-visible today;
-search, watchlist persistence, the analysis scan, and the canonical-ID resolver reach
-the application only through that section. CLI-side dynamic instrument selection,
-scan-universe selection, and chart-only lookup remain unwired.
+Search, watchlist persistence, the analysis scan and the canonical-ID resolver are
+wired through the explicit Streamlit and CLI workflows in §5.2. This does not close
+the original Phase 2A deferrals: authoritative holiday/half-day calendars, intraday
+equity data and ETF/INDEX application support remain unavailable.
 
 In particular:
 
@@ -329,13 +339,14 @@ Current behavior intentionally omits:
 * Real order-book execution.
 * Tick-level stops.
 * Correlation-aware sizing.
-* Dynamic volatility-based SL/TP.
 
 Other assumptions:
 
 * Position losses are floored at allocated margin.
-* Fixed allocation per trade.
-* Fixed percentage SL/TP.
+* The legacy compatibility path retains configured allocation and fixed-percentage
+  SL/TP when deterministic risk data or recorded dynamic targets are absent.
+* Risk-enabled entries use deterministic equity/ATR sizing and recorded dynamic
+  stop-loss/take-profit prices.
 * Spot OHLCV is used while SHORT positions are simulated.
 * No same-symbol hedge mode.
 * Paper trading only.
@@ -547,7 +558,12 @@ trading-tool/
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py
-│   ├── execution.py
+│   ├── scanner.py               # deterministic candidate ranking (Phase 2C)
+│   ├── risk/                    # deterministic risk models/engine (Phase 2D)
+│   ├── decision/                # decision models/engine/audit store (Phase 2E)
+│   ├── execution.py             # paper execution + deterministic risk gate
+│   ├── stops.py                 # dynamic ATR stops + legacy percentage fallback
+│   ├── locking.py               # cross-process persistence lock
 │   ├── reporting.py
 │   ├── display.py
 │   ├── pipeline.py
@@ -564,8 +580,8 @@ trading-tool/
 │   │                             #   market_data_bootstrap, market_data_provider,
 │   │                             #   market_data_service, market_data_timing,
 │   │                             #   market_data_sessions, ccxt_crypto_provider,
-│   │                             #   twelve_data_provider, watchlists,
-│   │                             #   automation_orchestrator)
+│   │                             #   twelve_data_provider, watchlists, scanner,
+│   │                             #   risk, decision, automation_orchestrator)
 │   ├── test_multi_market_characterization.py          # Phase 2A6A (offline)
 │   └── test_multi_market_discovery_characterization.py # Phase 2A6B (offline)
 └── tools/
@@ -720,18 +736,18 @@ Do not create empty equity, forex or additional crypto adapters in advance.
 
 ## 12. Instrument Discovery and Watchlists
 
-**Status: partially implemented.** Service-level instrument search (2A7A,
-`MarketDataService.search_instruments`) and canonical-ID watchlist persistence
-(2A7B, `WatchlistStore` in `trade_tool/watchlists.py`, including the #29
-hardening) exist, and the Streamlit equity section (2A8C) exposes search and a
-canonical-ID watchlist UI for equities. The hard-coded `WATCHLIST` remains the
-user-facing universe of the legacy crypto panel and the CLI. Remaining future
-work: scan universes, multiple watchlists, CLI-side selection, chart-only
-lookup.
+**Status: implemented for the current bounded product slice, with original roadmap
+deferrals.** Service-level search and canonical-ID watchlist persistence are exposed by
+the Streamlit equity workflow and explicit CLI equity modes. Streamlit provides a
+session-local bounded equity selection; CLI provides persisted-watchlist daily scanning;
+and both surfaces provide a bounded unified crypto+equity daily scan. The hard-coded
+`WATCHLIST` remains only the legacy crypto default. Multiple named watchlists,
+ETF/INDEX application selection, and broader chart-only lookup remain future work.
 
-The current hard-coded `WATCHLIST` must eventually become a default rather than the authoritative instrument universe.
+The hard-coded `WATCHLIST` is retained as a legacy crypto default, not the
+authoritative instrument universe.
 
-Future concepts:
+Current and future concepts:
 
 ```text
 DEFAULT_WATCHLIST
@@ -741,14 +757,13 @@ instrument search
 manual chart lookup
 ```
 
-A user should eventually be able to:
+A user can currently search supported equities, analyze a selected result, add/remove
+canonical IDs, and scan explicit bounded daily universes. Longer-term scope may allow a
+user to:
 
-* Search for a supported instrument.
-* Open its chart without editing source code.
-* Add/remove it from a watchlist.
 * Maintain multiple watchlists.
-* Select an automated scan universe.
-* Scan BIST, US equities or crypto subsets.
+* Open broader provider-supported asset classes through chart-only lookup.
+* Define additional named or provider-scale scan universes subject to explicit bounds.
 
 Watchlists and instrument metadata must not be silently stored inside `trades.json`.
 
@@ -758,11 +773,11 @@ Trade state and user market-selection state are different concerns.
 
 ## 13. On-Demand Access vs Universe Scanning
 
-**Status: partially implemented.** Explicit search-driven on-demand daily analysis
-exists in the Streamlit equity section (2A8C): a user searches for an instrument
-and data is fetched only for the explicitly requested instruments.
-Automated universe scanning (bounded-universe selection) remains not
-implemented.
+**Status: implemented for explicit bounded daily requests.** Search-driven on-demand
+equity analysis exists in Streamlit and CLI. Streamlit has a session-local bounded
+equity scan universe, CLI can scan the bounded persisted equity watchlist, and the
+unified daily flow bounds the combined crypto+equity request. Broad, continuously
+enumerated provider-scale scanning remains unimplemented and unapproved.
 
 ### On-demand access
 
@@ -842,7 +857,10 @@ The policy for adjusted prices must be documented before equity indicators affec
 
 `BUGS.md` remains canonical.
 
-Important known items include:
+**Historical pre-fix checkpoint:** the catalogue below preserves behavior observed
+before the later Phase 2B correctness work. It is not a statement of current defects;
+current dispositions and evidence live in `BUGS.md`. The keyword-sentiment limitation
+is the exception that remains current (BUGS D5).
 
 ### Wrong top-level JSON type
 
@@ -893,7 +911,8 @@ Legacy files may create ID collision risk.
 
 Stale temporary-state behavior and backup naming remain limited.
 
-These items must not be accidentally “fixed” as part of unrelated architecture work.
+This historical catalogue must not be used to reopen fixed defects or justify unrelated
+architecture work.
 
 ---
 
@@ -901,9 +920,12 @@ These items must not be accidentally “fixed” as part of unrelated architectu
 
 ## 16. Phase 2A — Multi-Market Data Foundation
 
-**Status: in progress** (see §37 for slice-level status and the slice mapping).
+**Status: current application slice delivered; original roadmap items remain partial**
+(see §37 for the authoritative slice mapping and retained deferrals).
 
-Phase 2A is the current phase.
+Phase 2A is no longer the active implementation phase. Its remaining authoritative
+holiday/half-day calendar, intraday-equity and ETF/INDEX application scope is deferred
+and does not block the already closed deterministic Phase 2D/2E layers.
 
 Objective:
 
@@ -1259,9 +1281,9 @@ AI may later consume risk output.
 
 ## 20. Phase 2E — Deterministic Decision Engine
 
-Current symbol iteration order must eventually stop being the implicit portfolio allocator.
+**Status: final-closed** through issue #128 / PR #129 at `8cc2690`.
 
-Future flow:
+Implemented flow:
 
 ```text
 universe
@@ -1287,7 +1309,16 @@ Objectives:
 * Produce explicit decision records.
 * Make baseline decisions replayable.
 
-AI still has no authority in this phase.
+`DecisionReplaySnapshot` captures the deterministic inputs at the planning boundary and
+reproduces the pre-execution `planned_plan`. Runtime execution reconciliation produces
+the `final_plan`. Those three records live together in `DecisionCycleAudit` and are
+persisted through `DecisionAuditStore` in the separate decision-audit path, not in
+`trades.json`.
+
+This replay contract proves deterministic reproduction of one captured planning
+boundary. It is not Phase 4's candle-by-candle historical strategy/AI evaluation and
+does not claim a complete or immutable history of external market inputs. AI has no
+authority in Phase 2E.
 
 ---
 
@@ -1915,18 +1946,17 @@ Phase 1D4B    Streamlit extraction                          COMPLETE
 Phase 2A0     Multi-market contract                         COMPLETE (1a7a7af)
 Phase 2A1     Instrument domain                             COMPLETE (0ecb4fe)
 Phase 2A2     Market-data provider boundary                 COMPLETE (481286f)
-Phase 2A3     Dynamic instrument/watchlist selection        PARTIAL (2A3A–D, 2A7A–C, 2A8A–C)
+Phase 2A3     Dynamic instrument/watchlist selection        PARTIAL (through 2A10D; retained deferrals below)
 Phase 2A4     Market sessions and provider capabilities    PARTIAL (2A4A–C only)
 Phase 2A5     First equity provider                         PARTIAL (2A5A–B; 2A8B wiring)
-Phase 2A6     Multi-market characterization                 PARTIAL (2A6A–B; search/watchlist
-                                                           integration via 2A7A–B, 2A8C)
+Phase 2A6     Multi-market characterization                 PARTIAL (offline delivered; Gate A coverage incomplete)
 
-Phase 2B      Correctness and technical-debt fixes
-Phase 2C      Deterministic feature/scanner layer
-Phase 2D      Deterministic risk engine
-Phase 2E      Deterministic decision engine
+Phase 2B      Correctness and technical-debt fixes           DELIVERED SLICES
+Phase 2C      Deterministic feature/scanner layer            CURRENT PRODUCT SCOPE COMPLETE (#92 / PR #93)
+Phase 2D      Deterministic risk engine                      FINAL CLOSED (#114 / PR #115)
+Phase 2E      Deterministic decision engine                  FINAL CLOSED (#128 / PR #129)
 
-Phase 3A      AI infrastructure + SHADOW foundation
+Phase 3A      AI infrastructure + SHADOW foundation          NOT STARTED / GATE A BLOCKED
 Phase 3B      AI news analyst — SHADOW
 Phase 3C      AI market analyst — SHADOW
 Phase 3D      AI post-trade reviewer
@@ -1937,6 +1967,13 @@ Phase 5       Controlled VETO_ONLY / ASSISTED experiments
 ```
 
 Real-money execution remains outside the approved roadmap.
+
+This §37 remains the single main roadmap. Current operational evidence and remaining
+scope live in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). External-provider activation
+gates and their owner issue #130 live in
+[`EXTERNAL_DATA_INTEGRATION_PLAN.md`](EXTERNAL_DATA_INTEGRATION_PLAN.md); they do not
+create a second product roadmap. "DELIVERED SLICES" for Phase 2B records the verified
+named implementations without blanket-closing any unverified original target.
 
 ### Phase 2A slice mapping (original roadmap numbering → implemented slices)
 
@@ -1949,10 +1986,10 @@ slice names differ, this mapping is authoritative:
 | 2A0 Multi-market contract | 2A0 (design contract, `1a7a7af`) | Complete |
 | 2A1 Instrument domain | 2A1 (`0ecb4fe`) | Complete |
 | 2A2 Provider boundary | 2A2 (`481286f`, includes module→package + `DataFetcher` shim) | Complete |
-| 2A3 Dynamic instrument/watchlist selection | 2A3A routing service (`fc3c8c2`), 2A3B CCXT provider (`2cc33c7`), 2A3C pipeline routing (`be5b4b1`), 2A3D CLI/Streamlit wiring (`cfd71f3`); 2A7A service-level search (`69918c5`; PR #27), 2A7B canonical-ID watchlist persistence (`bd6931a`; PR #28, hardening `340769a`; PR #31), 2A7C canonical Instrument analysis scan (`7cfad5a`; PR #30), 2A8A canonical-ID resolver (`8555436`; PR #35), 2A8B application composition (`ed19eaf`; PR #36), 2A8C Streamlit equity section (`9abe4e9`; PR #37) | **Partial.** Search and watchlist persistence implemented at service + persistence + Streamlit (equity) level. Scan-universe selection and CLI-side dynamic selection NOT implemented |
+| 2A3 Dynamic instrument/watchlist selection | 2A3A routing service (`fc3c8c2`), 2A3B CCXT provider (`2cc33c7`), 2A3C pipeline routing (`be5b4b1`), 2A3D CLI/Streamlit wiring (`cfd71f3`); 2A7A–C; 2A8A–C; 2A9A–B; 2A10A–D | **Partial.** Current Streamlit and CLI equity search/analysis/watchlist flows and bounded scan universes are implemented. Multiple named watchlists, broader chart-only lookup and ETF/INDEX application support remain deferred |
 | 2A4 Market sessions and capabilities | 2A4A timing/freshness contracts (`97558fb`), 2A4B service enrichment (`b79dfe6`, `7382d24`; PRs #3/#5), 2A4C remove CCXT timing guesses (`6ca260b`; PR #7) | **Partial.** 24/7 timing/freshness implemented. Session-aware freshness for non-24/7 venues (holidays, half-days) NOT implemented |
 | 2A5 First equity provider | 2A5A Twelve Data daily equity adapter (`a5e617f`; PR #9), 2A5B equity session metadata (`674d305`; PR #11) | **Partial.** Daily-only adapter; intraday equity history (original scorecard: mandatory) NOT implemented — documented deviation in `PHASE_2A0_DESIGN.md`. 2A8B wires the daily adapter into application composition when a `TWELVE_DATA_API_KEY` is supplied |
-| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`25feef6`; PR #19, head commit `b485445`) | **Partial.** Offline characterization complete. Original 2A6's search/dynamic-watchlist application integration partially delivered via 2A7A/2A7B/2A8C; bounded-universe selection and chart-only lookup NOT implemented |
+| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`25feef6`; PR #19, head commit `b485445`) | **Partial.** Offline characterization and current bounded search/watchlist application integration are delivered. Gate A representative live coverage is incomplete; broad chart-only and ETF/INDEX support remain deferred |
 
 ### Phase 2A continuation slices (added after the original 2A0–2A6 plan)
 
@@ -1968,30 +2005,48 @@ the table above:
 | 2A8A canonical-ID resolver | #32 / #35 | `8555436` | `instrument_from_canonical_id` in `trade_tool/instruments.py` — single fail-closed conversion boundary from persisted canonical IDs to runtime `Instrument` objects |
 | 2A8B application market-data composition | #33 / #36 | `ed19eaf` | `build_application_market_data_service` in `trade_tool/market_data/bootstrap.py` — deterministic application composition factory; registers `TWELVE_DATA` only when a non-blank API key is supplied |
 | 2A8C Streamlit equity search/watchlist/daily analysis | #34 / #37 | `9abe4e9` | First user-visible multi-market slice: explicit EQUITY search (XIST/XNAS/XNYS, limit 25), canonical-ID watchlist UI, explicit daily (`1d`) analysis; analysis-only, no execution |
+| 2A9A direct searched-equity analysis | #62 / #63 | `463a026` | Analyze one exact search result without watchlist persistence; daily and analysis-only |
+| 2A9B bounded Streamlit equity scan universe | #64 / #67 | `5c0a66d` | Session-local exact canonical-ID selection bounded to the persisted eligible equity watchlist |
+| 2A10A CLI equity search | #65 / #68 | `87602de` | Explicit one-shot EQUITY discovery with deterministic output and secret redaction |
+| 2A10B CLI equity analysis | #66 / #69 | `1b08bce` | Exact canonical-ID one-instrument daily analysis; no execution |
+| 2A10C CLI equity watchlist | #70 / #71 | `024f419` | Canonical-ID list/add/remove operations through `WatchlistStore` |
+| 2A10D CLI equity watchlist scan | #72 / #73 | `db72963` | Bounded daily watchlist analysis with per-item error isolation; no execution |
 
 Automation infrastructure is orthogonal: PRs #13 (MVP) and #17 (V2) built the bounded
 unattended issue queue (see Automation Governance below).
 
 ---
 
-## 38. Immediate Next Step — Phase 2A planning gate
+## 38. Immediate Next Step — Gate A provider coverage decision
 
-Phase 2A is **in progress**, not complete. The next implementation is **not yet
-approved**. The remaining Phase 2A roadmap work is:
+Phase 2D and Phase 2E are final-closed. Gate A live validation ran, but its
+representative result is **FULL PASS = NO**: THYAO passed end to end while ASELS and
+TUPRS search succeeded and daily fetch failed. Phase 3A is therefore **NOT STARTED**
+and blocked.
 
-* Roadmap 2A3 remainder — scan-universe (bounded universe) selection and CLI-side
-  dynamic instrument selection.
-* Roadmap 2A4 remainder — session-aware freshness for non-24/7 venues (authoritative
-  holiday calendar, half-day schedules, extended sessions).
-* Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
-  is a documented deviation from the original scorecard).
-* Roadmap 2A6 remainder — chart-only instrument lookup and any remaining
-  watchlist/scan-universe integration beyond the Streamlit equity slice (2A8C).
+The ordered dependency is:
 
-Before any of these can begin, an explicit planning decision (issue or ADR) must define
-the scope, provider terms, and safety boundaries for the sub-phase, consistent with this
-document's phase-gate rules. No production code should be changed as part of that
-planning decision itself.
+```text
+#136 provider-coverage decision
+        ↓
+separately approved provider implementation or activation, if required
+        ↓
+#132 representative Gate A validation remains open
+        ↓
+#133 Phase 3A may begin only after the gate clears
+```
+
+The external activation contract and Gate A evidence are governed by
+[`EXTERNAL_DATA_INTEGRATION_PLAN.md`](EXTERNAL_DATA_INTEGRATION_PLAN.md) and owner
+issue #130. No provider substitution, AI work or execution-authority change is implied
+by this documentation checkpoint.
+
+Original Phase 2A deferrals remain explicit: no authoritative equity holiday/half-day
+calendar, no intraday equities, and no ETF/INDEX application support. The static daily
+session diagnostic is conservative validation context, not an authoritative exchange
+calendar. Any implementation for these areas requires a separately approved issue; the
+current delivered application scope must not be described as completing every original
+Phase 2A target.
 
 ---
 

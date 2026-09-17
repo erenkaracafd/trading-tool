@@ -1,8 +1,17 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-09-04
-**Validated merged base:** `main` at `2d93dfa112158a6394152730f793532c3a4dc7c7` after PR #134 merged the issue #132 Gate A preparation on 2026-09-04; its exact head received independent approval. Phase 2E remains final-closed at `8cc26905009183cdd1098945c5ac82b45c789b93`, and issue #130 remains the external-data integration roadmap.
-**Current follow-up:** issue #132 finalization removes the documented smoke-test command's eager-import warning, adds a keyless subprocess regression check, and records the sanitized 2026-09-04 live result. Live validation is complete, but the representative set did not fully pass.
+**Dated:** 2026-09-15
+**Reviewed merged base:** `main` at `c46d3008674b794b12dd57284ade16dcbac99a86`
+after PR #139 merged the isolated decision-persistence test fix. This issue #138
+branch delivers documentation-only reconciliation against that reviewed base; it
+does not describe `c46d300` as a future merge result.
+**Evidence used:** current code and tests, git history through `c46d300`, the
+sanitized 2026-09-04 Gate A result, and the issue #138 post-change validation
+recorded below.
+**Current dependency:** issue #136 provider-coverage decision -> separately approved
+provider implementation or activation if required -> issue #132 representative Gate A
+validation remains open -> only then issue #133. Issue #130 remains the external-data
+integration roadmap owner.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
 **Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
@@ -15,12 +24,16 @@
   * Live validation was performed on 2026-09-04: THYAO passed end to end with 30 valid, current, split-adjusted daily candles; ASELS and TUPRS search results were VERIFIED, but both daily fetches failed with `InstrumentNotFoundError`. The representative smoke result was FAIL; see `docs/GATE_A_BIST_LIVE_RESULT_2026-09-04.md`.
   * The credential/provider path and one real BIST instrument path were validated. Representative BIST coverage remains incomplete; no exact plan or commercial cause is inferred.
   * The secret was not stored. No equity execution occurred, and protected `trades.json` remained untouched.
-**Phase 3A Status:** NOT STARTED (tracked by issue #133). Safe to begin: NO, pending explicit Gate A disposition / provider coverage decision under issue #130.
+**Phase 3A Status:** NOT STARTED (tracked by issue #133). Safe to begin: NO. Gate A
+FULL PASS remains NO, so issue #133 is blocked by the dependency sequence above.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-- Full post-follow-up test baseline: **2,287 tests passing** (0 failed) in the project-local venv (including 52 Gate A tests in `tests/test_gate_a_market_data.py`; inherited pre-follow-up baseline: 2,286 / 51).
+- Full post-change validation on the issue #138 documentation working tree:
+  **2,287 tests passing** (0 failed) in the project-local venv on 2026-09-15;
+  `python -m compileall -q app.py trade_tool` also passed. The reviewed
+  `main@c46d300` pre-edit baseline was likewise 2,287 tests passing.
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
@@ -105,7 +118,7 @@
     scanning, reporting, or trade persistence construction. The legacy CLI
     crypto scan/report/reset behavior is unchanged.
 
-### Implemented foundation (not yet fully application-wired)
+### Implemented foundation and current wiring
 
 - Canonical instrument domain: `trade_tool/instruments.py` (Instrument, AssetClass,
   MarketType, Timeframe, ProviderInstrument, VenueSessionInfo, InstrumentSearchResult,
@@ -131,8 +144,7 @@
   `os.replace`; immutable tuple snapshots; fails closed on corrupt,
   invalid-UTF-8, or unsupported data and on duplicate JSON object keys;
   `save` accepts only explicit ordered `list`/`tuple` input). Wired into the
-  Streamlit equity section (2A8C); CLI-side watchlist management remains
-  unwired.
+  Streamlit equity section (2A8C) and the CLI list/add/remove modes (2A10C).
 - Canonical Instrument analysis scan (Phase 2A7C): `run_instrument_scan` in
   `trade_tool/pipeline.py` — bounded (1..100), duplicate-free canonical-ID
   scan through `MarketDataService`, explicit adjustment policy per asset
@@ -140,7 +152,9 @@
   deterministic per-instrument error without fetching), results/errors keyed
   by `canonical_id`, per-instrument `MarketDataError` isolation with
   fail-fast on programming errors; analysis-only (no execution, sentiment,
-  or persistence). Used by the Streamlit equity section (2A8C).
+  or persistence). Used by the Streamlit equity section (2A8C), the CLI's
+  one-instrument equity analysis (2A10B), watchlist daily scan (2A10D), and
+  unified analysis-only daily scan.
 - Centralized fail-closed canonical-ID resolution (Phase 2A8A):
   `instrument_from_canonical_id` in `trade_tool/instruments.py` — the single
   conversion boundary from persisted canonical IDs to runtime `Instrument`
@@ -170,9 +184,11 @@
   singleton, or secret persistence — the caller supplies the key, and the
   key is never exposed through repr, exceptions, or returned metadata.
   `DEFAULT_ROUTE_POLICY` and the legacy crypto path are unchanged; the
-  factory is used by the Streamlit equity section (2A8C) and CLI equity
-  discovery (2A10A); each reads the key from `os.environ` at its application
-  boundary only.
+  factory is used by the Streamlit equity section (2A8C), CLI equity discovery,
+  direct-analysis and watchlist-scan modes (2A10A, 2A10B, 2A10D), and the unified
+  daily scan; each applicable caller reads the key from `os.environ` at its
+  application boundary only. Local watchlist list/add/remove operations (2A10C) do
+  not compose a provider or fetch market data.
 - Streamlit multi-market equity slice (Phase 2A8C): the first user-visible
   multi-market section in `trade_tool/streamlit_app.py` — explicit equity
   search through `MarketDataService.search_instruments` (EQUITY, limit 25),
@@ -236,9 +252,10 @@ scanning (2A10D).
 - Only the official XIST trial symbol (`THYAO`) was intended for free validation of the
   Twelve Data plan (Issue #8 decision record); no paid-plan assumptions belong here.
 - `RAW` and `SPLIT_ADJUSTED` are mapped; `TOTAL_RETURN` is unsupported.
-- No authoritative equity holiday calendar, session-aware freshness, or gap derivation
-  exists: `sessions.py` provides conservative weekday templates only, and
-  `MarketDataService` enriches timing metadata for known 24/7 venues only.
+- No authoritative equity holiday/half-day calendar or general non-24/7
+  session-aware freshness/gap derivation exists. `sessions.py` provides conservative
+  weekday templates, and the Gate A static daily diagnostic does not constitute an
+  authoritative exchange calendar.
 - The Streamlit equity section (2A8C plus direct lookup 2A9A and bounded scan
   universe 2A9B) is analysis-only
   and daily-only: EQUITY
@@ -255,13 +272,14 @@ scanning (2A10D).
   another file. Resolvable out-of-scope asset classes or venues remain visible
   in the persisted watchlist but are non-selectable and never scanned.
 - The CLI's legacy modes and the legacy crypto Streamlit panel still use the
-  hard-coded crypto path (`run_scan` with `DEFAULT_ROUTE_POLICY`). The
-  separate CLI `--equity-search` path is discovery-only; equity watchlists and
-  equity analysis remain Streamlit-only at this checkpoint.
+  hard-coded crypto path (`run_scan` with `DEFAULT_ROUTE_POLICY`). Separate CLI
+  modes provide equity search, one-instrument daily analysis, canonical-ID
+  watchlist list/add/remove, watchlist daily scanning, and a bounded unified
+  crypto+equity daily scan. Every equity/unified path remains analysis-only.
 - `run_instrument_scan` performs analysis only: it never executes trades,
   gathers sentiment, or writes any persistence.
-- No persistent data-result cache, rate-budget, or scanner orchestration
-  exists (the Streamlit equity section caches only the most recent search,
+- No persistent data-result cache or provider rate-budget exists (the Streamlit
+  equity section caches only the most recent search,
   direct-result analysis, and watchlist analysis in session state to prevent
   accidental rerun calls; direct results are invalidated on a new explicit
   search and watchlist analysis on watchlist mutation; nothing is persisted).
@@ -269,9 +287,17 @@ scanning (2A10D).
   use injected fakes.
 - No secrets belong in repository files, logs, or reports; API keys travel only via
   request headers (`Authorization`) in the Twelve Data adapter and are read by
-  Streamlit or the explicit CLI equity-search path from `os.environ` at their
-  application composition boundaries. CLI search errors redact the configured
-  key before producing a visible non-success result.
+  Streamlit or the applicable CLI equity/unified modes from `os.environ` at their
+  application composition boundaries. CLI provider errors redact the configured key
+  before producing a visible non-success result.
+
+## Historical delivery records
+
+The phase-by-phase sections below preserve the evidence and scope statements recorded
+when each slice was delivered. Forward-looking phrases such as "not done," "in
+progress," or "outstanding" inside those older records describe their dated
+checkpoint, not the current project state. The current checkpoint at the top of this
+file and the current closeout/dependency section below are authoritative.
 
 ## Phase 2B1 — Indicator and signal correctness (issue #42)
 
@@ -732,34 +758,40 @@ Scope is **unified risk evaluation orchestrator, TradeExecutor gating, dynamic s
 - Measured post-change baseline: focused risk suite **115 tests passing**, focused execution suite **37 tests passing**, focused scanner suite **34 tests passing**,
   focused CLI suite **160 tests passing**, focused Streamlit suite **139 tests passing**; full offline suite **2034 tests passing**.
   Protected `trades.json` retains the exact SHA-256 recorded above.
-- Roadmap 2A5 remainder — intraday equity history (the daily-only Twelve Data adapter
-  is a documented deviation from the original scorecard).
-- Roadmap 2A6 remainder — remaining search/dynamic-watchlist integration
-  beyond the Streamlit equity slice (2A8C/2A9A/2A9B) and CLI daily
-  analysis/watchlist tools (2A10A/2A10B/2A10C/2A10D).
 
-Phase 2A8B (deterministic application market-data composition, issue #33),
-Phase 2A8C (Streamlit equity search, watchlist, and daily analysis,
-issue #34), Phase 2A9A (direct searched-equity daily analysis without
-watchlist persistence, issue #62), Phase 2A9B (bounded session-local
-Streamlit scan universe, issue #64), Phase 2A10A (explicit CLI equity
-search, issue #65), Phase 2A10B (one-instrument CLI equity daily analysis,
-issue #66), and Phase 2A10C (CLI equity watchlist management, issue #70) are
-merged at this checkpoint. CLI equity watchlist daily scanning (Phase 2A10D,
-issue #72) is implemented on the current branch. After review and merge,
-authoritative non-24/7 freshness and intraday equity data remain blocked on
-separately approved calendar/provider capability decisions.
-Automation V2.2 hardening (issue #38, PR #39), and the
-documentation checkpoint (issue #40) are approved and implemented at this
-checkpoint. Phase 2B1 (indicator and signal correctness, issue #42),
-Phase 2B2 (persistence correctness, issue #43), Phase 2B3 Streamlit scan
-cache correctness (issue #44), Phase 2B3 pipeline retry semantics (issue
-#48), Phase 2B4 reporting semantics (issue #49), and Phase 2B5B market-data
-freshness (issue #50 / PR #59) are implemented at this checkpoint; remaining
-Streamlit session-state/rerun semantics and Phase 2B6 concurrent state safety
-remain outstanding and are not claimed here. Any further implementation
-slice must be derived from the current phase/dependency state by the reviewed
-planning workflow rather than from a hard-coded completed issue.
+The statements above describe the issue #104 delivery checkpoint. Subsequent merged
+work closed Phase 2D through issue #114 / PR #115 and Phase 2E through issue #128 /
+PR #129. Phase 2B's named core/correctness slices and the current Phase 2C product
+scope are complete; this does not blanket-close the separately noted Phase 2B roadmap
+refinements or original Phase 2A deferrals. Older forward-looking notes in this
+historical section are not current backlog declarations.
+
+## Current Phase 2D / 2E closeout and next dependency
+
+- Phase 2D is final-closed. The deterministic risk path includes ATR-based sizing,
+  portfolio constraints, multi-asset precision, and runtime execution gating. Recorded
+  dynamic ATR stop-loss/take-profit prices are authoritative; fixed percentages remain
+  only the compatibility fallback when a legacy position lacks dynamic targets.
+- Phase 2E is final-closed. `DecisionReplaySnapshot` captures the deterministic inputs
+  at the planning boundary and reproduces the pre-execution `planned_plan`. Runtime
+  execution reconciliation produces `final_plan`. The snapshot, planned plan, and
+  final plan live together in `DecisionCycleAudit` and are persisted through the
+  separate `DecisionAuditStore` decision-audit path, never in `trades.json`.
+- Phase 2E planning replay is not Phase 4's candle-by-candle historical strategy/AI
+  evaluation. It proves deterministic reproduction of a captured planning boundary;
+  it does not claim general historical-market replay or immutable external history.
+- The current application exposes CLI equity search, one-instrument analysis,
+  watchlist management and watchlist scanning, plus a bounded unified crypto+equity
+  daily scan. Streamlit exposes multi-market search/watchlist/daily analysis and
+  unified analysis-only ranking. These paths do not execute equity trades.
+- Original Phase 2A deferrals remain: no authoritative exchange holiday/half-day
+  calendar, no intraday equities, and no ETF/INDEX application support. The static
+  weekday/session diagnostic used by Gate A is conservative daily diagnostics, not an
+  authoritative exchange calendar.
+- Gate A representative coverage remains incomplete: FULL PASS = NO. The next
+  dependency is issue #136; any resulting provider implementation/activation needs a
+  separate approval, after which issue #132 remains open for representative validation.
+  Issue #133 may begin only after that gate clears; Phase 3A is NOT STARTED.
 
 ## Codex repository-native planning and execution
 
@@ -800,11 +832,11 @@ Repository-native Codex operation is separate from the legacy
   deterministic and independent-review gate satisfied. Auto-merge remains
   forbidden. Mandatory-human work stays as a draft `READY_FOR_HUMAN` PR.
 
-Issue #60 changes protected workflow instructions/agent behavior, so this
-bootstrap hardening itself must remain draft `READY_FOR_HUMAN`; it cannot be
-merged by the Codex routine merge path. Its inherited baseline is 1711 tests
-passing from `main@394ced6`; final issue-branch pytest/compile/diff/TOML/hash
-validation remains required before human merge.
+Historical pre-merge checkpoint for issue #60: because that change affected protected
+workflow instructions/agent behavior, its PR had to remain draft `READY_FOR_HUMAN`
+for final human validation rather than use the Codex routine merge path. Its inherited
+baseline was 1711 tests passing from `main@394ced6`. That checkpoint was satisfied and
+PR #61 subsequently merged; these requirements are not pending current work.
 
 ## Automation V2 operating summary
 
