@@ -418,3 +418,62 @@ class TestSecretNeverExposed:
         assert secret not in leaked
         assert secret not in out
         assert secret not in err
+
+
+@pytest.mark.parametrize("selector", ["", "yahoo_finance", "OTHER", 3, []])
+def test_invalid_explicit_equity_selector(selector):
+    with pytest.raises(ValueError):
+        build_application_market_data_service(xist_equity_provider=selector)
+
+
+@pytest.mark.parametrize("selector", [None, "TWELVE_DATA"])
+def test_yahoo_factory_rejected_outside_yahoo_mode(selector):
+    with pytest.raises(ValueError):
+        build_application_market_data_service(xist_equity_provider=selector,
+                                             yahoo_ticker_factory=MagicMock())
+
+
+@pytest.mark.parametrize("key", [None, "", "  ", 123])
+def test_explicit_twelve_data_requires_key(key):
+    with pytest.raises(ValueError):
+        build_application_market_data_service(xist_equity_provider="TWELVE_DATA",
+                                             twelve_data_api_key=key)
+
+
+def test_explicit_twelve_data_preserves_all_routes():
+    service = build_application_market_data_service(xist_equity_provider="TWELVE_DATA",
+        twelve_data_api_key=API_KEY, twelve_data_session=FakeSession(), ccxt_fetcher=_fake_fetcher())
+    assert set(service._providers) == {"CCXT_BINANCE", "TWELVE_DATA"}
+    for venue in ("XIST", "XNAS", "XNYS"):
+        assert service.resolve_provider_instrument(_equity(venue)).provider == "TWELVE_DATA"
+    assert service.fetch_ohlcv(_crypto(), Timeframe("1h")).source == "CCXT_BINANCE"
+
+
+@pytest.mark.parametrize("kwargs", [{"twelve_data_api_key": "key"}, {"twelve_data_api_key": ""},
+    {"twelve_data_api_key": " "}, {"twelve_data_api_key": 0}, {"twelve_data_session": FakeSession()}])
+def test_yahoo_rejects_any_supplied_twelve_data_configuration(kwargs):
+    with pytest.raises(ValueError):
+        build_application_market_data_service(xist_equity_provider="YAHOO_FINANCE", **kwargs)
+
+
+def test_yahoo_routes_only_xist_with_no_search_or_fallback():
+    from trade_tool.instruments import AdjustmentPolicy
+    from trade_tool.market_data.provider import NetworkError
+    factory = MagicMock(side_effect=requests.ConnectionError())
+    fetcher = _fake_fetcher()
+    service = build_application_market_data_service(xist_equity_provider="YAHOO_FINANCE",
+        yahoo_ticker_factory=factory, ccxt_fetcher=fetcher)
+    assert set(service._providers) == {"CCXT_BINANCE", "YAHOO_FINANCE"}
+    assert service._route_policy.default_provider is None
+    assert service.resolve_provider_instrument(_equity("XIST", "THYAO")).provider_symbol == "THYAO.IS"
+    for venue in ("XNAS", "XNYS", "XETR"):
+        with pytest.raises(InstrumentNotFoundError):
+            service.fetch_ohlcv(_equity(venue), Timeframe("1d"))
+    assert service.search_instruments("THYAO", asset_class=AssetClass.EQUITY) == []
+    factory.assert_not_called()
+    with pytest.raises(NetworkError):
+        service.fetch_ohlcv(_equity("XIST", "THYAO"), Timeframe("1d"),
+                           adjustment=AdjustmentPolicy.SPLIT_ADJUSTED)
+    factory.assert_called_once_with("THYAO.IS")
+    fetcher.fetch_ohlcv.assert_not_called()
+    assert service.fetch_ohlcv(_crypto(), Timeframe("1h")).source == "CCXT_BINANCE"

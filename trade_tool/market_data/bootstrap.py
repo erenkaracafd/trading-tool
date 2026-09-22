@@ -10,15 +10,16 @@ registry and an explicit fail-closed route policy.
   registered only when the caller supplies a non-empty, non-whitespace API
   key.  A missing or blank key yields a valid crypto-only service (no
   error is raised).
+* Explicit ``YAHOO_FINANCE`` mode registers Yahoo for XIST only and rejects
+  Twelve Data configuration. No other equity venue or fallback is routed.
 
 The factory performs no environment lookup, no global singleton
 construction, no disk write, no logging, and no secret persistence.  The
 caller supplies the key, and the key is never exposed through repr,
 exceptions, or returned metadata.
 
-``DEFAULT_ROUTE_POLICY`` and current application behavior are unchanged:
-this module is not wired into streamlit_app/cli/pipeline (UI integration
-comes later).
+``DEFAULT_ROUTE_POLICY`` and callers that omit the explicit selector retain
+their existing behavior.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ def build_application_market_data_service(
     twelve_data_api_key: str | None = None,
     ccxt_fetcher=None,
     twelve_data_session=None,
+    xist_equity_provider: str | None = None,
+    yahoo_ticker_factory=None,
 ) -> MarketDataService:
     """Build the application ``MarketDataService`` with deterministic routing.
 
@@ -62,17 +65,35 @@ def build_application_market_data_service(
         twelve_data_session: Optional requests-like HTTP session injection
             for deterministic tests.  Only used when Twelve Data is
             configured; construction performs no network request.
+        xist_equity_provider: None preserves automatic key-based composition.
+            TWELVE_DATA requires a nonblank key. YAHOO_FINANCE selects only
+            XIST equities and rejects any Twelve Data key/session.
+        yahoo_ticker_factory: Optional offline ticker injection, accepted only
+            in explicit YAHOO_FINANCE mode.
 
     Returns:
         A ``MarketDataService`` with an explicit fail-closed route policy:
 
         * CRYPTO + BINANCE → ``CCXT_BINANCE`` (always).
         * EQUITY + XIST/XNAS/XNYS → ``TWELVE_DATA`` (only when configured).
+        * EQUITY + XIST → ``YAHOO_FINANCE`` (explicit Yahoo mode only).
 
         There is no default provider and no cross-market fallback:
         unsupported or unrouted instruments raise
         ``InstrumentNotFoundError`` before any provider is called.
     """
+    if xist_equity_provider not in (None, "TWELVE_DATA", "YAHOO_FINANCE"):
+        raise ValueError("Invalid xist_equity_provider selector")
+    if yahoo_ticker_factory is not None and xist_equity_provider != "YAHOO_FINANCE":
+        raise ValueError("yahoo_ticker_factory requires YAHOO_FINANCE mode")
+    has_twelve_key = isinstance(twelve_data_api_key, str) and bool(twelve_data_api_key.strip())
+    if xist_equity_provider == "TWELVE_DATA" and not has_twelve_key:
+        raise ValueError("TWELVE_DATA mode requires a nonblank API key")
+    if xist_equity_provider == "YAHOO_FINANCE" and (
+        twelve_data_api_key is not None or twelve_data_session is not None
+    ):
+        raise ValueError("YAHOO_FINANCE mode rejects Twelve Data configuration")
+
     providers: dict[str, MarketDataProvider] = {
         "CCXT_BINANCE": CcxtCryptoProvider(fetcher=ccxt_fetcher),
     }
@@ -85,7 +106,12 @@ def build_application_market_data_service(
         ),
     ]
 
-    if isinstance(twelve_data_api_key, str) and twelve_data_api_key.strip():
+    if xist_equity_provider == "YAHOO_FINANCE":
+        from trade_tool.market_data.providers.yahoo_finance import YahooFinanceProvider
+
+        providers["YAHOO_FINANCE"] = YahooFinanceProvider(ticker_factory=yahoo_ticker_factory)
+        rules.append(RouteRule(provider="YAHOO_FINANCE", asset_class=AssetClass.EQUITY, venue="XIST"))
+    elif has_twelve_key:
         providers["TWELVE_DATA"] = TwelveDataProvider(
             twelve_data_api_key,
             session=twelve_data_session,
