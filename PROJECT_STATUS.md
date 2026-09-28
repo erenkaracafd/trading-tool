@@ -1,43 +1,75 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-09-15
-**Reviewed merged base:** `main` at `c46d3008674b794b12dd57284ade16dcbac99a86`
-after PR #139 merged the isolated decision-persistence test fix. This issue #138
-branch delivers documentation-only reconciliation against that reviewed base; it
-does not describe `c46d300` as a future merge result.
-**Evidence used:** current code and tests, git history through `c46d300`, the
-sanitized 2026-09-04 Gate A result, and the issue #138 post-change validation
-recorded below.
-**Current dependency:** issue #136 provider-coverage decision -> separately approved
-provider implementation or activation if required -> issue #132 representative Gate A
-validation remains open -> only then issue #133. Issue #130 remains the external-data
-integration roadmap owner.
+**Dated:** 2026-09-22
+**Reviewed merged base:** `main` at `4e7d99d2cbe41ef293e882fe05730f4e16afd920`
+(PR #140). Issue #141 is a separate Yahoo Finance provider implementation candidate
+and requires human review of its draft PR; this checkpoint does not claim it merged.
+**Evidence used:** current code/tests, merged history through PR #140, the provider
+selection and accepted operational/licensing risks on #136, and issue #141 validation.
+**Current dependency:** issue #141 provider implementation and live evidence ->
+issue #132 final representative Gate A validation/disposition -> only then issue #133.
+Issue #130 remains the external-data integration roadmap owner.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
 **Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
-**Gate A Status:** LIVE VALIDATION COMPLETED; FULL PASS = NO; STATUS = **COVERAGE GAP / PARTIAL PROVIDER VALIDATION** (issue #132).
+**Gate A Status:** **Gate A NOT CLEARED**; issue #132 remains open for final representative-universe disposition. Issue #141 Yahoo smoke: PASS (three symbols, 300 candles each); earlier Twelve Data smoke: FAIL.
   * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) requesting `AdjustmentPolicy.SPLIT_ADJUSTED`, reporting search verification, direct-fetch coverage, and conservative freshness separately, requiring full PASS on all representative symbols.
   * Strict daily OHLCV validation (`validate_daily_ohlcv`) enforcing monotonic UTC timestamps, numeric finiteness, strictly positive prices, non-negative volume, and OHLC invariants.
   * Conservative session and freshness diagnostics (`diagnose_equity_daily_freshness`) respecting static XIST regular-session template with explicit holiday/half-day limitations (Mon-Fri 10:00-18:10 Europe/Istanbul), avoiding false weekend/closed-market stale alerts.
   * Provider health classification (`ProviderHealthStatus`) and safe error category mappings without secret leakage.
   * `.env.example` template added and manual validation guide documented (`docs/GATE_A_BIST_LIVE_VALIDATION.md`).
   * Live validation was performed on 2026-09-04: THYAO passed end to end with 30 valid, current, split-adjusted daily candles; ASELS and TUPRS search results were VERIFIED, but both daily fetches failed with `InstrumentNotFoundError`. The representative smoke result was FAIL; see `docs/GATE_A_BIST_LIVE_RESULT_2026-09-04.md`.
-  * The credential/provider path and one real BIST instrument path were validated. Representative BIST coverage remains incomplete; no exact plan or commercial cause is inferred.
+  * That Twelve Data run validated one instrument path only; no exact plan or commercial cause is inferred. The separate Yahoo representative result below does not close #132.
   * The secret was not stored. No equity execution occurred, and protected `trades.json` remained untouched.
 **Phase 3A Status:** NOT STARTED (tracked by issue #133). Safe to begin: NO. Gate A
-FULL PASS remains NO, so issue #133 is blocked by the dependency sequence above.
+is NOT CLEARED, so issue #133 is blocked by the dependency sequence above.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-- Full post-change validation on the issue #138 documentation working tree:
-  **2,287 tests passing** (0 failed) in the project-local venv on 2026-09-15;
-  `python -m compileall -q app.py trade_tool` also passed. The reviewed
-  `main@c46d300` pre-edit baseline was likewise 2,287 tests passing.
+- Issue #141 post-change full offline suite: **2,394 tests passing** (0 failed)
+  in 16.18s, project-local Windows venv, 2026-09-22. Pre-edit baseline on
+  `main@4e7d99d` was **2,287 passing** in 68.15s.
+- Focused Yahoo/bootstrap: **136 passed** in 0.75s. Existing provider/service/
+  CCXT/Twelve Data/Gate A/pipeline regression set: **495 passed** in 4.31s.
+  `python -m compileall -q app.py trade_tool` and `git diff --check` passed.
+- Live Yahoo smoke `--limit 300`: **PASS** on THYAO, ASELS, TUPRS, each with
+  exactly 300 valid CURRENT daily candles, 2026-09-22 at 09:31 UTC. The session
+  was open; latest daily candles may be forming. See
+  [recorded evidence](docs/GATE_A_YAHOO_FINANCE_LIVE_RESULT.md).
 - Protected data: `trades.json` SHA-256 =
   `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
 - Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
+
+## Issue #141 Yahoo Finance delivery candidate
+
+- Optional direct dependency pin: `requirements-yahoo.txt` contains only
+  `yfinance==1.7.0`; installed successfully in the project-local Windows venv.
+- `YahooFinanceProvider` supports EQUITY/XIST/1d and SPLIT_ADJUSTED only,
+  maps `<symbol>.IS` with native venue `IST`, rejects unsupported requests
+  before provider calls, and returns an exact normalized tail (limits 1..5000).
+  `Close` is used with `auto_adjust=False`; dividend-inclusive `Adj Close` is not.
+- Lazy optional import and injected ticker factory support offline operation.
+  Known rate-limit, missing-data, transport, and decoding failures are explicit;
+  unknown programming errors propagate. A module-level re-entrant lock protects
+  temporary exception visibility settings, restored on every exit.
+- Explicit `xist_equity_provider="YAHOO_FINANCE"` composes exactly CCXT + Yahoo,
+  rejects Twelve Data keys/sessions, routes only XIST equities, and preserves
+  crypto routing. `None` preserves existing composition; explicit `TWELVE_DATA`
+  requires a nonblank key. There is no provider fallback. Yahoo equity search
+  returns no results because search is unsupported.
+- This is composition and smoke support only; existing CLI/Streamlit callers,
+  execution, deterministic controls, and persistence are unchanged.
+- The live representative smoke passed for all three approved instruments.
+  **Gate A NOT CLEARED**: #132 remains the next dependency and owns final
+  representative-universe disposition; #133 remains blocked.
+- Mandatory human review applies to the dependency/provider assumptions; this
+  issue remains a draft PR. Unofficial-client/no-SLA/personal-research licensing
+  risks accepted on #136 and conservative session-calendar limits remain.
+- No architecture conflict. Historical provider inventories in ARCHITECTURE.md
+  and BUGS.md's runtime-dependency note predate this addition; those excluded
+  files remain unchanged. This checkpoint records the current scope.
 
 ## Application behavior vs foundation
 
@@ -238,8 +270,9 @@ FULL PASS remains NO, so issue #133 is blocked by the dependency sequence above.
 |----------|---------------|--------|------------|------------|--------|-------|
 | `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by the legacy CLI/Streamlit crypto paths |
 | `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section and explicit CLI equity-search mode compose their services via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
+| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit composition opt-in, keyless, max 5000 candles, no fallback; representative live smoke passed, Gate A NOT CLEARED |
 
-The adapter capability reaches the application through the Streamlit equity
+The Twelve Data adapter capability reaches the application through the Streamlit equity
 section (2A8C), which can select and scan equities, and through the CLI's
 explicit discovery-only equity search (2A10A), one-instrument daily analysis
 (2A10B), watchlist management (2A10C), and multi-instrument watchlist daily
@@ -251,7 +284,8 @@ scanning (2A10D).
   zero-cost/free-validation access for XIST is treated as EOD/daily.
 - Only the official XIST trial symbol (`THYAO`) was intended for free validation of the
   Twelve Data plan (Issue #8 decision record); no paid-plan assumptions belong here.
-- `RAW` and `SPLIT_ADJUSTED` are mapped; `TOTAL_RETURN` is unsupported.
+- Twelve Data maps `RAW` and `SPLIT_ADJUSTED`; Yahoo supports only
+  `SPLIT_ADJUSTED`. Neither supports `TOTAL_RETURN`.
 - No authoritative equity holiday/half-day calendar or general non-24/7
   session-aware freshness/gap derivation exists. `sessions.py` provides conservative
   weekday templates, and the Gate A static daily diagnostic does not constitute an
@@ -788,9 +822,9 @@ historical section are not current backlog declarations.
   calendar, no intraday equities, and no ETF/INDEX application support. The static
   weekday/session diagnostic used by Gate A is conservative daily diagnostics, not an
   authoritative exchange calendar.
-- Gate A representative coverage remains incomplete: FULL PASS = NO. The next
-  dependency is issue #136; any resulting provider implementation/activation needs a
-  separate approval, after which issue #132 remains open for representative validation.
+- Gate A final representative disposition remains pending under #132. The next
+  dependency after the issue #141 Yahoo implementation is issue #132 for final
+  representative validation/disposition. Gate A NOT CLEARED while #132 remains open.
   Issue #133 may begin only after that gate clears; Phase 3A is NOT STARTED.
 
 ## Codex repository-native planning and execution
