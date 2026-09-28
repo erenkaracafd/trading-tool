@@ -1,18 +1,23 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-09-22
-**Reviewed merged base:** `main` at `4e7d99d2cbe41ef293e882fe05730f4e16afd920`
-(PR #140). Issue #141 is a separate Yahoo Finance provider implementation candidate
-and requires human review of its draft PR; this checkpoint does not claim it merged.
-**Evidence used:** current code/tests, merged history through PR #140, the provider
-selection and accepted operational/licensing risks on #136, and issue #141 validation.
-**Current dependency:** issue #141 provider implementation and live evidence ->
-issue #132 final representative Gate A validation/disposition -> only then issue #133.
-Issue #130 remains the external-data integration roadmap owner.
+**Dated:** 2026-09-28
+**Reviewed merged base:** `main` at `82b25e86d1ec9407359e8ab2684df246519f9f92`
+(PR #142, human-merged 2026-09-28; #141 closed).
+**Evidence used:** current code/tests and merged history through PR #142, the owner
+selection and accepted operational/licensing risks on #136, and fresh #132 validation.
+**Current dependency:** merged #141 / PR #142 -> issue #132 final Gate A disposition
+accepted by a human, merged, and closure verified -> bounded #133 planning.
+Issue #130 remains the [external-data integration roadmap](EXTERNAL_DATA_INTEGRATION_PLAN.md)
+owner. #136 remains open despite its recorded owner decision: an administrative
+status mismatch, not an outstanding provider-selection decision.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
 **Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
-**Gate A Status:** **Gate A NOT CLEARED**; issue #132 remains open for final representative-universe disposition. Issue #141 Yahoo smoke: PASS (three symbols, 300 candles each); earlier Twelve Data smoke: FAIL.
+**Gate A Status:** **Gate A NOT CLEARED**; #132 remains open for human acceptance of
+the final disposition. Fresh Yahoo smoke on 2026-09-28: PASS (three symbols, exactly
+300 VALID CURRENT candles each); earlier Twelve Data smoke: FAIL. Proposed successful
+disposition is recorded in [final evidence](docs/GATE_A_FINAL_DISPOSITION.md). Delivery
+remains draft / **READY_FOR_HUMAN**; smoke PASS does not itself clear the gate.
   * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) requesting `AdjustmentPolicy.SPLIT_ADJUSTED`, reporting search verification, direct-fetch coverage, and conservative freshness separately, requiring full PASS on all representative symbols.
   * Strict daily OHLCV validation (`validate_daily_ohlcv`) enforcing monotonic UTC timestamps, numeric finiteness, strictly positive prices, non-negative volume, and OHLC invariants.
   * Conservative session and freshness diagnostics (`diagnose_equity_daily_freshness`) respecting static XIST regular-session template with explicit holiday/half-day limitations (Mon-Fri 10:00-18:10 Europe/Istanbul), avoiding false weekend/closed-market stale alerts.
@@ -27,22 +32,36 @@ is NOT CLEARED, so issue #133 is blocked by the dependency sequence above.
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
-- Issue #141 post-change full offline suite: **2,394 tests passing** (0 failed)
-  in 16.18s, project-local Windows venv, 2026-09-22. Pre-edit baseline on
-  `main@4e7d99d` was **2,287 passing** in 68.15s.
-- Focused Yahoo/bootstrap: **136 passed** in 0.75s. Existing provider/service/
-  CCXT/Twelve Data/Gate A/pipeline regression set: **495 passed** in 4.31s.
-  `python -m compileall -q app.py trade_tool` and `git diff --check` passed.
-- Live Yahoo smoke `--limit 300`: **PASS** on THYAO, ASELS, TUPRS, each with
-  exactly 300 valid CURRENT daily candles, 2026-09-22 at 09:31 UTC. The session
-  was open; latest daily candles may be forming. See
-  [recorded evidence](docs/GATE_A_YAHOO_FINANCE_LIVE_RESULT.md).
-- Protected data: `trades.json` SHA-256 =
-  `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
-  This file is protected by automation policy (`tools/automation/policy.json`); it must not change.
-- Execution mode: **paper trading only**. No real-money execution path exists; `live=False` is used in every construction site.
 
-## Issue #141 Yahoo Finance delivery candidate
+- Remeasured on 2026-09-28 in the isolated issue #132 branch from
+  `main@82b25e86d1ec9407359e8ab2684df246519f9f92`, project-local Windows
+  virtual environment, Python **3.13.15**, `yfinance==1.7.0`.
+- Pre-edit focused baseline: `.venv\Scripts\python.exe -m pytest -q
+  tests/test_yahoo_finance_provider.py tests/test_yahoo_finance_smoke.py
+  tests/test_market_data_bootstrap.py tests/test_gate_a_market_data.py`:
+  **188 passed in 7.55s**. Full baseline: `.venv\Scripts\python.exe -m pytest -q`:
+  **2,394 passed in 32.80s**; no failures or skips reported.
+- Measured post-documentation checks using the same commands: focused
+  **188 passed in 2.75s**; full **2,394 passed in 21.06s**; no failures or skips.
+  `.venv\Scripts\python.exe -m compileall -q app.py trade_tool` and
+  `git diff --check` passed (exit 0). Exact two-path scope and UTF-8/encoding checks
+  passed. Independent reviewer verdict and validation bound to the committed
+  publication SHA must be recorded in the draft PR before publication.
+- Fresh live Yahoo smoke `--limit 300`: **PASS**, exit 0, run started
+  `2026-09-28T13:10:36.6419842Z`. THYAO, ASELS, and TUPRS each returned exactly
+  300 VALID CURRENT daily candles. Session OPEN; latest daily bars may be forming.
+  See [final disposition evidence](docs/GATE_A_FINAL_DISPOSITION.md).
+- Protected worktree `trades.json` SHA-256 before and after baseline tests/live run:
+  `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
+  It matches the merged-main protected baseline and remains equal after post-edit
+  validation. Original-checkout `trades.json` and `trade_tool/streamlit_app.py`
+  before/after hashes are equal; preserved-edit hashes are recorded in the
+  [final evidence](docs/GATE_A_FINAL_DISPOSITION.md).
+  This file is protected by `tools/automation/policy.json`; it must not change.
+- Execution mode: **paper trading only**. No real-money execution path exists;
+  `live=False` is used in every construction site.
+
+## Issue #141 Yahoo Finance delivery (merged PR #142)
 
 - Optional direct dependency pin: `requirements-yahoo.txt` contains only
   `yfinance==1.7.0`; installed successfully in the project-local Windows venv.
@@ -64,9 +83,10 @@ is NOT CLEARED, so issue #133 is blocked by the dependency sequence above.
 - The live representative smoke passed for all three approved instruments.
   **Gate A NOT CLEARED**: #132 remains the next dependency and owns final
   representative-universe disposition; #133 remains blocked.
-- Mandatory human review applies to the dependency/provider assumptions; this
-  issue remains a draft PR. Unofficial-client/no-SLA/personal-research licensing
-  risks accepted on #136 and conservative session-calendar limits remain.
+- #141 is closed and PR #142 was human-merged. Final #132 disposition requires
+  human review and remains draft / READY_FOR_HUMAN. Unofficial-client/no-SLA/
+  personal-research assumptions accepted on #136 and conservative session-calendar
+  limits remain. #136 is still open administratively; this work does not close it.
 - No architecture conflict. Historical provider inventories in ARCHITECTURE.md
   and BUGS.md's runtime-dependency note predate this addition; those excluded
   files remain unchanged. This checkpoint records the current scope.
@@ -822,10 +842,12 @@ historical section are not current backlog declarations.
   calendar, no intraday equities, and no ETF/INDEX application support. The static
   weekday/session diagnostic used by Gate A is conservative daily diagnostics, not an
   authoritative exchange calendar.
-- Gate A final representative disposition remains pending under #132. The next
-  dependency after the issue #141 Yahoo implementation is issue #132 for final
-  representative validation/disposition. Gate A NOT CLEARED while #132 remains open.
-  Issue #133 may begin only after that gate clears; Phase 3A is NOT STARTED.
+- Merged #141 / PR #142 delivers the Yahoo adapter; fresh #132 representative
+  smoke is PASS. The [proposed final disposition](docs/GATE_A_FINAL_DISPOSITION.md)
+  remains subject to human acceptance and merge, followed by verified #132 closure.
+  Effective Gate A is NOT CLEARED and Phase 3A is NOT STARTED until all three occur.
+  Only then is #133 eligible for its own bounded planning; no Phase 3A work is
+  delivered here. #136 remains open despite the recorded owner decision.
 
 ## Codex repository-native planning and execution
 
