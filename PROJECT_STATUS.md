@@ -1,37 +1,79 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-09-28
-**Reviewed merged base:** `main` at `82b25e86d1ec9407359e8ab2684df246519f9f92`
-(PR #142, human-merged 2026-09-28; #141 closed).
-**Evidence used:** current code/tests and merged history through PR #142, the owner
-selection and accepted operational/licensing risks on #136, and fresh #132 validation.
-**Current dependency:** merged #141 / PR #142 -> issue #132 final Gate A disposition
-accepted by a human, merged, and closure verified -> bounded #133 planning.
+**Dated:** 2026-10-01
+**Reviewed merged base:** `main` at `aa1b41e0cff320328ad4ac9967947d28c68494c3`
+(PR #143, owner-accepted and merged 2026-09-28; #132 closed).
+**Evidence used:** current code/tests and merged history through PR #143, the owner
+selection and accepted operational/licensing risks on #136, and accepted #132 validation.
+**Current dependency:** accepted #132 / merged PR #143 -> #144 schema/protocol/mock
+foundation -> separately planned bounded SHADOW service and metadata/audit work under #133.
 Issue #130 remains the [external-data integration roadmap](EXTERNAL_DATA_INTEGRATION_PLAN.md)
 owner. #136 remains open despite its recorded owner decision: an administrative
 status mismatch, not an outstanding provider-selection decision.
 
 **Phase 2D Status:** FINAL CLOSED = YES (closed per issue #114 / PR #115). Another Phase 2D issue needed = NO.
 **Phase 2E Status:** FINAL CLOSED = YES (closed per issue #128 / PR #129, commit `8cc26905009183cdd1098945c5ac82b45c789b93`). Another Phase 2E issue needed = NO.
-**Gate A Status:** **Gate A NOT CLEARED**; #132 remains open for human acceptance of
-the final disposition. Fresh Yahoo smoke on 2026-09-28: PASS (three symbols, exactly
-300 VALID CURRENT candles each); earlier Twelve Data smoke: FAIL. Proposed successful
-disposition is recorded in [final evidence](docs/GATE_A_FINAL_DISPOSITION.md). Delivery
-remains draft / **READY_FOR_HUMAN**; smoke PASS does not itself clear the gate.
+**Gate A Status:** **CLEARED for the accepted bounded representative scope** by
+owner acceptance, PR #143 merge on 2026-09-28, and verified #132 closure. Yahoo smoke
+on 2026-09-28: PASS (THYAO, ASELS, TUPRS; exactly 300 VALID CURRENT candles each);
+earlier Twelve Data smoke: FAIL. The [final evidence](docs/GATE_A_FINAL_DISPOSITION.md)
+preserves the pre-acceptance observation. Acceptance does not establish universal
+coverage, reliability/SLA guarantees, or authoritative holiday/half-day calendars.
   * Implementation completed for offline-tested smoke test (`python -m trade_tool.market_data.smoke_test_twelve_data`) requesting `AdjustmentPolicy.SPLIT_ADJUSTED`, reporting search verification, direct-fetch coverage, and conservative freshness separately, requiring full PASS on all representative symbols.
   * Strict daily OHLCV validation (`validate_daily_ohlcv`) enforcing monotonic UTC timestamps, numeric finiteness, strictly positive prices, non-negative volume, and OHLC invariants.
   * Conservative session and freshness diagnostics (`diagnose_equity_daily_freshness`) respecting static XIST regular-session template with explicit holiday/half-day limitations (Mon-Fri 10:00-18:10 Europe/Istanbul), avoiding false weekend/closed-market stale alerts.
   * Provider health classification (`ProviderHealthStatus`) and safe error category mappings without secret leakage.
   * `.env.example` template added and manual validation guide documented (`docs/GATE_A_BIST_LIVE_VALIDATION.md`).
   * Live validation was performed on 2026-09-04: THYAO passed end to end with 30 valid, current, split-adjusted daily candles; ASELS and TUPRS search results were VERIFIED, but both daily fetches failed with `InstrumentNotFoundError`. The representative smoke result was FAIL; see `docs/GATE_A_BIST_LIVE_RESULT_2026-09-04.md`.
-  * That Twelve Data run validated one instrument path only; no exact plan or commercial cause is inferred. The separate Yahoo representative result below does not close #132.
+  * That historical Twelve Data run validated one instrument path only; no exact plan or commercial cause is inferred. The later Yahoo evidence was accepted through PR #143 and #132 is closed.
   * The secret was not stored. No equity execution occurred, and protected `trades.json` remained untouched.
-**Phase 3A Status:** NOT STARTED (tracked by issue #133). Safe to begin: NO. Gate A
-is NOT CLEARED, so issue #133 is blocked by the dependency sequence above.
+**Phase 3A Status:** IN PROGRESS (tracked by issue #133). Issue #144 supplies only
+the offline schema/protocol/mock foundation. Runtime SHADOW processing and full
+Phase 3A acceptance remain pending; no application AI mode is activated.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
+
+- Issue #144 pre-edit baseline on the reviewed merged base: decision models/audit/
+  hardening/stabilization/pipeline **120 passed in 1.31s**; full suite
+  **2,394 passed in 84.92s**. Post-change evidence is recorded below.
+- Execution mode: **paper trading only**. No real-money execution path exists.
+
+## Issue #144 Phase 3A foundation
+
+- Frozen version-1 requests carry canonical detached snapshot/plan JSON and SHA-256
+  fingerprints. Construction and deserialization reuse public decision model,
+  planned-audit, and authoritative replay validation; no baseline plan is replaced.
+- Frozen responses contain bounded observations, explicit request linkage and
+  provider/model/prompt identity, UTC timestamps, and optional known usage/cost.
+  Unknown usage stays absent. Strict keys, versions, finite JSON, and baseline
+  consistency are enforced before use.
+- Provider protocol and a deterministic keyless offline mock are available. The
+  mock reports INSUFFICIENT_DATA and has no trading authority or persistence.
+  DISABLED/SHADOW are vocabulary only; timeout input validation does not implement
+  deadline enforcement. Existing deterministic modules do not import the AI package.
+- Offline tests cover ordinary approved risk/allocation and empty cycles, final
+  audit/replay invariance, detached nested data, strict invalid data rejection,
+  response linkage and optional usage. Post-change validation with project-local
+  `.venv\Scripts\python.exe`: `-m pytest -q tests/test_ai_schemas.py
+  tests/test_ai_provider.py`: **85 passed in 0.29s**; `-m pytest -q
+  tests/test_decision_models.py tests/test_decision_audit.py
+  tests/test_decision_hardening.py tests/test_decision_stabilization.py
+  tests/test_decision_pipeline.py`: **120 passed in 1.10s**; `-m pytest -q`:
+  **2,479 passed in 22.98s**, no failures or skips. Compile, diff, encoding and
+  exact seven-path scope checks passed. Independent review and committed-SHA
+  validation remain publication gates, recorded in the PR handoff.
+- Protected `trades.json` SHA-256 remains
+  `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
+- Next dependency: separately reviewed SHADOW service and metadata/audit work
+  under #133. Runtime no-op/SHADOW modes, enforced timeouts/retries, visible failures,
+  latency/retry accounting, durable AI audit, application integration and full
+  acceptance are deferred. No vendor adapter, credentials or prompts are added.
+- Historical architecture stage/provider inventories and BUGS runtime-dependency
+  prose are dated mismatches, not contract changes; excluded files remain unchanged.
+
+## Historical issue #132 validation checkpoint (2026-09-28)
 
 - Remeasured on 2026-09-28 in the isolated issue #132 branch from
   `main@82b25e86d1ec9407359e8ab2684df246519f9f92`, project-local Windows
@@ -81,10 +123,9 @@ is NOT CLEARED, so issue #133 is blocked by the dependency sequence above.
 - This is composition and smoke support only; existing CLI/Streamlit callers,
   execution, deterministic controls, and persistence are unchanged.
 - The live representative smoke passed for all three approved instruments.
-  **Gate A NOT CLEARED**: #132 remains the next dependency and owns final
-  representative-universe disposition; #133 remains blocked.
-- #141 is closed and PR #142 was human-merged. Final #132 disposition requires
-  human review and remains draft / READY_FOR_HUMAN. Unofficial-client/no-SLA/
+  Gate A's bounded representative disposition was accepted through merged PR #143;
+  #132 is closed and #133 is in progress with the #144 foundation slice.
+- #141 is closed and PR #142 was human-merged. Unofficial-client/no-SLA/
   personal-research assumptions accepted on #136 and conservative session-calendar
   limits remain. #136 is still open administratively; this work does not close it.
 - No architecture conflict. Historical provider inventories in ARCHITECTURE.md
@@ -290,7 +331,7 @@ is NOT CLEARED, so issue #133 is blocked by the dependency sequence above.
 |----------|---------------|--------|------------|------------|--------|-------|
 | `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by the legacy CLI/Streamlit crypto paths |
 | `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section and explicit CLI equity-search mode compose their services via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
-| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit composition opt-in, keyless, max 5000 candles, no fallback; representative live smoke passed, Gate A NOT CLEARED |
+| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit composition opt-in, keyless, max 5000 candles, no fallback; representative live smoke passed and bounded Gate A disposition accepted |
 
 The Twelve Data adapter capability reaches the application through the Streamlit equity
 section (2A8C), which can select and scan equities, and through the CLI's
@@ -842,12 +883,12 @@ historical section are not current backlog declarations.
   calendar, no intraday equities, and no ETF/INDEX application support. The static
   weekday/session diagnostic used by Gate A is conservative daily diagnostics, not an
   authoritative exchange calendar.
-- Merged #141 / PR #142 delivers the Yahoo adapter; fresh #132 representative
-  smoke is PASS. The [proposed final disposition](docs/GATE_A_FINAL_DISPOSITION.md)
-  remains subject to human acceptance and merge, followed by verified #132 closure.
-  Effective Gate A is NOT CLEARED and Phase 3A is NOT STARTED until all three occur.
-  Only then is #133 eligible for its own bounded planning; no Phase 3A work is
-  delivered here. #136 remains open despite the recorded owner decision.
+- Merged #141 / PR #142 delivers the Yahoo adapter; #132 representative smoke is
+  PASS. The [final disposition](docs/GATE_A_FINAL_DISPOSITION.md) was accepted,
+  PR #143 merged and #132 closed on 2026-09-28. Gate A is cleared for that bounded
+  scope; Phase 3A is IN PROGRESS with #144's offline foundation. SHADOW service,
+  audit and integration remain separately planned under #133. #136 remains open
+  despite the recorded owner decision.
 
 ## Codex repository-native planning and execution
 
