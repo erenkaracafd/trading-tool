@@ -7,7 +7,7 @@ Before changing code:
 1. Read `ARCHITECTURE.md`.
 2. Read `BUGS.md`.
 3. Inspect `git status` and recent commits.
-4. Run the relevant tests; for phase-level changes run the full suite before declaring completion.
+4. Select and run validation under the testing policy in `AGENTS.md`; run the full suite when shared behavior or architecture can be affected, or an explicit issue/safety gate requires it.
 5. Reconcile documentation with actual git history. If a status line in a document is stale, do not treat it as more authoritative than completed commits and tests.
 
 `ARCHITECTURE.md` is the architectural contract. Do not silently violate it. If the requested task conflicts with it, stop and report the conflict rather than improvising.
@@ -30,6 +30,10 @@ Before changing code:
 - Do not hide failures with broad exception handling, silent fallbacks, or skipped tests.
 - Keep provider-specific behavior behind adapters.
 - Keep domain and trading logic independent of provider/vendor details.
+
+## Testing policy
+
+Follow the authoritative [testing policy in AGENTS.md](AGENTS.md#testing-policy): preserve the existing Phase 1/2 tests exactly; Phase 3+ new tests and validation must be minimal, behavior-focused, non-redundant, and justified by risk. Record the risk classification and validation rationale. Documentation/instruction-only changes use appropriate documentation/configuration checks. Full-suite execution follows the policy and explicit safety gates.
 
 ## Git discipline
 

@@ -19,6 +19,8 @@ Check:
 - existing tests were not weakened without an approved contract change;
 - git diff contains no secrets, generated junk, debug code, or accidental data changes.
 
+Follow the testing policy in AGENTS.md: preserve existing Phase 1/2 tests exactly; Phase 3+ new tests must be minimal, behavior-focused, non-redundant, and justified by actual risk, never historical test-density. Record low/medium/high risk, existing coverage reused, and validation rationale; use representative cases and parameterization for new tests. Documentation/instruction-only changes use appropriate documentation/configuration checks. Require full-suite evidence for shared behavior/architecture impact or an explicit issue/safety gate; otherwise select validation by risk and report checks not run. Do not weaken safety-critical trading boundaries.
+
 Run or inspect relevant tests when needed. For architecture-level/shared changes, require evidence from the full suite.
 
 Return exactly one verdict:

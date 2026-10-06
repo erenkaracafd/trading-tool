@@ -19,6 +19,10 @@ Parse `$ARGUMENTS` as exactly one positive issue number plus zero or one of each
 - Never implement directly on `main`. Use or create one issue-dedicated branch; reuse a matching branch rather than creating a duplicate.
 - Never use `git add .`, `git add -A`, or `git add --all`.
 
+## Testing policy
+
+Apply the authoritative [testing policy in AGENTS.md](../../../AGENTS.md#testing-policy). Preserve existing Phase 1/2 tests exactly; this policy authorizes no test cleanup. For Phase 3+, classify validation as low, medium, or high risk and record the behaviors/risks protected, existing coverage reused, minimum meaningful new tests, and exact validation commands. Avoid private-detail tests, redundant layers, and historical test-count targets; prefer representative cases and parameterization for new tests. Full-suite execution is required by shared behavior/architecture impact, justified high risk, or an explicit issue/safety gate, not by issue size or absent CI alone. Documentation/instruction-only changes use appropriate documentation/configuration checks. Report checks not run and retain older full-suite baselines as historical evidence only. Safety guarantees remain unchanged.
+
 ## Establish the contract and baseline
 
 1. Verify the current repository and GitHub authentication.
@@ -26,11 +30,11 @@ Parse `$ARGUMENTS` as exactly one positive issue number plus zero or one of each
 3. Read `AGENTS.md`, relevant `ARCHITECTURE.md` sections, and `BUGS.md`.
 4. Inspect the current branch, working-tree status, diff, and recent git history. Reconcile documentation with actual commits and tests.
 5. If the issue conflicts with the architecture or leaves a required product decision unresolved, stop and report the blocker.
-6. Run focused baseline tests. Run the full suite before editing when the issue affects shared behavior or architecture.
+6. Select and run baseline validation using the testing policy above. Run the full suite before editing when the issue affects shared behavior or architecture.
 
 ## Implement and validate
 
-1. Delegate the bounded implementation to `trading-implementer`, including the full contract, allowed paths, existing-work warning, and baseline evidence.
+1. Delegate the bounded implementation to `trading-implementer`, including the full contract, allowed paths, existing-work warning, risk classification, validation rationale, and baseline evidence.
 2. Inspect the actual diff and correct import artifacts, merged words, mojibake, malformed TOML, or encoding defects within issue scope.
 3. Run focused tests first and the full suite when required by impact or by the issue. Never weaken tests or hide failures.
 4. Run all issue-specific parse, compile, formatting, scope, secret/generated-junk, and protected-data checks. Record exact commands and results.
@@ -97,7 +101,7 @@ Before asking the merge guardian, prove all of the following from freshly fetche
 4. The remote changed-file set exactly equals the locally reviewed issue-owned changed-file set, and every changed path is issue-allowed. The remote commit set is expected and contains no extra commits. Reinspect the remote diff for secrets, credentials, generated junk, debug output, protected-data changes, or other unreviewed content.
 5. There are no unresolved review threads, change-requesting reviews, or blocking review comments. The independent local `trading-reviewer` verdict for this exact diff is `APPROVE`.
 6. Every issue-required focused test, full suite, compile, diff, scope, encoding, and protected-data/hash check has passed on `HEAD_SHA`. Do not substitute older or working-tree-only evidence.
-7. If required GitHub checks exist, all apply to `HEAD_SHA`, are complete, and succeeded; none may be pending, skipped when required, cancelled, timed out, neutral when success is required, or failed. If the repository has no configured CI checks, require and report the complete issue-specific local validation and full-suite evidence instead of inventing a CI result.
+7. If required GitHub checks exist, all apply to `HEAD_SHA`, are complete, and succeeded; none may be pending, skipped when required, cancelled, timed out, neutral when success is required, or failed. If the repository has no configured CI checks, require and report the complete issue-specific local validation and full-suite evidence when required by the testing policy or an explicit gate; record the rationale when no full suite is required instead of inventing a CI result.
 
 Any absent, stale, conflicting, or uncertain result is a failed gate. Stop with the exact evidence needed; never weaken or infer a pass.
 

@@ -19,6 +19,8 @@ While implementing:
 - do not weaken existing tests to make them pass;
 - preserve unrelated working-tree changes.
 
+Follow the testing policy in AGENTS.md: preserve existing Phase 1/2 tests exactly; Phase 3+ new tests must be minimal, behavior-focused, non-redundant, and justified by actual risk, never historical test-density. Record low/medium/high risk, existing coverage reused, and validation rationale; use representative cases and parameterization for new tests. Documentation/instruction-only changes use appropriate documentation/configuration checks. Require full-suite evidence for shared behavior/architecture impact or an explicit issue/safety gate; otherwise select validation by risk and report checks not run. Do not weaken safety-critical trading boundaries.
+
 After implementing:
 - run focused tests first;
 - run the full suite when shared behavior or architecture can be affected;
