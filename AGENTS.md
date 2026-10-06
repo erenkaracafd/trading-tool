@@ -22,6 +22,19 @@ Stop and report any conflict between the requested work and `ARCHITECTURE.md`; d
 - Do not hide failures with broad exception handling, silent fallbacks, or skipped tests.
 - Do not weaken or delete tests merely to make the suite pass unless the issue explicitly changes the tested contract.
 
+## Testing policy
+
+Phase 1-2 keep their existing heavy regression baseline. Phase 3+ uses the minimum meaningful tests required by actual risk, while retaining strict protection around safety-critical trading boundaries.
+
+- Preserve all existing Phase 1/2 tests as the established architectural and regression safety baseline. This policy does not authorize deleting, consolidating, rewriting, parameterizing, weakening, or otherwise cleaning up those tests; they remain valid regression coverage for the foundation.
+- Starting with Phase 3, new tests must be risk-based, minimal, behavior-focused, and non-redundant. Test count and historical test-density are not deliverables; behavioral confidence and protection of meaningful risks are the goals.
+- A new test should normally protect a new externally observable behavior or contract, a meaningful regression risk, a critical failure mode, trading/risk/execution integrity, an external provider/data boundary, or persistence/audit/replay correctness.
+- Avoid testing private implementation details or internal helper structure unless that structure is itself an intentional contract. Avoid duplicating behavior across unit, integration, characterization, and acceptance layers without a concrete risk-based reason. Prefer representative cases and parameterization for new tests over many nearly identical edge-case tests.
+- Classify Phase 3+ validation effort by risk before implementation: low risk requires focused tests for changed behavior; medium risk requires focused feature/subsystem tests plus directly affected boundaries; high risk, especially decision/risk/execution/persistence/replay/audit changes, requires broader regression coverage and full-suite validation when justified.
+- Full-suite execution is risk-triggered, not automatic for every small Phase 3+ change. Run the full suite when shared behavior or architecture can be affected, or an explicit issue or safety-critical repository gate requires it. Documentation/instruction-only changes require appropriate diff, scope, link, encoding, and configuration checks rather than application tests.
+- Record the risk classification, validation rationale, exact checks/results, and any checks not run. Do not present an older full-suite baseline as newly measured evidence.
+- Never reduce safety guarantees around paper-trading authority, decision determinism, risk controls, execution boundaries, replay/audit integrity, or protected persisted state.
+
 ## Git and publication discipline
 
 - Never implement directly on `main`.

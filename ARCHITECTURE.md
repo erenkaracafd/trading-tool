@@ -23,7 +23,7 @@ Before modifying the project:
 1. Read this file.
 2. Read `BUGS.md`.
 3. Inspect `git status` and recent commits.
-4. Run the complete test suite.
+4. Select and run baseline validation under the testing policy in `AGENTS.md`; Phase 3+ full-suite execution is risk-triggered.
 5. Confirm the exact approved phase.
 6. Inspect only the modules relevant to that phase.
 7. Do not implement later phases.
@@ -1794,6 +1794,8 @@ Never show AI opinion as if it were executed action.
 
 ## 33. Testing Contract
 
+Apply the phase-aware [testing policy in AGENTS.md](AGENTS.md#testing-policy): preserve the existing Phase 1/2 regression baseline and use minimal, meaningful, risk-based tests for Phase 3+. Safety-critical boundaries retain strict protection.
+
 Core tests must not require:
 
 * Live Binance.
@@ -1804,7 +1806,7 @@ Core tests must not require:
 * Streamlit server.
 * Real `trades.json`.
 
-Future required categories:
+Risk areas to assess for affected behavior (not a per-issue test checklist):
 
 ### Market-data tests
 
@@ -1840,7 +1842,7 @@ Future required categories:
 * Cost metadata.
 * Secret safety.
 
-Every behavior-changing phase requires before/after characterization.
+Every behavior-changing phase requires before/after behavioral evidence. For Phase 3+, reuse relevant regression coverage and add characterization only for a concrete risk not already protected.
 
 ---
 
@@ -1851,15 +1853,15 @@ Every mini-phase:
 ```text
 1. Confirm clean Git state.
 2. Confirm expected checkpoint.
-3. Run baseline tests.
+3. Select and run risk-appropriate baseline validation (AGENTS.md testing policy).
 4. Read only relevant architecture/bug sections plus affected code.
 5. Define exact allowed files.
 6. Implement one bounded scope.
 7. Run focused tests.
 8. Fix focused failures.
-9. Run the full suite once implementation is stable.
-10. Run coverage.
-11. Run compile/import checks.
+9. Run the full suite when required by risk, shared behavior/architecture impact, or an explicit issue/safety gate.
+10. Run coverage only when it answers a concrete risk question or is explicitly required; test count is not a goal.
+11. Run applicable compile/import or documentation/configuration checks.
 12. Review diff.
 13. Confirm real state files remain unchanged where relevant.
 14. Produce a final report.
@@ -1903,7 +1905,7 @@ Before editing:
 * Read this document.
 * Read relevant sections of `BUGS.md`.
 * Inspect repository and Git.
-* Run baseline tests.
+* Run risk-appropriate baseline validation under the testing policy in `AGENTS.md`.
 * State exact phase.
 * State exact files allowed to change.
 * Stop on scope discrepancy.
