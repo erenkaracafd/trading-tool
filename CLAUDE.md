@@ -1,57 +1,91 @@
 # Claude Code Project Instructions
 
-## Source of truth
+Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. Direction: provider-agnostic, multi-market analysis and decision platform.
 
-Before changing code:
+## Tech stack
 
-1. Read `ARCHITECTURE.md`.
-2. Read `BUGS.md`.
-3. Inspect `git status` and recent commits.
-4. Select and run validation under the testing policy in `AGENTS.md`; run the full suite when shared behavior or architecture can be affected, or an explicit issue/safety gate requires it.
-5. Reconcile documentation with actual git history. If a status line in a document is stale, do not treat it as more authoritative than completed commits and tests.
+- Python 3 in the project-local `.venv` (currently 3.13). No build or packaging step: no `pyproject.toml`, `setup.py` or pytest config.
+- Runtime dependencies have no requirements file: numpy, pandas, ccxt (core); requests (sentiment, Twelve Data); streamlit, plotly (dashboard only).
+- `requirements-dev.txt`: pytest, pytest-cov. `requirements-yahoo.txt`: pinned yfinance (optional, imported lazily).
 
-`ARCHITECTURE.md` is the architectural contract. Do not silently violate it. If the requested task conflicts with it, stop and report the conflict rather than improvising.
+## Layout
 
-## Project state
+- `app.py`: single entry point; CLI under `python`, web dashboard under `streamlit run`.
+- `trade_tool/`: the package.
+  - `cli.py`, `streamlit_app.py`: terminal mode (flags, unattended loop) and the dashboard.
+  - `config.py`: strategy defaults, crypto watchlist, timeframes, `trades.json` path.
+  - `indicators.py`, `signals.py`: RSI/MACD/SMA and LONG/SHORT signals, decided on closed candles only.
+  - `scanner.py`, `pipeline.py`: candidate ranking and the scan → signal → decision → paper-trade flow.
+  - `sentiment.py`: Fear & Greed + headline keywords; can only veto entries.
+  - `risk/`: deterministic risk engine (ATR sizing, portfolio caps, precision; ALLOW/REDUCE/BLOCK).
+  - `decision/`: deterministic decision engine, its models, append-only JSONL audit.
+  - `execution.py`, `stops.py`, `models.py`, `locking.py`: paper executor, PnL/stop math, records, file locks.
+  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions; adapters in `providers/`; two live smoke-test modules.
+  - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
+  - `reporting.py`, `display.py`: end-of-day report/export and console output.
+  - `ai/`: Phase 3A offline foundation (schemas, provider contract, mock); not imported by the app.
+- `tests/`: flat pytest suite with `conftest.py`.
+- `docs/`: Gate A live-validation guide and evidence.
+- `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
+- `.agents/`, `.codex/`, `tools/automation/`: Codex skills/agents and the old orchestrator; that automation is no longer used.
+
+## Commands (PowerShell, repo root; POSIX venv: `.venv/bin/python`)
+
+- Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install numpy pandas ccxt requests streamlit plotly -r requirements-dev.txt -r requirements-yahoo.txt`.
+- Dashboard: `.venv\Scripts\python.exe -m streamlit run app.py`.
+- CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`.
+- `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive).
+- Tests: `.venv\Scripts\python.exe -m pytest -q` (full suite); focused: append `tests/<file>.py`.
+- Live smoke tests (network), run with the venv Python: `-m trade_tool.market_data.smoke_test_yahoo_finance` (keyless), `-m trade_tool.market_data.smoke_test_twelve_data` (needs `TWELVE_DATA_API_KEY`).
+- No build step. Always use the `.venv` interpreter.
+
+## Secrets and environment
+
+- `TWELVE_DATA_API_KEY`: needed for the app's equity features; Yahoo is selected only explicitly (by its smoke test). `CRYPTOPANIC_API_TOKEN`: optional news headlines.
+- Code reads process environment variables only; nothing loads `.env`. Never commit secrets (`.env`, `.streamlit/secrets.toml` are gitignored).
+
+## Critical files
+
+- `ARCHITECTURE.md`: architectural contract and roadmap.
+- `PROJECT_STATUS.md`: latest phase status and measured test baseline.
+- `BUGS.md`: characterized behaviors and bug dispositions.
+- `EXTERNAL_DATA_INTEGRATION_PLAN.md`: external-data gates and secret rules. `PHASE_2A0_DESIGN.md`: multi-market data contract.
+- `AGENTS.md`: Codex instructions; its testing policy is authoritative here too.
+- `trades.json`: protected paper-trading state. Tests must not change it; never commit or overwrite local paper-state changes.
+- Runtime, gitignored: `storage/decision_audit.jsonl` (append-only audit), `trades.json.lock`, `watchlist.json`.
+
+## Before changing code
+
+1. Read `ARCHITECTURE.md` and `BUGS.md`; inspect `git status` and recent commits.
+2. Select validation under the testing policy in `AGENTS.md`; run the full suite when shared behavior or architecture can be affected, or an explicit issue/safety gate requires it.
+3. Reconcile documentation with git history: a stale status line is never more authoritative than completed commits and tests.
+
+`ARCHITECTURE.md` is the architectural contract. Do not silently violate it; if a task conflicts with it, stop and report the conflict rather than improvising.
+
+## Project rules
 
 - Paper trading only unless an explicitly approved future phase changes this.
-- Core direction: provider-agnostic, multi-market analysis and decision platform.
 - AI must not bypass deterministic risk, accounting, persistence, or execution controls.
 - Do not implement later roadmap phases unless the task explicitly approves them.
 - Preserve compatibility unless the task explicitly authorizes a breaking change.
-
-## Working style
-
-- Make the smallest coherent change that satisfies the approved task.
-- Do not perform unrelated refactors, cleanup, renames, formatting sweeps, or dependency upgrades.
-- Inspect only the modules needed for the task, then expand scope only when evidence requires it.
-- Add or update tests for behavior changes and bug fixes.
-- Never weaken or delete a test merely to make the suite pass unless the task explicitly changes the tested contract.
+- Keep provider-specific behavior behind adapters; keep domain and trading logic independent of provider/vendor details.
+- Make the smallest coherent change; no unrelated refactors, cleanup, renames, formatting sweeps, or dependency upgrades.
+- Inspect only the modules the task needs; expand scope only when evidence requires it.
+- Add or update tests for behavior changes and bug fixes. Never weaken or delete a test merely to make the suite pass unless the task explicitly changes the tested contract.
 - Do not hide failures with broad exception handling, silent fallbacks, or skipped tests.
-- Keep provider-specific behavior behind adapters.
-- Keep domain and trading logic independent of provider/vendor details.
 
 ## Testing policy
 
-Follow the authoritative [testing policy in AGENTS.md](AGENTS.md#testing-policy): preserve the existing Phase 1/2 tests exactly; Phase 3+ new tests and validation must be minimal, behavior-focused, non-redundant, and justified by risk. Record the risk classification and validation rationale. Documentation/instruction-only changes use appropriate documentation/configuration checks. Full-suite execution follows the policy and explicit safety gates.
+Follow the authoritative [testing policy in AGENTS.md](AGENTS.md#testing-policy): preserve the existing Phase 1/2 tests exactly; Phase 3+ tests and validation must be minimal, behavior-focused, non-redundant, and justified by risk. Record the risk classification and validation rationale. Documentation/instruction-only changes use documentation/configuration checks. Full-suite execution follows the policy and explicit safety gates.
 
 ## Git discipline
 
-- Never commit directly to `main` for implementation work.
-- One GitHub issue should map to one focused implementation branch/PR unless the issue itself explicitly defines multiple inseparable steps.
-- Before committing, inspect `git diff` and `git status` for unrelated user changes.
-- Do not overwrite or revert unrelated local changes.
+- Never commit directly to `main` for implementation work. One GitHub issue maps to one focused branch/PR unless the issue explicitly defines inseparable steps.
+- Before committing, inspect `git diff` and `git status` for unrelated user changes; do not overwrite or revert them.
 - Use descriptive commit messages tied to the task/phase.
 
 ## Completion contract
 
-A coding task is complete only when all of the following are true:
-
-- requested behavior is implemented;
-- relevant tests pass;
-- the full suite is run when the change can affect shared architecture or behavior;
-- no unrelated changes are included;
-- architectural constraints are still satisfied;
-- a concise completion report states changed files, tests run/results, remaining risks, and any documentation mismatch discovered.
+A coding task is complete only when: requested behavior is implemented; relevant tests pass; the full suite is run when the change can affect shared architecture or behavior; no unrelated changes are included; architectural constraints are still satisfied; and a concise completion report states changed files, tests run/results, remaining risks, and any documentation mismatch discovered.
 
 For tasks started through `/work-issue`, follow that skill's workflow exactly.
