@@ -483,8 +483,8 @@ class TestPipelineCalls:
         args = mock_rs.call_args[0]
         assert args[0] == list(WATCHLIST)
         assert args[1] == "1h"
-        from trade_tool.config import DEFAULT_LIMIT
-        assert args[2] == DEFAULT_LIMIT
+        from trade_tool.config import CRYPTO_DEFAULT_LIMIT
+        assert args[2] == CRYPTO_DEFAULT_LIMIT  # 1H strategy needs 800+ closed BTC candles
         # The config passed to run_scan is derived from the hashed immutable
         # key (Phase 2B3, issue #44): a fresh instance carrying exactly the
         # seven signal-affecting fields of the sidebar cfg — never the live
@@ -1153,7 +1153,7 @@ class TestScanCacheKeying:
         return _run_with_mocks(st, go, **overrides)
 
     def test_hashed_key_in_cache_args_and_no_underscore_cfg(self):
-        from trade_tool.config import DEFAULT_LIMIT, WATCHLIST
+        from trade_tool.config import CRYPTO_DEFAULT_LIMIT, WATCHLIST
         from trade_tool.streamlit_app import ScanConfigKey
 
         fake = _RecordingCacheData()
@@ -1168,7 +1168,7 @@ class TestScanCacheKeying:
         by_name = dict(hashed)
         assert by_name["symbols"] == tuple(WATCHLIST)
         assert by_name["timeframe"] == "1h"
-        assert by_name["limit"] == DEFAULT_LIMIT
+        assert by_name["limit"] == CRYPTO_DEFAULT_LIMIT
         assert by_name["scan_key"] == ScanConfigKey.from_config(mocks["cfg"])
 
     def test_run_scan_receives_config_matching_the_hashed_key(self):
@@ -1232,7 +1232,7 @@ class TestScanCacheKeying:
         assert st2.session_state["sentiment_analyzer"].cfg is mocks2["cfg"]
 
     def test_timeframe_watchlist_and_limit_remain_hashed(self):
-        from trade_tool.config import DEFAULT_LIMIT, WATCHLIST
+        from trade_tool.config import CRYPTO_DEFAULT_LIMIT, WATCHLIST
 
         fake = _RecordingCacheData()
         with patch("trade_tool.streamlit_app.datetime", _FrozenClock()):
@@ -1251,7 +1251,7 @@ class TestScanCacheKeying:
         for call in fake.calls:
             by_name = dict(call["hashed"])
             assert by_name["symbols"] == tuple(WATCHLIST)
-            assert by_name["limit"] == DEFAULT_LIMIT
+            assert by_name["limit"] == CRYPTO_DEFAULT_LIMIT
 
     def test_api_key_never_enters_the_scan_cache_key(self):
         fake = _RecordingCacheData()
@@ -2626,7 +2626,7 @@ class TestStreamlitUnifiedDailyAnalysis:
         scanned = mocks["run_instrument_scan"].call_args.args[0]
         assert len(scanned) == 100
         warning_texts = [c[0][0] for c in st.warning.call_args_list]
-        assert any("Scan universe is bounded at 100 instruments; 2 instrument(s) were excluded" in t for t in warning_texts)
+        assert any("Scan universe is bounded at 100 instruments; 3 instrument(s) were excluded" in t for t in warning_texts)
         assert len(store.load()) == 95
 
 

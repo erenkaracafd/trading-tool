@@ -323,6 +323,8 @@ class TestSequentialPortfolioContext:
             max_risk_per_trade_pct=1.0,  # $50 risk per trade
             max_portfolio_risk_pct=1.5,  # $75 max total portfolio risk
             atr_stop_multiplier=2.0,
+            max_gross_exposure_pct=100.0,  # unleveraged (margin == notional)
+            max_directional_exposure_pct=75.0,
         )
         engine = RiskEngine(risk_cfg)
 
@@ -880,9 +882,9 @@ class TestDefaultRiskConfigConsistency:
         from trade_tool.cli import run_cli
 
         default_cfg = RiskConfig()
-        assert default_cfg.max_directional_exposure_pct == 75.0
-        assert default_cfg.max_gross_exposure_pct == 100.0
-        assert default_cfg.max_daily_loss_pct == 3.0
+        assert default_cfg.max_directional_exposure_pct == 150.0
+        assert default_cfg.max_gross_exposure_pct == 150.0
+        assert default_cfg.max_daily_loss_pct == 5.0
         assert default_cfg.max_risk_per_trade_pct == 1.0
 
 

@@ -109,15 +109,19 @@ def _check_risk_finite_float(val: Any, name: str, min_val: Optional[float] = 0.0
 
 @dataclass(frozen=True)
 class StopLevels:
-    """Deterministic stop-loss and take-profit levels for a trade setup."""
+    """Deterministic stop-loss and (optional) take-profit levels for a trade setup.
+
+    The four take-profit fields are all None when no fixed take-profit is
+    configured (positions then exit by stop or trailing stop only).
+    """
     entry_price: float
     stop_loss_price: float
-    take_profit_price: float
+    take_profit_price: Optional[float]
     stop_distance: float
-    take_profit_distance: float
-    risk_reward_ratio: float
+    take_profit_distance: Optional[float]
+    risk_reward_ratio: Optional[float]
     stop_distance_pct: float
-    take_profit_pct: float
+    take_profit_pct: Optional[float]
     clamped_min: bool = False
     clamped_max: bool = False
 
@@ -125,14 +129,22 @@ class StopLevels:
         for name, val in [
             ("entry_price", self.entry_price),
             ("stop_loss_price", self.stop_loss_price),
-            ("take_profit_price", self.take_profit_price),
             ("stop_distance", self.stop_distance),
-            ("take_profit_distance", self.take_profit_distance),
-            ("risk_reward_ratio", self.risk_reward_ratio),
             ("stop_distance_pct", self.stop_distance_pct),
-            ("take_profit_pct", self.take_profit_pct),
         ]:
             _check_risk_finite_float(val, name, min_val=0.0)
+        tp_fields = [
+            ("take_profit_price", self.take_profit_price),
+            ("take_profit_distance", self.take_profit_distance),
+            ("risk_reward_ratio", self.risk_reward_ratio),
+            ("take_profit_pct", self.take_profit_pct),
+        ]
+        missing = [name for name, val in tp_fields if val is None]
+        if missing and len(missing) != len(tp_fields):
+            raise ValueError(f"take-profit fields must be all set or all None; missing {missing}")
+        for name, val in tp_fields:
+            if val is not None:
+                _check_risk_finite_float(val, name, min_val=0.0)
         if not isinstance(self.clamped_min, bool):
             raise ValueError(f"clamped_min must be bool, got {self.clamped_min!r}")
         if not isinstance(self.clamped_max, bool):
@@ -162,15 +174,19 @@ class StopLevels:
         clamped_max = d.get("clamped_max", False)
         if not isinstance(clamped_max, bool):
             raise ValueError(f"clamped_max must be a bool, got {clamped_max!r}")
+        def _optional(name: str) -> Optional[float]:
+            val = d.get(name)
+            return None if val is None else _check_risk_finite_float(val, name)
+
         return cls(
             entry_price=_check_risk_finite_float(d.get("entry_price"), "entry_price"),
             stop_loss_price=_check_risk_finite_float(d.get("stop_loss_price"), "stop_loss_price"),
-            take_profit_price=_check_risk_finite_float(d.get("take_profit_price"), "take_profit_price"),
+            take_profit_price=_optional("take_profit_price"),
             stop_distance=_check_risk_finite_float(d.get("stop_distance"), "stop_distance"),
-            take_profit_distance=_check_risk_finite_float(d.get("take_profit_distance"), "take_profit_distance"),
-            risk_reward_ratio=_check_risk_finite_float(d.get("risk_reward_ratio"), "risk_reward_ratio"),
+            take_profit_distance=_optional("take_profit_distance"),
+            risk_reward_ratio=_optional("risk_reward_ratio"),
             stop_distance_pct=_check_risk_finite_float(d.get("stop_distance_pct"), "stop_distance_pct"),
-            take_profit_pct=_check_risk_finite_float(d.get("take_profit_pct"), "take_profit_pct"),
+            take_profit_pct=_optional("take_profit_pct"),
             clamped_min=clamped_min,
             clamped_max=clamped_max,
         )
@@ -313,6 +329,10 @@ class PortfolioRiskState:
     gross_exposure: float
     net_exposure: float
     active_position_count: int
+    # Realized loss today as % of start-of-day equity (0.0 on a realized gain
+    # or without a baseline). This is what the daily loss kill switch checks;
+    # daily_loss_pct stays the mark-to-market figure for display.
+    daily_realized_loss_pct: float = 0.0
 
     def __post_init__(self) -> None:
         for name, val in [
@@ -322,6 +342,7 @@ class PortfolioRiskState:
             ("open_risk_amount", self.open_risk_amount),
             ("open_risk_pct", self.open_risk_pct),
             ("daily_loss_pct", self.daily_loss_pct),
+            ("daily_realized_loss_pct", self.daily_realized_loss_pct),
             ("long_exposure", self.long_exposure),
             ("short_exposure", self.short_exposure),
             ("gross_exposure", self.gross_exposure),
@@ -358,4 +379,5 @@ class PortfolioRiskState:
             "gross_exposure": self.gross_exposure,
             "net_exposure": self.net_exposure,
             "active_position_count": self.active_position_count,
+            "daily_realized_loss_pct": self.daily_realized_loss_pct,
         }

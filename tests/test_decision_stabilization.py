@@ -356,7 +356,14 @@ class TestPlannerVsRuntimeReconciliation:
         cfg = StrategyConfig(max_concurrent_positions=2, allocation_per_trade=2000.0)
         audit_store = DecisionAuditStore(str(audit_file))
 
-        real_risk_engine = RiskEngine(RiskConfig(max_risk_per_trade_pct=1.0, atr_stop_multiplier=2.0))
+        real_risk_engine = RiskEngine(RiskConfig(
+            max_risk_per_trade_pct=1.0,
+            atr_stop_multiplier=2.0,
+            # Phase 2D scenario: unleveraged (margin == notional), 10% stop cap
+            max_stop_distance_pct=10.0,
+            max_gross_exposure_pct=100.0,
+            max_directional_exposure_pct=75.0,
+        ))
         executor = TradeExecutor(cfg=cfg, storage_path=str(trades_file))
         executor.portfolio = Portfolio(cash=10000.0)
 
@@ -455,14 +462,16 @@ class TestPlannerVsRuntimeReconciliation:
 # ===========================================================================
 
 class TestNetExternalCashflow:
-    def test_net_external_cashflow_affects_planner_daily_loss(self):
-        """Non-zero external cashflow alters the daily baseline and changes daily loss calculation."""
+    def test_planner_kill_switch_counts_realized_loss_not_drawdown_or_cashflow(self):
+        """Phase 1 daily kill switch counts REALIZED losses only: an unrealized
+        drawdown does not block, a realized loss over the limit does, and an
+        external withdrawal never offsets a realized trading loss."""
         portfolio = Portfolio(cash=960.0)
         risk_cfg = RiskConfig(max_daily_loss_pct=3.0, max_risk_per_trade_pct=1.0)
         risk_engine = RiskEngine(risk_cfg)
         df = _make_scored_df(long_entry=True)
 
-        # Baseline is 1000. Current equity is 960 (40 loss = 4.0% loss > 3.0% limit)
+        # Baseline is 1000. Current equity is 960 (4.0% drawdown, limit 3.0%)
         raw_cands = DecisionEngine.extract_candidates({"BTC/USDT": df}, portfolio)
         cands = tuple(
             DecisionCandidate(
@@ -482,8 +491,8 @@ class TestNetExternalCashflow:
         )
 
 
-        # 1. Without external cashflow: blocked by daily loss
-        plan_no_cf = DecisionEngine.plan_decisions(
+        # 1. Unrealized drawdown only: allowed
+        plan_drawdown = DecisionEngine.plan_decisions(
             cands,
             portfolio,
             risk_engine=risk_engine,
@@ -491,10 +500,23 @@ class TestNetExternalCashflow:
             starting_day_equity=1000.0,
             net_external_cashflow_today=0.0,
         )
-        assert plan_no_cf.decisions[0].approved is False
-        assert RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value in plan_no_cf.decisions[0].record.reasons
+        assert plan_drawdown.decisions[0].approved is True
+        assert plan_drawdown.decisions[0].sizing_result.decision == RiskDecision.ALLOW
 
-        # 2. With external cashflow = -50 (withdrawal): adjusted baseline = 950. Current equity = 960 (profitable today)
+        # 2. Realized loss of 40 today (4.0% > 3.0%): blocked
+        plan_realized = DecisionEngine.plan_decisions(
+            cands,
+            portfolio,
+            risk_engine=risk_engine,
+            current_prices={"BTC/USDT": 100.0},
+            starting_day_equity=1000.0,
+            net_external_cashflow_today=0.0,
+            realized_pnl_today=-40.0,
+        )
+        assert plan_realized.decisions[0].approved is False
+        assert RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value in plan_realized.decisions[0].record.reasons
+
+        # 3. A withdrawal of 50 does not offset the realized loss: still blocked
         plan_with_cf = DecisionEngine.plan_decisions(
             cands,
             portfolio,
@@ -502,9 +524,10 @@ class TestNetExternalCashflow:
             current_prices={"BTC/USDT": 100.0},
             starting_day_equity=1000.0,
             net_external_cashflow_today=-50.0,
+            realized_pnl_today=-40.0,
         )
-        assert plan_with_cf.decisions[0].approved is True
-        assert plan_with_cf.decisions[0].sizing_result.decision == RiskDecision.ALLOW
+        assert plan_with_cf.decisions[0].approved is False
+        assert RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value in plan_with_cf.decisions[0].record.reasons
 
     def test_net_external_cashflow_passed_to_executor_and_recorded_in_snapshot(self, tmp_path):
         trades_file = tmp_path / "trades.json"

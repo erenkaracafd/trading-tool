@@ -9,7 +9,12 @@ import pandas as pd
 
 from trade_tool.config import StrategyConfig
 from trade_tool.execution import TradeExecutor
-from trade_tool.reporting import eod_report_to_markdown, generate_eod_report
+from trade_tool.reporting import (
+    compute_phase1_scorecard,
+    eod_report_to_markdown,
+    generate_eod_report,
+    phase1_scorecard_to_markdown,
+)
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
 
 
@@ -25,6 +30,13 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
         fng_txt = (f"{fng['value']} ({fng['classification']})" if fng.get("value") is not None
                    else f"unavailable ({fng.get('error', 'unknown error')})")
         print(f"Global Fear & Greed Index: {fng_txt}")
+    regimes = {
+        str(get_confirmed_row(df).get("btc_regime"))
+        for df in data.values()
+        if "btc_regime" in df.columns and len(df) >= 2
+    }
+    if regimes:
+        print(f"BTC regime (last closed candle): {', '.join(sorted(regimes))}")
     print("=" * 112)
     header = f"{'Symbol':<10}{'Price':>12}{'RSI':>8}{'MACD':>10}{'Position':>10}{'Sentiment':>12}{'Signal':>26}"
     print(header)
@@ -68,9 +80,12 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
         else:
             risk_val_str = "N/A (Missing stop metadata)"
             risk_pct_str = "N/A"
-        gross_margin = sum(p.margin for p in executor.portfolio.active_positions.values())
+        # Gross exposure is position notional (margin x leverage)
+        gross_notional = sum(
+            p.margin * getattr(p, "leverage", 1.0) for p in executor.portfolio.active_positions.values()
+        )
         print(f"Open Stop Risk: {risk_val_str} ({risk_pct_str})   "
-              f"Gross Exposure: ${gross_margin:,.2f} ({(gross_margin / max(total_value, 1e-9)) * 100.0:.1f}%)")
+              f"Gross Exposure: ${gross_notional:,.2f} ({(gross_notional / max(total_value, 1e-9)) * 100.0:.1f}%)")
     last_attempt = getattr(executor, "last_entry_attempt", None)
     from trade_tool.models import EntryAttemptResult
     if isinstance(last_attempt, EntryAttemptResult) and not last_attempt.executed:
@@ -167,3 +182,5 @@ def print_eod_report_to_console(executor: TradeExecutor, data: dict[str, pd.Data
     report = generate_eod_report(executor.trade_log, data, cfg)
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()} if data else {}
     print(eod_report_to_markdown(report, executor.portfolio, live_prices, cfg))
+    print()
+    print(phase1_scorecard_to_markdown(compute_phase1_scorecard(executor.trade_log, cfg.initial_cash)))

@@ -13,11 +13,13 @@ from typing import Callable
 import pandas as pd
 
 from trade_tool.config import (
+    CRYPTO_DEFAULT_LIMIT,
     DEFAULT_LIMIT,
     STORAGE_PATH,
     SUPPORTED_TIMEFRAMES,
     WATCHLIST,
     StrategyConfig,
+    TREND_BREAKOUT,
     sentiment_label,
 )
 from trade_tool.display import decision_plan_to_dataframe, print_radar_summary
@@ -30,9 +32,11 @@ from trade_tool.market_data.service import DEFAULT_ROUTE_POLICY, MarketDataServi
 from trade_tool.pipeline import evaluate_and_trade_all, run_instrument_scan, run_scan
 from trade_tool.reporting import (
     ReportScope,
+    compute_phase1_scorecard,
     eod_report_to_csv,
     eod_report_to_markdown,
     generate_report,
+    phase1_scorecard_to_markdown,
     utc_day_window,
 )
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
@@ -203,7 +207,9 @@ def run_streamlit_app() -> None:
     cfg.max_concurrent_positions = st.sidebar.number_input("Max Concurrent Positions", min_value=1, max_value=len(WATCHLIST),
                                                              value=cfg.max_concurrent_positions, step=1)
     cfg.allocation_per_trade = st.sidebar.number_input("Margin per Trade ($)", min_value=10.0, max_value=cfg.initial_cash,
-                                                         value=cfg.allocation_per_trade, step=10.0)
+                                                         value=cfg.allocation_per_trade, step=10.0,
+                                                         help="Legacy fixed margin, used only without the risk engine. "
+                                                              "Risk-engine entries are sized by risk per trade.")
 
     st.sidebar.markdown("---")
     st.sidebar.subheader("🛡️ Risk Engine (Phase 2D)")
@@ -221,7 +227,8 @@ def run_streamlit_app() -> None:
         "ATR Stop Multiplier", min_value=0.5, max_value=10.0, value=default_risk_cfg.atr_stop_multiplier, step=0.1
     )
     risk_tp_multiplier = st.sidebar.number_input(
-        "Take-Profit Multiplier (x Risk)", min_value=1.0, max_value=10.0, value=default_risk_cfg.take_profit_risk_multiplier, step=0.1
+        "Take-Profit Multiplier (x Risk)", min_value=1.0, max_value=10.0, value=default_risk_cfg.take_profit_risk_multiplier, step=0.1,
+        help="Leave empty for no fixed take-profit (Phase 1 default: exits by stop / trailing stop).",
     )
     risk_max_daily_loss_pct = st.sidebar.number_input(
         "Max Daily Loss (% Equity)", min_value=0.5, max_value=50.0, value=default_risk_cfg.max_daily_loss_pct, step=0.5
@@ -236,16 +243,8 @@ def run_streamlit_app() -> None:
         "Max Directional Exposure (% Equity)", min_value=10.0, max_value=200.0, value=default_risk_cfg.max_directional_exposure_pct, step=5.0
     )
 
-    alloc = getattr(cfg, "allocation_per_trade", None)
-    max_alloc = (
-        float(alloc)
-        if isinstance(alloc, (int, float))
-        and not isinstance(alloc, bool)
-        and math.isfinite(alloc)
-        and alloc > 0
-        else None
-    )
-
+    # Phase 1: risk-engine entries are sized by risk per trade and bounded by
+    # the gross / directional / open-risk caps, not by "Margin per Trade".
     risk_cfg = RiskConfig(
         max_risk_per_trade_pct=risk_max_per_trade_pct,
         atr_stop_multiplier=risk_atr_multiplier,
@@ -254,7 +253,7 @@ def run_streamlit_app() -> None:
         max_portfolio_risk_pct=risk_max_portfolio_risk_pct,
         max_gross_exposure_pct=risk_max_gross_exposure_pct,
         max_directional_exposure_pct=risk_max_directional_exposure_pct,
-        max_allocation_per_trade=max_alloc,
+        max_allocation_per_trade=None,
     )
     risk_engine = RiskEngine(risk_cfg)
 
@@ -266,10 +265,12 @@ def run_streamlit_app() -> None:
 
     st.sidebar.markdown("---")
     st.sidebar.caption(
-        "LONG: price > SMA200, RSI oversold & turning up, MACD crosses up — blocked if sentiment < "
-        "-threshold. Exit on RSI overbought or MACD cross down.\n\n"
-        "SHORT: price < SMA200, RSI overbought & turning down, MACD crosses down — blocked if sentiment > "
-        "+threshold. Exit on RSI oversold or MACD cross up.\n\n"
+        "Crypto 1H trend breakout. LONG: BTC regime BULL (BTC close > EMA400 and EMA100 > EMA400), "
+        "close above the prior 20-candle high, close > EMA200, ADX14 > 20.\n\n"
+        "SHORT: BTC regime BEAR (BTC close < EMA400 and EMA100 < EMA400), close below the prior "
+        "20-candle low, close < EMA200, ADX14 > 20. Neutral regime: no new positions.\n\n"
+        "Stop 2x ATR14 (0.5-8% of price), no fixed take-profit, 2.5x ATR14 trailing stop from the "
+        "best price since entry. Sentiment veto is off by default (score is logged only).\n\n"
         "All decisions evaluate ONLY on confirmed closed candles to prevent repainting."
     )
 
@@ -283,7 +284,7 @@ def run_streamlit_app() -> None:
 
     st.title("📡 Trade Tool — Multi-Asset Long/Short Radar & Portfolio Manager")
     st.caption(f"Data source: Binance (public API via ccxt) · scanning {len(WATCHLIST)} symbols · {timeframe} · "
-               f"decisions confirmed on closed candles only · long & short enabled · sentiment-filtered entries")
+               f"decisions confirmed on closed candles only · long & short enabled · BTC trend regime filter")
 
     # --- Persistent executor & sentiment analyzer (loaded once per session) --
     if "executor" not in st.session_state:
@@ -328,7 +329,7 @@ def run_streamlit_app() -> None:
     scan_symbols = tuple(dict.fromkeys(list(WATCHLIST) + active_syms))
 
     scan_result = _scan(
-        scan_symbols, timeframe, DEFAULT_LIMIT,
+        scan_symbols, timeframe, CRYPTO_DEFAULT_LIMIT,
         ScanConfigKey.from_config(cfg),
         _get_market_data_service(),
     )
@@ -372,6 +373,7 @@ def run_streamlit_app() -> None:
         risk_engine=risk_engine,
         timeframe=timeframe,
         freshness_by_symbol=freshness_by_symbol,
+        trailing_stop=TREND_BREAKOUT,
     )
     print_radar_summary(data, errors, executor, sentiment_data, fng)  # also log to terminal
 
@@ -433,6 +435,7 @@ def run_streamlit_app() -> None:
         current_prices=live_prices,
         open_positions_risk=risk_inputs,
         starting_day_equity=executor.risk_runtime.starting_day_equity,
+        realized_pnl_today=float(executor.realized_pnl_today()),
     )
     with st.expander("🛡️ Portfolio Risk & Exposure State", expanded=True):
         rcol1, rcol2, rcol3, rcol4 = st.columns(4)
@@ -446,6 +449,11 @@ def run_streamlit_app() -> None:
         rcol3.metric("Daily Loss", daily_loss_str, delta=daily_pnl_delta)
         gross_delta = f"Net ${p_risk_state.net_exposure:,.2f}" if p_risk_state.valuation_complete else None
         rcol4.metric("Gross Exposure", f"${p_risk_state.gross_exposure:,.2f}", delta=gross_delta)
+        st.caption(
+            f"Daily kill switch (realized losses only): {float(p_risk_state.daily_realized_loss_pct):.2f}% "
+            f"of start-of-day equity, limit {risk_cfg.max_daily_loss_pct:.2f}%. "
+            "Gross exposure is position notional (margin x leverage)."
+        )
 
 
     # --- Live Radar Scanner Table --------------------------------------------
@@ -536,6 +544,7 @@ def run_streamlit_app() -> None:
                 "Side": pos.position_side,
                 "Amount": round(pos.amount, 6),
                 "Margin ($)": round(pos.margin, 2),
+                "Notional ($)": round(pos.margin * float(getattr(pos, "leverage", 1.0)), 2),
                 "Entry Price": round(pos.entry_price, 2),
                 "Current Price": round(current_price, 2) if mark_available else "N/A",
                 "Stop Loss": sl_str,
@@ -695,6 +704,9 @@ def run_streamlit_app() -> None:
     st.caption("A rule-based, direction-aware post-mortem for every position in the selected scope — what worked, "
                "what didn't, and why. Bounded windows are half-open [start, end) in UTC; a position closing at or "
                "after the window end is shown OPEN at the boundary, never with future results.")
+
+    # Phase 1 pass/fail criteria are defined on the whole paper run
+    st.markdown(phase1_scorecard_to_markdown(compute_phase1_scorecard(executor.trade_log, cfg.initial_cash)))
 
     report_session_started_at = st.session_state.report_session_started_at
 

@@ -643,6 +643,7 @@ REPLAY_POSITION_KNOWN_KEYS: frozenset[str] = frozenset({
     "take_profit_price",
     "risk_pct",
     "risk_decision",
+    "leverage",
 })
 
 
@@ -652,7 +653,7 @@ def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> FrozenReplayPosition
     Authoritative Replay Position Schema:
     - Required fields: symbol, position_side, amount, entry_price, margin, position_id, entry_time.
     - Optional fields: stop_loss_price, take_profit_price, risk_pct, risk_decision,
-      entry_rsi, entry_macd, entry_sma200, entry_sentiment_score.
+      entry_rsi, entry_macd, entry_sma200, entry_sentiment_score, leverage (default 1.0).
     - Rejects missing required keys and unknown keys.
     - If present, stop_loss_price and take_profit_price must be strictly positive finite numbers (> 0).
     - Returns an immutable FrozenReplayPosition.
@@ -694,6 +695,7 @@ def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> FrozenReplayPosition
 
     risk_pct = _check_finite_float(pos_d.get("risk_pct"), "risk_pct", min_val=0.0, allow_none=True)
     risk_decision = _check_non_empty_str(pos_d.get("risk_decision"), "risk_decision", allow_none=True)
+    leverage = _check_finite_float(pos_d.get("leverage", 1.0), "position leverage", min_val=1e-12)
 
     return FrozenReplayPosition(
         symbol=symbol,  # type: ignore[arg-type]
@@ -711,6 +713,7 @@ def _position_from_replay_dict(pos_d: Mapping[str, Any]) -> FrozenReplayPosition
         take_profit_price=take_profit_price,
         risk_pct=risk_pct,
         risk_decision=risk_decision,
+        leverage=leverage,
     )
 
 
@@ -738,6 +741,7 @@ def _copy_position(pos: PositionRecord) -> FrozenReplayPosition:
         take_profit_price=tp,
         risk_pct=float(pos.risk_pct) if pos.risk_pct is not None else None,
         risk_decision=str(pos.risk_decision) if pos.risk_decision is not None else None,
+        leverage=float(getattr(pos, "leverage", 1.0)),
     )
 
 
@@ -760,6 +764,9 @@ class DecisionReplaySnapshot:
     starting_day_equity: Optional[float] = None
     net_external_cashflow_today: float = 0.0
     schema_version: int = CURRENT_SCHEMA_VERSION
+    # Realized PnL of positions closed earlier on the same UTC day (daily
+    # realized-loss kill switch input). None in snapshots that predate it.
+    realized_pnl_today: Optional[float] = None
 
     def __post_init__(self) -> None:
         from trade_tool.config import StrategyConfig
@@ -826,6 +833,8 @@ class DecisionReplaySnapshot:
         if self.starting_day_equity is not None:
             _check_finite_float(self.starting_day_equity, "starting_day_equity", min_val=0.0)
         _check_finite_float(self.net_external_cashflow_today, "net_external_cashflow_today")
+        if self.realized_pnl_today is not None:
+            _check_finite_float(self.realized_pnl_today, "realized_pnl_today")
         if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version != CURRENT_SCHEMA_VERSION:
             raise ValueError(f"Unsupported schema_version: {self.schema_version!r} (expected {CURRENT_SCHEMA_VERSION})")
 
@@ -846,6 +855,11 @@ class DecisionReplaySnapshot:
             "risk_config": dict(self.risk_config) if self.risk_config is not None else None,
             "starting_day_equity": self.starting_day_equity,
             "net_external_cashflow_today": self.net_external_cashflow_today,
+            **(
+                {"realized_pnl_today": self.realized_pnl_today}
+                if self.realized_pnl_today is not None
+                else {}
+            ),
         }
 
     def replay_plan(self) -> DecisionPlan:
@@ -873,6 +887,7 @@ class DecisionReplaySnapshot:
             net_external_cashflow_today=self.net_external_cashflow_today,
             now=eval_now,
             cycle_id=self.cycle_id,
+            realized_pnl_today=self.realized_pnl_today,
         )
 
     @classmethod
@@ -925,6 +940,7 @@ class DecisionReplaySnapshot:
 
         starting_day_equity = _check_finite_float(d.get("starting_day_equity"), "starting_day_equity", min_val=0.0, allow_none=True)
         net_cashflow = _check_finite_float(d.get("net_external_cashflow_today", 0.0), "net_external_cashflow_today")
+        realized_pnl_today = _check_finite_float(d.get("realized_pnl_today"), "realized_pnl_today", allow_none=True)
         cycle_id = _check_non_empty_str(d.get("cycle_id"), "cycle_id", allow_none=True)
         timestamp = _check_non_empty_str(d.get("timestamp"), "timestamp", allow_none=True)
 
@@ -939,6 +955,7 @@ class DecisionReplaySnapshot:
             starting_day_equity=starting_day_equity,
             net_external_cashflow_today=net_cashflow,  # type: ignore[arg-type]
             schema_version=version_raw,
+            realized_pnl_today=realized_pnl_today,
         )
 
 

@@ -31,6 +31,12 @@ from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
 from trade_tool.stops import calculate_close_proceeds, check_position_stop_trigger
 
 
+def _margin_leverage_for(risk_engine: Any, symbol: str, asset_class: Any) -> float:
+    """Margin leverage the risk engine applies to a new position (1.0 when it has none)."""
+    leverage_for = getattr(risk_engine, "margin_leverage_for", None)
+    return float(leverage_for(symbol, asset_class)) if callable(leverage_for) else 1.0
+
+
 def _resolve_canonical_identity(symbol: str) -> tuple[Optional[str], Optional[AssetClass]]:
     """Determine authoritative canonical_id and asset_class from symbol string."""
     if symbol.startswith(("CRYPTO:", "EQUITY:", "ETF:", "INDEX:")):
@@ -320,17 +326,22 @@ class DecisionEngine:
         asset_class: Optional[Any] = None,
         now: Optional[datetime] = None,
         cycle_id: Optional[str] = None,
+        realized_pnl_today: Optional[float] = None,
     ) -> DecisionPlan:
         """Evaluate sorted candidates against portfolio constraints and risk engine.
 
         Maintains a working portfolio projection across candidates so that
         exits free capacity and earlier approved entries consume cash/slots.
+        Planned exits also add their realized PnL to ``realized_pnl_today``
+        before later entries meet the daily realized-loss kill switch.
         Pre-execution approved decisions are assigned DecisionOutcome.APPROVED.
         """
         sorted_candidates = cls.sort_candidates(candidates)
         working_cash = float(portfolio.cash)
         working_positions = dict(portfolio.active_positions)
         working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
+        # Realized PnL today (USDT), including exits planned earlier in this cycle
+        working_realized_pnl = float(realized_pnl_today) if realized_pnl_today is not None else 0.0
 
         max_concurrent = int(cfg.max_concurrent_positions) if cfg is not None else 4
         allocation_per_trade = float(cfg.allocation_per_trade) if cfg is not None else 1000.0
@@ -352,9 +363,11 @@ class DecisionEngine:
                     exit_price = cand.signal_price
 
                     pnl_pct, proceeds = calculate_close_proceeds(
-                        pos.position_side, pos.entry_price, exit_price, pos.amount, pos.margin
+                        pos.position_side, pos.entry_price, exit_price, pos.amount, pos.margin,
+                        leverage=getattr(pos, "leverage", 1.0),
                     )
                     working_cash += proceeds
+                    working_realized_pnl += proceeds - pos.margin
                     del working_positions[cand.symbol]
                     working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
 
@@ -508,6 +521,7 @@ class DecisionEngine:
                     starting_day_equity=starting_day_equity,
                     net_external_cashflow_today=net_external_cashflow_today,
                     asset_class=cand_asset_class,
+                    realized_pnl_today=working_realized_pnl,
                 )
 
                 if (
@@ -574,6 +588,7 @@ class DecisionEngine:
                         entry_sma200=cand.metadata.get("sma200", cand.signal_price),
                         stop_loss_price=sl,
                         take_profit_price=tp,
+                        leverage=_margin_leverage_for(risk_engine, cand.symbol, cand_asset_class),
                     )
                     working_portfolio = Portfolio(cash=working_cash, active_positions=working_positions)
             else:

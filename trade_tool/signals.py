@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
-from trade_tool.config import VALID_SIDES, StrategyConfig
+from trade_tool.config import TREND_BREAKOUT, VALID_SIDES, StrategyConfig, TrendBreakoutConfig
+from trade_tool.indicators import TechnicalIndicators
 
+import numpy as np
 import pandas as pd
 
 
@@ -152,7 +154,126 @@ class SignalGenerator:
             raise ValueError(f"Unknown position side: {current_side!r}. Must be one of {VALID_SIDES}.")
 
         color, reason = cls.STATUS_STYLES[label]
+        if row.get("strategy_id") == TREND_BREAKOUT_STRATEGY_ID:
+            reason = _trend_breakout_reason(label, row, reason)
         return {"action": action, "label": label, "color": color, "reason": reason}
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 crypto strategy: 1H trend breakout gated by the BTC regime
+# ---------------------------------------------------------------------------
+
+TREND_BREAKOUT_STRATEGY_ID = "TREND_BREAKOUT_1H"
+
+REGIME_BULL = "BULL"
+REGIME_BEAR = "BEAR"
+REGIME_NEUTRAL = "NEUTRAL"
+REGIME_WARMUP = "WARMUP"                # not enough closed BTC candles yet
+REGIME_UNAVAILABLE = "UNAVAILABLE"      # no closed BTC candle for this time (or BTC fetch failed)
+REGIME_TIMEFRAME_OFF = "TIMEFRAME_OFF"  # strategy is defined for one timeframe only
+
+
+def compute_btc_regime(btc_df: pd.DataFrame,
+                       params: TrendBreakoutConfig = TREND_BREAKOUT) -> pd.Series:
+    """BTC regime for every CLOSED candle of a freshly polled BTC frame.
+
+    The last row of a polled frame is the still-forming candle, so it is
+    dropped: another symbol's confirmed candle can only ever be matched with
+    a BTC candle that has already closed (no lookahead).
+    """
+    closed = btc_df.iloc[:-1]
+    close = closed["close"]
+    fast = close.ewm(span=params.regime_fast_ema, adjust=False).mean()
+    slow = close.ewm(span=params.regime_slow_ema, adjust=False).mean()
+
+    regime = pd.Series(REGIME_NEUTRAL, index=closed.index, dtype=object)
+    regime[(close > slow) & (fast > slow)] = REGIME_BULL
+    regime[(close < slow) & (fast < slow)] = REGIME_BEAR
+    ready = np.arange(1, len(closed) + 1) >= params.regime_min_history_bars
+    regime[~ready] = REGIME_WARMUP
+    return regime
+
+
+class TrendBreakoutSignalGenerator:
+    """Phase 1 crypto strategy (see ``TrendBreakoutConfig``).
+
+    Every condition uses the signal candle and earlier candles only: the
+    breakout levels are shifted by one candle and the BTC regime comes from
+    closed BTC candles. There are no exit signals; positions leave through
+    the ATR stop or the ATR trailing stop.
+    """
+
+    def __init__(self, params: TrendBreakoutConfig = TREND_BREAKOUT):
+        self.params = params
+
+    def generate(self, df: pd.DataFrame,
+                 regime: Union[pd.Series, str, None]) -> pd.DataFrame:
+        """Add the breakout columns and the four entry/exit flags.
+
+        ``regime`` is a per-candle Series from ``compute_btc_regime``, a single
+        regime label for every row, or None when BTC data is unavailable.
+        Anything other than BULL/BEAR on the signal candle blocks entries.
+        """
+        p = self.params
+        out = df.copy()
+        out["ema_trend"] = TechnicalIndicators.ema(out, period=p.trend_ema_period)
+        out["adx"] = TechnicalIndicators.adx(out, period=p.adx_period)
+        out["breakout_high"] = TechnicalIndicators.prior_high(out, window=p.breakout_lookback)
+        out["breakout_low"] = TechnicalIndicators.prior_low(out, window=p.breakout_lookback)
+
+        if regime is None:
+            aligned = pd.Series(REGIME_UNAVAILABLE, index=out.index, dtype=object)
+        elif isinstance(regime, str):
+            aligned = pd.Series(regime, index=out.index, dtype=object)
+        else:
+            aligned = regime.reindex(out.index).astype(object).where(
+                lambda s: s.notna(), REGIME_UNAVAILABLE
+            )
+        out["btc_regime"] = aligned
+
+        ready = pd.Series(np.arange(1, len(out) + 1) >= p.min_history_bars, index=out.index)
+        trending = out["adx"] > p.adx_threshold
+        out["long_entry"] = (
+            (aligned == REGIME_BULL)
+            & (out["close"] > out["breakout_high"])
+            & (out["close"] > out["ema_trend"])
+            & trending
+            & ready
+        )
+        out["short_entry"] = (
+            (aligned == REGIME_BEAR)
+            & (out["close"] < out["breakout_low"])
+            & (out["close"] < out["ema_trend"])
+            & trending
+            & ready
+        )
+        out["long_exit"] = False
+        out["short_exit"] = False
+        out["strategy_id"] = TREND_BREAKOUT_STRATEGY_ID
+        return out
+
+
+def _trend_breakout_reason(label: str, row: pd.Series, default: str) -> str:
+    p = TREND_BREAKOUT
+    regime = row.get("btc_regime", REGIME_UNAVAILABLE)
+    if label == "LONG ENTRY":
+        return (f"BTC regime BULL; close broke above the previous {p.breakout_lookback}-candle high, "
+                f"above EMA{p.trend_ema_period}, ADX{p.adx_period} > {p.adx_threshold:g}.")
+    if label == "SHORT ENTRY":
+        return (f"BTC regime BEAR; close broke below the previous {p.breakout_lookback}-candle low, "
+                f"below EMA{p.trend_ema_period}, ADX{p.adx_period} > {p.adx_threshold:g}.")
+    if label in ("HOLDING LONG", "HOLDING SHORT"):
+        return ("Position open; it exits only through the ATR stop or the "
+                f"{p.trailing_atr_multiplier:g}x ATR trailing stop (no fixed take-profit).")
+    if label == "NEUTRAL":
+        if regime in (REGIME_BULL, REGIME_BEAR):
+            return f"BTC regime {regime}; no breakout entry on this candle."
+        if regime == REGIME_NEUTRAL:
+            return "BTC regime NEUTRAL — no new positions."
+        if regime == REGIME_TIMEFRAME_OFF:
+            return f"The Phase 1 strategy trades {p.timeframe} candles only — entries are off on this timeframe."
+        return f"BTC regime unavailable ({regime}) — new entries are blocked."
+    return default
 
 
 def get_confirmed_row(df: pd.DataFrame) -> pd.Series:

@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import math
 import os
 import time
 
 
 from trade_tool.config import (
+    CRYPTO_DEFAULT_LIMIT,
     DEFAULT_LIMIT,
     DEFAULT_TIMEFRAME,
     STORAGE_PATH,
     SUPPORTED_TIMEFRAMES,
+    TREND_BREAKOUT,
     WATCHLIST,
     StrategyConfig,
 )
@@ -114,7 +115,7 @@ def _check_equity_conflicts(
         conflicts.append("--symbols")
     if args.timeframe != DEFAULT_TIMEFRAME:
         conflicts.append("--timeframe")
-    if args.limit != DEFAULT_LIMIT:
+    if args.limit is not None and args.limit != DEFAULT_LIMIT:
         conflicts.append("--limit")
     if conflicts:
         parser.error(
@@ -479,7 +480,7 @@ def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Name
     data, errors = run_instrument_scan(
         all_instruments,
         timeframe=Timeframe("1d"),
-        limit=args.limit,
+        limit=args.limit if args.limit is not None else DEFAULT_LIMIT,
         cfg=cfg,
         service=service,
     )
@@ -576,6 +577,7 @@ def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) 
         current_prices=live_prices if live_prices else None,
         open_positions_risk=risk_inputs,
         starting_day_equity=executor.risk_runtime.starting_day_equity,
+        realized_pnl_today=executor.realized_pnl_today(),
     )
 
     print("=" * 60)
@@ -604,6 +606,10 @@ def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) 
     else:
         daily_pnl_str = f"${state.daily_pnl:,.2f}" if state.daily_pnl is not None else "N/A (No start-of-day baseline)"
         print(f"Daily P/L:            {daily_pnl_str} ({state.daily_loss_pct:.2f}% loss)")
+    print(
+        f"Realized P/L Today:   ${state.daily_realized_pnl:,.2f} "
+        f"({state.daily_realized_loss_pct:.2f}% realized loss; daily kill switch input)"
+    )
     print(f"Valuation Complete:   {'YES' if state.valuation_complete else 'NO (Missing Prices)'}")
     print(f"Risk Data Complete:   {'YES' if state.open_risk_complete else 'NO'}")
     if executor.portfolio.active_positions:
@@ -626,7 +632,16 @@ def run_cli() -> None:
     parser = argparse.ArgumentParser(description="Trade Tool — multi-asset long/short terminal mode")
     parser.add_argument("--symbols", nargs="+", default=WATCHLIST, help="Symbols to scan")
     parser.add_argument("--timeframe", default=DEFAULT_TIMEFRAME, choices=SUPPORTED_TIMEFRAMES)
-    parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help=(
+            f"Candles per symbol (default {CRYPTO_DEFAULT_LIMIT} for crypto scans: the 1H strategy "
+            f"needs {TREND_BREAKOUT.regime_min_history_bars} closed BTC candles; "
+            f"{DEFAULT_LIMIT} for daily scans)"
+        ),
+    )
     parser.add_argument("--loop", action="store_true", help="Keep polling every 60s (run unattended)")
     parser.add_argument("--report", action="store_true", help="Print the End-of-Day report from trades.json and exit")
     parser.add_argument("--reset", action="store_true", help="Reset the simulated portfolio and exit")
@@ -658,7 +673,7 @@ def run_cli() -> None:
         "--risk-tp-multiplier",
         type=float,
         default=default_risk_cfg.take_profit_risk_multiplier,
-        help=f"Take-profit risk multiplier (default {default_risk_cfg.take_profit_risk_multiplier})",
+        help="Optional fixed take-profit at N x stop distance (default: none; exits by stop / trailing stop)",
     )
     parser.add_argument(
         "--risk-max-portfolio-risk-pct",
@@ -754,16 +769,9 @@ def run_cli() -> None:
     executor = TradeExecutor(cfg, storage_path=STORAGE_PATH, live=False)
     analyzer = SentimentAnalyzer(cfg)
 
-    alloc = getattr(cfg, "allocation_per_trade", None)
-    max_alloc = (
-        float(alloc)
-        if isinstance(alloc, (int, float))
-        and not isinstance(alloc, bool)
-        and math.isfinite(alloc)
-        and alloc > 0
-        else None
-    )
-
+    # Phase 1: positions are sized by risk (1% per trade) and bounded by the
+    # gross / directional / open-risk caps, not by the legacy fixed
+    # allocation_per_trade margin (which only applies without a risk engine).
     risk_cfg = RiskConfig(
         max_risk_per_trade_pct=args.risk_max_per_trade_pct,
         max_daily_loss_pct=args.risk_max_daily_loss_pct,
@@ -772,7 +780,7 @@ def run_cli() -> None:
         max_portfolio_risk_pct=args.risk_max_portfolio_risk_pct,
         max_gross_exposure_pct=args.risk_max_gross_exposure_pct,
         max_directional_exposure_pct=args.risk_max_directional_exposure_pct,
-        max_allocation_per_trade=max_alloc,
+        max_allocation_per_trade=None,
     )
     risk_engine = RiskEngine(risk_cfg)
 
@@ -790,9 +798,11 @@ def run_cli() -> None:
         route_policy=DEFAULT_ROUTE_POLICY,
     )
 
+    limit = args.limit if args.limit is not None else CRYPTO_DEFAULT_LIMIT
+
     if args.report:
         try:
-            data, errors = run_scan(args.symbols, args.timeframe, args.limit,
+            data, errors = run_scan(args.symbols, args.timeframe, limit,
                                     cfg, service=service)
             for sym, err in errors.items():
                 print(f"WARNING: could not refresh {sym} for lookahead analysis: {err}")
@@ -807,7 +817,7 @@ def run_cli() -> None:
         try:
             active_syms = list(executor.portfolio.active_positions.keys())
             scan_universe = list(dict.fromkeys(list(args.symbols) + active_syms))
-            data, errors = run_scan(scan_universe, args.timeframe, args.limit,
+            data, errors = run_scan(scan_universe, args.timeframe, limit,
                                     cfg, service=service)
             from trade_tool.market_data.freshness import classify_crypto_freshness
 
@@ -833,6 +843,7 @@ def run_cli() -> None:
                 risk_engine=risk_engine,
                 timeframe=args.timeframe,
                 freshness_by_symbol=freshness_by_symbol,
+                trailing_stop=TREND_BREAKOUT,
             )
 
             for sym, is_fresh in freshness_by_symbol.items():

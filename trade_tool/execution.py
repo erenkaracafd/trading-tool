@@ -41,8 +41,24 @@ from trade_tool.locking import FileLock
 from trade_tool.stops import (
     calculate_close_proceeds,
     calculate_position_pnl_pct,
+    calculate_trailing_stop,
     check_position_stop_trigger,
+    ratchet_stop,
 )
+
+
+def _parse_utc_timestamp(value) -> Optional[datetime]:
+    """Aware UTC datetime from a persisted ISO timestamp (naive values are UTC)."""
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _is_valid_id(value) -> bool:
@@ -286,6 +302,84 @@ class TradeExecutor:
         """Unrealized PnL percentage for a single position given a current polled price."""
         return calculate_position_pnl_pct(position_side, entry_price, current_price)
 
+    def realized_pnl_today(self, now: Optional[datetime] = None) -> float:
+        """Realized PnL (USDT) of positions closed on the current UTC day.
+
+        The daily loss kill switch counts realized losses only.
+        """
+        with FileLock(self.lock_path):
+            self._sync_disk_state_if_modified()
+            return self._realized_pnl_today_locked(now)
+
+    def _realized_pnl_today_locked(self, now: Optional[datetime] = None) -> float:
+        day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d")
+        total = 0.0
+        for t in self.trade_log:
+            if t.side != "CLOSE" or t.pnl_pct is None or t.entry_price is None:
+                continue
+            closed_at = _parse_utc_timestamp(t.timestamp)
+            if closed_at is None or closed_at.strftime("%Y-%m-%d") != day:
+                continue
+            total += (float(t.pnl_pct) / 100.0) * float(t.amount) * float(t.entry_price)
+        return total
+
+    def update_trailing_stops(
+        self,
+        data: dict[str, pd.DataFrame],
+        atr_multiplier: float,
+        timeframe: str,
+    ) -> dict[str, tuple[float, float]]:
+        """Ratchet open positions' dynamic stops to the ATR trailing level.
+
+        LONG: highest high since entry - ``atr_multiplier`` x ATR; SHORT: lowest
+        low since entry + ``atr_multiplier`` x ATR. Only CLOSED candles are
+        used (the last row of a polled frame is still forming) and ATR is the
+        last closed candle's. A stop only ever tightens. Positions without a
+        dynamic stop (legacy percentage stops) are left alone.
+
+        Returns ``{symbol: (old_stop, new_stop)}`` for every stop that moved.
+        """
+        candle = pd.Timedelta(timeframe)
+        updates: dict[str, tuple[float, float]] = {}
+        with FileLock(self.lock_path):
+            self._sync_disk_state_if_modified()
+            for symbol, pos in self.portfolio.active_positions.items():
+                if pos.stop_loss_price is None:
+                    continue
+                df = data.get(symbol)
+                if df is None or len(df) < 2 or "atr" not in df.columns:
+                    continue
+                closed = df.iloc[:-1]
+                if not isinstance(closed.index, pd.DatetimeIndex):
+                    continue
+                entry_at = _parse_utc_timestamp(pos.entry_time)
+                if entry_at is None:
+                    continue
+                index = closed.index if closed.index.tz is not None else closed.index.tz_localize("UTC")
+                # Candles that close after the entry moment: the entry candle onward.
+                since_entry = closed[index > pd.Timestamp(entry_at) - candle]
+                if since_entry.empty:
+                    continue
+
+                atr = float(closed["atr"].iloc[-1])
+                if pos.position_side == "LONG":
+                    extreme = max(float(since_entry["high"].max()), float(pos.entry_price))
+                else:
+                    extreme = min(float(since_entry["low"].min()), float(pos.entry_price))
+                candidate = calculate_trailing_stop(pos.position_side, extreme, atr, atr_multiplier)
+                if candidate is None:
+                    continue
+                new_stop = ratchet_stop(pos.position_side, float(pos.stop_loss_price), candidate)
+                if new_stop != pos.stop_loss_price:
+                    updates[symbol] = (float(pos.stop_loss_price), new_stop)
+                    pos.stop_loss_price = new_stop
+            if updates:
+                self._save()
+        mode = "LIVE" if self.live else "PAPER"
+        for symbol, (old, new) in updates.items():
+            print(f"[{mode}] Trailing stop {symbol}: {old:.6g} -> {new:.6g}")
+        return updates
+
 
 
     def _snapshot_indicators(self, row: pd.Series) -> dict:
@@ -377,6 +471,7 @@ class TradeExecutor:
             risk_pct: Optional[float] = None
             risk_decision: Optional[str] = None
             sizing_result = None
+            leverage = 1.0
 
             if risk_engine is not None:
                 atr_val = row.get("atr")
@@ -427,6 +522,7 @@ class TradeExecutor:
                     starting_day_equity=active_baseline,
                     net_external_cashflow_today=net_external_cashflow_today,
                     asset_class=asset_class,
+                    realized_pnl_today=self._realized_pnl_today_locked(),
                 )
 
                 if (
@@ -450,6 +546,8 @@ class TradeExecutor:
 
                 margin = sizing_result.margin
                 coin_amount = sizing_result.amount
+                leverage_for = getattr(risk_engine, "margin_leverage_for", None)
+                leverage = float(leverage_for(symbol, asset_class)) if callable(leverage_for) else 1.0
                 if sizing_result.stop_levels is not None:
                     stop_loss_price = sizing_result.stop_levels.stop_loss_price
                     take_profit_price = sizing_result.stop_levels.take_profit_price
@@ -491,6 +589,7 @@ class TradeExecutor:
                 take_profit_price=take_profit_price,
                 risk_pct=risk_pct,
                 risk_decision=risk_decision,
+                leverage=leverage,
             )
 
             trade = TradeRecord(
@@ -547,7 +646,8 @@ class TradeExecutor:
                 return None
 
             pnl_pct, proceeds = calculate_close_proceeds(
-                position.position_side, position.entry_price, price, position.amount, position.margin
+                position.position_side, position.entry_price, price, position.amount, position.margin,
+                leverage=position.leverage,
             )
             ind = self._snapshot_indicators(row)
 
