@@ -28,17 +28,19 @@ Issue argument: `$ARGUMENTS`
 
 Apply the authoritative [testing policy in AGENTS.md](../../../AGENTS.md#testing-policy). Preserve existing Phase 1/2 tests exactly; this policy authorizes no test cleanup. For Phase 3+, classify validation as low, medium, or high risk and record the behaviors/risks protected, existing coverage reused, minimum meaningful new tests, and exact validation commands. Avoid private-detail tests, redundant layers, and historical test-count targets; prefer representative cases and parameterization for new tests. Full-suite execution is required by shared behavior/architecture impact, justified high risk, or an explicit issue/safety gate, not by issue size or absent CI alone. Documentation/instruction-only changes use appropriate documentation/configuration checks. Report checks not run and retain older full-suite baselines as historical evidence only. Safety guarantees remain unchanged.
 
+GitHub runs the full suite on every pull request to `main` and every push to `main` (`.github/workflows/tests.yml`). Two of those runs are full-suite evidence: the green run on the `main` commit the branch starts from (the baseline before editing) and the green run on the pull request's head commit (afterwards). No other GitHub run counts; without the run you need, run the full suite locally.
+
 ## Implementation
 
-1. Select and run baseline validation using the testing policy above. For shared/architectural changes, run the full suite before editing.
+1. Select and run baseline validation using the testing policy above. For shared/architectural changes, the baseline before editing is the green GitHub run on the `main` commit the branch starts from (`gh run list --workflow tests.yml --commit <sha>`); if that commit has none, run the full suite locally before editing.
 2. Implement the issue in this session. Use the `trading-implementer` subagent only when the issue asks for it.
 3. Inspect the resulting diff.
-4. Run risk-appropriate validation under the testing policy above. Require the full suite when shared behavior or architecture can be affected, or an explicit issue/safety gate requires it; assess decision/risk/execution/persistence/replay/audit and affected provider/data boundaries as high-risk candidates.
+4. Run risk-appropriate validation under the testing policy above. Require the full suite when shared behavior or architecture can be affected, or an explicit issue/safety gate requires it; assess decision/risk/execution/persistence/replay/audit and affected provider/data boundaries as high-risk candidates. The GitHub run on the pull request's head commit is that full-suite evidence (see Publish): run focused tests locally, and the full suite locally only when the issue asks for it or GitHub cannot run it.
 5. If tests fail, diagnose and make a focused correction. Do not paper over failures.
 
 ## Independent review gate
 
-1. Delegate the finished diff and issue requirements to `trading-reviewer`.
+1. Delegate the finished diff and issue requirements to `trading-reviewer`. Say in the delegation that the full-suite evidence is the GitHub run on the pull request's head commit, checked in Publish step 6, so its absence at review time is not a finding.
 2. If verdict is `CHANGES_REQUESTED`, correct only the blocking findings.
 3. Re-run affected tests after every correction.
 4. Re-run `trading-reviewer` after corrections.
@@ -60,6 +62,7 @@ After approval:
    - reviewer verdict;
    - remaining risks/known limitations;
    - any architecture/documentation mismatch discovered.
+6. Wait for the GitHub run on the pull request's head commit (`gh run list --commit <sha>`, then `gh run watch <run-id> --exit-status` in the background) and add its link and passed count to the PR body. A red run means the issue is not done: fix what the change broke, repeat the review gate, push and wait again. Report a failure the change did not cause instead of working around it.
 
 ## Final response
 
@@ -70,7 +73,7 @@ Return only a compact handoff:
 - commit SHA;
 - draft PR number/link;
 - changed files;
-- test results;
+- test results, with the link and passed count of the GitHub run;
 - reviewer verdict;
 - remaining risks or `none`;
 - anything the planning chat should decide or correct.

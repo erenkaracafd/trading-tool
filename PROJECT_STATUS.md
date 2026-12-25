@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-12-25
-**Reviewed merged base:** `main` at `3e59f31` (PR #152, merged 2026-12-25; only documentation
-and `.gitignore` since PR #150).
-**Evidence used:** current code and tests, merged history through PR #152, and the open
-GitHub issues on 2026-12-25.
+**Dated:** 2026-12-26
+**Reviewed merged base:** `main` at `85847e9` (PR #163, merged 2026-12-25; only the
+requirements files and documentation since PR #152).
+**Evidence used:** current code and tests, merged history through PR #163, and the open
+GitHub issues on 2026-12-26.
 
 | Area | State |
 |------|-------|
@@ -12,12 +12,12 @@ GitHub issues on 2026-12-25.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0-1 delivered (#153); the rest of M0 and M1 is ready, not started ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 is ready, not started ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M0-2 (#154). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+**Next step:** M1-1 (#155). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
 the order of work, the maintainer's decisions and the issue list; the implementation chat takes
 one issue at a time.
 
@@ -28,6 +28,11 @@ one issue at a time.
 - Full suite for #153 (`3e59f31` plus its changes), in a temporary environment built only
   from the three requirements files (installed offline from local wheel copies):
   **2,509 passed**, none failed or skipped (2026-12-25, Python 3.13.15).
+- Since #154 GitHub runs the full suite on every pull request to `main` and every push to
+  `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
+  requirements files, read-only token, no secrets). The results are on GitHub; which runs
+  count as evidence is in the testing policy of [AGENTS.md](AGENTS.md#testing-policy). The
+  first run on `main` happens when #154 is merged.
 - Execution mode: **paper trading only**. No real-money execution path exists.
 - Protected `trades.json`: the tracked file is unchanged. The SHA-256 of a Windows (CRLF)
   checkout is `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
