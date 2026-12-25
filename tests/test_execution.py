@@ -320,9 +320,11 @@ class TestRiskEngineExecutionIntegration:
     """Unit tests for TradeExecutor integration with RiskEngine (Phase 2D4)."""
 
     def test_open_position_with_risk_engine_sets_dynamic_sl_tp(self, executor):
+        from trade_tool.risk.config import RiskConfig
         from trade_tool.risk.engine import RiskEngine
 
-        engine = RiskEngine()
+        # Fixed take-profit is opt-in since Phase 1 (default None)
+        engine = RiskEngine(RiskConfig(take_profit_risk_multiplier=2.0))
         row = _make_row(close=50000.0, rsi=30.0, macd=1.0, macd_signal=0.5, sma200=48000.0, atr=1000.0)
         trade = executor.open_position(
             symbol="BTC/USDT",
@@ -364,9 +366,13 @@ class TestRiskEngineExecutionIntegration:
         from trade_tool.risk.config import RiskConfig
         from trade_tool.risk.engine import RiskEngine
 
-        # RiskConfig requiring max 3% daily loss, but start day equity indicates 5% loss
+        from trade_tool.risk.models import RiskReason
+
+        # RiskConfig allowing max 3% realized daily loss
         engine = RiskEngine(RiskConfig(max_daily_loss_pct=3.0))
-        # starting_day_equity 10,000 while portfolio.cash is 1000 -> 90% loss -> BLOCKS
+        # Realize a 50 USDT loss today: 250 margin, entry 100, exit 80 (-20%) -> 5% of 1,000
+        _open_long(executor, price=100.0, symbol="ETH/USDT")
+        executor.close_position("ETH/USDT", 80.0, _make_row(close=80.0))
         row = _make_row(close=50000.0, atr=1000.0)
         trade = executor.open_position(
             symbol="BTC/USDT",
@@ -374,8 +380,9 @@ class TestRiskEngineExecutionIntegration:
             price=50000.0,
             row=row,
             risk_engine=engine,
-            starting_day_equity=10000.0,  # 90% loss!
+            starting_day_equity=1000.0,
         )
 
         assert trade is None
         assert "BTC/USDT" not in executor.portfolio.active_positions
+        assert executor.last_entry_attempt.reasons == (RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value,)

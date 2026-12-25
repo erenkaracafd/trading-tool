@@ -30,14 +30,15 @@ class TestRiskConfigValidation:
         cfg = RiskConfig()
         assert cfg.max_risk_per_trade_pct == 1.0
         assert cfg.atr_stop_multiplier == 2.0
-        assert cfg.take_profit_risk_multiplier == 2.0
+        assert cfg.take_profit_risk_multiplier is None
         assert cfg.min_stop_distance_pct == 0.5
-        assert cfg.max_stop_distance_pct == 10.0
+        assert cfg.max_stop_distance_pct == 8.0
         assert cfg.min_risk_reward_ratio == 1.5
-        assert cfg.max_daily_loss_pct == 3.0
+        assert cfg.max_daily_loss_pct == 5.0
         assert cfg.max_portfolio_risk_pct == 6.0
-        assert cfg.max_gross_exposure_pct == 100.0
-        assert cfg.max_directional_exposure_pct == 75.0
+        assert cfg.max_gross_exposure_pct == 150.0
+        assert cfg.max_directional_exposure_pct == 150.0
+        assert cfg.margin_leverage == 1.5
 
     @pytest.mark.parametrize(
         "field, bad_val",
@@ -846,7 +847,7 @@ class TestRiskEngine:
         assert res.side == "LONG"
         assert res.stop_levels is not None
         assert res.stop_levels.stop_loss_price == 48000.0
-        assert res.stop_levels.take_profit_price == 54000.0
+        assert res.stop_levels.take_profit_price is None  # Phase 1: no fixed take-profit
         assert res.amount > 0
         assert res.margin > 0
         assert res.risk_pct <= 1.0
@@ -876,7 +877,7 @@ class TestRiskEngine:
         from trade_tool.risk.engine import RiskEngine
 
         engine = RiskEngine(RiskConfig(max_daily_loss_pct=3.0))
-        # Start day at 10,000, current cash is 9,600 (loss = 400 = 4% > 3%)
+        # Start day at 10,000, realized loss today 400 (4% > 3%) -> kill switch
         port = Portfolio(cash=9600.0, active_positions={})
         res = engine.evaluate_entry(
             symbol="BTC/USDT",
@@ -885,6 +886,7 @@ class TestRiskEngine:
             atr=1000.0,
             portfolio=port,
             starting_day_equity=10000.0,
+            realized_pnl_today=-400.0,
         )
 
         assert res.decision is RiskDecision.BLOCK

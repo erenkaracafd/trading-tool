@@ -8,6 +8,18 @@ from typing import Any, Mapping, Optional
 
 
 
+def validate_margin_leverage(leverage: object) -> float:
+    """Return a margin leverage as float; it must be a finite number >= 1.0."""
+    if (
+        isinstance(leverage, bool)
+        or not isinstance(leverage, (int, float))
+        or not math.isfinite(leverage)
+        or leverage < 1.0
+    ):
+        raise ValueError(f"leverage must be a finite number >= 1.0, got {leverage!r}")
+    return float(leverage)
+
+
 def _validate_positive_finite(name: str, val: object) -> None:
     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
         raise ValueError(f"{name} must be a positive finite number, got {val!r}")
@@ -24,17 +36,19 @@ class RiskConfig:
     # Trade-level risk parameters
     max_risk_per_trade_pct: float = 1.0       # Max portfolio equity risked on a single trade (%)
     atr_stop_multiplier: float = 2.0          # Multiplier on ATR to set stop-loss distance
-    take_profit_risk_multiplier: float = 2.0  # Take-profit distance = stop_distance * multiplier
+    # Take-profit distance = stop_distance * multiplier. None = no fixed
+    # take-profit (Phase 1 default: positions exit by stop / trailing stop).
+    take_profit_risk_multiplier: Optional[float] = None
     min_stop_distance_pct: float = 0.5        # Minimum stop distance as % of price (clamp lower bound)
-    max_stop_distance_pct: float = 10.0       # Maximum stop distance as % of price (clamp upper bound)
-    min_risk_reward_ratio: float = 1.5        # Minimum required R:R ratio for a valid setup
+    max_stop_distance_pct: float = 8.0        # Maximum stop distance as % of price (clamp upper bound)
+    min_risk_reward_ratio: float = 1.5        # Minimum R:R when a take-profit is configured
     max_allocation_per_trade: Optional[float] = None  # Optional hard cash allocation ceiling (USDT)
 
     # Portfolio-level risk parameters (Phase 2D2)
-    max_daily_loss_pct: float = 3.0           # Maximum cumulative daily loss (%) before blocking entries
+    max_daily_loss_pct: float = 5.0           # Maximum REALIZED loss today (% of start-of-day equity) before blocking entries
     max_portfolio_risk_pct: float = 6.0       # Maximum total open stop-loss risk (%) across all positions
-    max_gross_exposure_pct: float = 100.0     # Maximum total open position margin as % of equity
-    max_directional_exposure_pct: float = 75.0  # Maximum net Long or Short exposure as % of total equity
+    max_gross_exposure_pct: float = 150.0     # Maximum total open position notional as % of equity
+    max_directional_exposure_pct: float = 150.0  # Maximum net Long or Short notional as % of total equity
 
     # Multi-asset precision and notional parameters (Phase 2D3)
     min_notional_crypto: float = 10.0         # Minimum notional order value for crypto (USDT)
@@ -45,7 +59,8 @@ class RiskConfig:
     def __post_init__(self) -> None:
         _validate_positive_finite("max_risk_per_trade_pct", self.max_risk_per_trade_pct)
         _validate_positive_finite("atr_stop_multiplier", self.atr_stop_multiplier)
-        _validate_positive_finite("take_profit_risk_multiplier", self.take_profit_risk_multiplier)
+        if self.take_profit_risk_multiplier is not None:
+            _validate_positive_finite("take_profit_risk_multiplier", self.take_profit_risk_multiplier)
         _validate_positive_finite("min_stop_distance_pct", self.min_stop_distance_pct)
         _validate_positive_finite("max_stop_distance_pct", self.max_stop_distance_pct)
 
@@ -69,6 +84,17 @@ class RiskConfig:
         _validate_positive_finite("min_notional_equity", self.min_notional_equity)
         _validate_positive_finite("default_crypto_step_size", self.default_crypto_step_size)
         _validate_positive_finite("default_equity_step_size", self.default_equity_step_size)
+
+    @property
+    def margin_leverage(self) -> float:
+        """Isolated-margin leverage for new crypto positions: ``margin = notional / leverage``.
+
+        Derived from the gross exposure cap as the smallest leverage that lets
+        equity fund the whole cap: 1.0 up to a 100% cap, 1.5 for 150%. PnL
+        always accrues on the full notional. Other asset classes stay
+        cash-funded (see ``RiskEngine.margin_leverage_for``).
+        """
+        return max(1.0, self.max_gross_exposure_pct / 100.0)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize complete risk configuration to a dictionary."""
@@ -143,7 +169,7 @@ class RiskConfig:
         return cls(
             max_risk_per_trade_pct=_get_float("max_risk_per_trade_pct"),
             atr_stop_multiplier=_get_float("atr_stop_multiplier"),
-            take_profit_risk_multiplier=_get_float("take_profit_risk_multiplier"),
+            take_profit_risk_multiplier=_get_optional_float("take_profit_risk_multiplier"),
             min_stop_distance_pct=_get_float("min_stop_distance_pct"),
             max_stop_distance_pct=_get_float("max_stop_distance_pct"),
             min_risk_reward_ratio=_get_float("min_risk_reward_ratio"),

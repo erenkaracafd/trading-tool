@@ -94,15 +94,22 @@ class PositionRecord:
     take_profit_price: Optional[float] = None  # dynamic take profit price set at entry
     risk_pct: Optional[float] = None  # portfolio risk percentage risked on trade
     risk_decision: Optional[str] = None  # ALLOW, REDUCE
+    # Notional / margin. PnL accrues on the notional (margin * leverage);
+    # 1.0 for positions opened without margin leverage.
+    leverage: float = 1.0
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if d["leverage"] == 1.0:
+            # Unleveraged records keep exactly the shape of earlier versions.
+            del d["leverage"]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "PositionRecord":
         """Tolerant loader — accepts records from earlier versions of this
-        tool, where `position_side`, `margin`, and `entry_sentiment_score`
-        did not exist."""
+        tool, where `position_side`, `margin`, `entry_sentiment_score` and
+        `leverage` did not exist."""
         amount = d.get("amount", 0.0)
         entry_price = d.get("entry_price", 0.0)
         margin = d.get("margin")
@@ -111,6 +118,14 @@ class PositionRecord:
             # from amount * entry_price (their all-cash-in sizing was
             # mathematically equivalent to a margin equal to that product).
             margin = amount * entry_price
+        leverage = d.get("leverage", 1.0)
+        if (
+            isinstance(leverage, bool)
+            or not isinstance(leverage, (int, float))
+            or not math.isfinite(leverage)
+            or leverage <= 0
+        ):
+            raise ValueError(f"position leverage must be a positive finite number, got {leverage!r}")
         return cls(
             symbol=d["symbol"],
             position_side=d.get("position_side", "LONG"),
@@ -127,6 +142,7 @@ class PositionRecord:
             take_profit_price=d.get("take_profit_price"),
             risk_pct=d.get("risk_pct"),
             risk_decision=d.get("risk_decision"),
+            leverage=float(leverage),
         )
 
 
@@ -151,7 +167,8 @@ class Portfolio:
     def positions_market_value(self, live_prices: dict[str, float]) -> float:
         """Mark-to-market value of all open positions' margin, including
         unrealized PnL, in USDT. This is what would be returned to cash if
-        every position were closed right now at `live_prices`."""
+        every position were closed right now at `live_prices`. PnL accrues on
+        the notional (margin * leverage)."""
         total = 0.0
         for sym, pos in self.active_positions.items():
             price = live_prices.get(sym, pos.entry_price)
@@ -159,7 +176,7 @@ class Portfolio:
                 pnl_pct = ((price - pos.entry_price) / pos.entry_price) * 100.0
             else:
                 pnl_pct = ((pos.entry_price - price) / pos.entry_price) * 100.0
-            equity = max(pos.margin * (1 + pnl_pct / 100.0), 0.0)
+            equity = max(pos.margin * (1 + getattr(pos, "leverage", 1.0) * pnl_pct / 100.0), 0.0)
             total += equity
         return total
 

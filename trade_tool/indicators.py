@@ -119,6 +119,45 @@ class TechnicalIndicators:
         return df[column].ewm(span=period, adjust=False).mean()
 
     @classmethod
+    def adx(cls, df: pd.DataFrame, period: int = 14, high_col: str = "high",
+            low_col: str = "low", close_col: str = "close") -> pd.Series:
+        """Average Directional Index with Wilder smoothing (alpha=1/period).
+
+        NaN until ``2 * period`` candles exist, so a half-initialised value is
+        never mistaken for trend strength.
+        """
+        high = df[high_col]
+        low = df[low_col]
+        up_move = high.diff()
+        down_move = -low.diff()
+        plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+        minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+
+        alpha = 1 / period
+        tr = cls.true_range(df, high_col=high_col, low_col=low_col, close_col=close_col)
+        smoothed_tr = tr.ewm(alpha=alpha, adjust=False).mean().replace(0.0, np.nan)
+        plus_di = 100.0 * plus_dm.ewm(alpha=alpha, adjust=False).mean() / smoothed_tr
+        minus_di = 100.0 * minus_dm.ewm(alpha=alpha, adjust=False).mean() / smoothed_tr
+        di_sum = plus_di + minus_di
+        dx = (100.0 * (plus_di - minus_di).abs() / di_sum).where(di_sum > 0, 0.0)
+        adx = dx.ewm(alpha=alpha, adjust=False).mean()
+
+        ready = pd.Series(np.arange(1, len(df) + 1), index=df.index) >= 2 * period
+        return adx.where(ready)
+
+    @staticmethod
+    def prior_high(df: pd.DataFrame, window: int = 20, high_col: str = "high") -> pd.Series:
+        """Highest high of the ``window`` candles BEFORE each row (shifted by one,
+        so a row never compares against itself). NaN until ``window`` earlier
+        candles exist."""
+        return df[high_col].rolling(window=window, min_periods=window).max().shift(1)
+
+    @staticmethod
+    def prior_low(df: pd.DataFrame, window: int = 20, low_col: str = "low") -> pd.Series:
+        """Lowest low of the ``window`` candles BEFORE each row (shifted by one)."""
+        return df[low_col].rolling(window=window, min_periods=window).min().shift(1)
+
+    @classmethod
     def sma_slope(cls, df: pd.DataFrame, period: int = 200, lookback: int = 5,
                  column: str = "close") -> pd.Series:
         """Percentage slope of SMA over `lookback` bars: ((SMA - SMA_prev) / SMA_prev) * 100."""

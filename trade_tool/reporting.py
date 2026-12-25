@@ -14,6 +14,8 @@ fail closed with ``ValueError`` — a timezone is never guessed.
 from __future__ import annotations
 
 import enum
+import math
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
@@ -503,3 +505,136 @@ def eod_report_to_csv(report: list[dict], *, scope: Optional[ReportScope] = None
         df["window_start_utc"] = start.isoformat() if start is not None else ""
         df["window_end_utc_exclusive"] = end.isoformat() if end is not None else ""
     return df.to_csv(index=False)
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 scorecard (paper evaluation of the crypto 1H trend breakout)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Phase1Criteria:
+    """Pass / emergency-stop thresholds for the Phase 1 paper run
+    (taker execution, 1% risk per trade)."""
+
+    min_closed_trades: int = 60          # minimum sample (ideal: 100)
+    min_profit_factor: float = 1.15      # PASS needs PF >= this
+    max_drawdown_pass_pct: float = 18.0  # PASS needs MaxDD <= this
+    max_drawdown_stop_pct: float = 22.0  # EMERGENCY STOP above this
+    max_losing_streak: int = 14          # EMERGENCY STOP above this
+    stop_profit_factor: float = 1.0      # EMERGENCY STOP below this after the minimum sample
+    planned_cost_per_side: float = 0.0008  # planned taker fee + slippage per fill (0.16% round trip)
+
+
+PHASE1_TAKER_CRITERIA = Phase1Criteria()
+
+PHASE1_PASS = "PASS"
+PHASE1_NOT_PASSED = "NOT PASSED"
+PHASE1_INSUFFICIENT_SAMPLE = "INSUFFICIENT SAMPLE"
+PHASE1_EMERGENCY_STOP = "EMERGENCY STOP"
+
+
+def compute_phase1_scorecard(trade_log: list[TradeRecord], initial_cash: float,
+                             criteria: Phase1Criteria = PHASE1_TAKER_CRITERIA) -> dict:
+    """Score closed positions against the Phase 1 pass / emergency-stop criteria.
+
+    Paper fills carry no fees, so every closed position is charged the planned
+    cost per fill (entry and exit notional); PnL, profit factor, R and the
+    equity curve are all net of that cost. R uses the initial stop recorded on
+    the OPEN trade (positions without one have no R). Drawdown is measured on
+    the realized (closed-trade) equity curve, in close order.
+    """
+    if isinstance(initial_cash, bool) or not isinstance(initial_cash, (int, float)) \
+            or not math.isfinite(initial_cash) or initial_cash <= 0:
+        raise ValueError(f"initial_cash must be a positive finite number, got {initial_cash!r}")
+
+    closed = []
+    for p in _pair_trades_by_position(trade_log):
+        open_t, close_t = p.get("open"), p.get("close")
+        if open_t is None or close_t is None or close_t.pnl_pct is None:
+            continue
+        entry = float(close_t.entry_price if close_t.entry_price is not None else open_t.price)
+        amount = float(close_t.amount)
+        gross = float(close_t.pnl_pct) / 100.0 * amount * entry
+        cost = criteria.planned_cost_per_side * amount * (entry + float(close_t.price))
+        net = gross - cost
+        stop = open_t.stop_loss_price
+        risk = amount * abs(entry - float(stop)) if stop is not None else 0.0
+        closed.append((close_t.id, net, cost, net / risk if risk > 0 else None))
+    closed.sort(key=lambda row: row[0])
+
+    equity = peak = float(initial_cash)
+    max_dd = 0.0
+    streak = longest_streak = 0
+    gains = losses = costs = 0.0
+    r_values = []
+    for _, net, cost, r_multiple in closed:
+        equity += net
+        peak = max(peak, equity)
+        max_dd = max(max_dd, (peak - equity) / peak * 100.0 if peak > 0 else 0.0)
+        streak = streak + 1 if net < 0 else 0
+        longest_streak = max(longest_streak, streak)
+        if net > 0:
+            gains += net
+        elif net < 0:
+            losses -= net
+        costs += cost
+        if r_multiple is not None:
+            r_values.append(r_multiple)
+
+    n = len(closed)
+    profit_factor = gains / losses if losses > 0 else (math.inf if gains > 0 else None)
+    net_return_pct = (equity - float(initial_cash)) / float(initial_cash) * 100.0
+
+    if (
+        max_dd > criteria.max_drawdown_stop_pct
+        or longest_streak > criteria.max_losing_streak
+        or (n >= criteria.min_closed_trades and profit_factor is not None
+            and profit_factor < criteria.stop_profit_factor)
+    ):
+        verdict = PHASE1_EMERGENCY_STOP
+    elif n < criteria.min_closed_trades:
+        verdict = PHASE1_INSUFFICIENT_SAMPLE
+    elif (
+        profit_factor is not None
+        and profit_factor >= criteria.min_profit_factor
+        and net_return_pct > 0
+        and max_dd <= criteria.max_drawdown_pass_pct
+    ):
+        verdict = PHASE1_PASS
+    else:
+        verdict = PHASE1_NOT_PASSED
+
+    return {
+        "closed_trades": n,
+        "profit_factor": profit_factor,
+        "avg_r": sum(r_values) / len(r_values) if r_values else None,
+        "net_return_pct": net_return_pct,
+        "max_drawdown_pct": max_dd,
+        "longest_losing_streak": longest_streak,
+        "modeled_costs": costs,
+        "verdict": verdict,
+        "criteria": criteria,
+    }
+
+
+def phase1_scorecard_to_markdown(scorecard: dict) -> str:
+    """Render a ``compute_phase1_scorecard`` result as Markdown."""
+    c: Phase1Criteria = scorecard["criteria"]
+    pf = scorecard["profit_factor"]
+    pf_txt = "—" if pf is None else ("∞" if math.isinf(pf) else f"{pf:.2f}")
+    avg_r = scorecard["avg_r"]
+    avg_r_txt = "—" if avg_r is None else f"{avg_r:+.2f}R"
+    return "\n".join([
+        "## Phase 1 Scorecard — crypto 1H trend breakout (paper)",
+        f"- Closed trades: {scorecard['closed_trades']} (minimum {c.min_closed_trades}, ideal 100)",
+        f"- Profit factor: {pf_txt} (PASS >= {c.min_profit_factor:.2f})",
+        f"- Average R: {avg_r_txt}",
+        f"- Net return: {scorecard['net_return_pct']:+.2f}%",
+        f"- Max drawdown (realized): {scorecard['max_drawdown_pct']:.2f}% "
+        f"(PASS <= {c.max_drawdown_pass_pct:.0f}%, STOP > {c.max_drawdown_stop_pct:.0f}%)",
+        f"- Longest losing streak: {scorecard['longest_losing_streak']} (STOP > {c.max_losing_streak})",
+        f"- Modeled commission + slippage: ${scorecard['modeled_costs']:,.2f} "
+        f"({c.planned_cost_per_side * 100:.2f}% per fill; paper fills carry no real cost, "
+        "so the realized-vs-planned cost check does not apply)",
+        f"- Verdict: **{scorecard['verdict']}**",
+    ])

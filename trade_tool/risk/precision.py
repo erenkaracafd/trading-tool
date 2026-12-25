@@ -6,7 +6,7 @@ import math
 from decimal import Decimal, ROUND_DOWN
 from typing import Optional, Union
 
-from trade_tool.risk.config import RiskConfig
+from trade_tool.risk.config import RiskConfig, validate_margin_leverage
 from trade_tool.risk.models import (
     AssetClass,
     PositionSizingResult,
@@ -80,8 +80,14 @@ def apply_asset_precision_and_limits(
     step_size: Optional[float] = None,
     min_notional: Optional[float] = None,
     config: Optional[RiskConfig] = None,
+    leverage: float = 1.0,
 ) -> PositionSizingResult:
-    """Apply asset-specific step size quantization and minimum notional constraints."""
+    """Apply asset-specific step size quantization and minimum notional constraints.
+
+    Minimum notional applies to the order notional; the returned margin is
+    ``notional / leverage``.
+    """
+    leverage = validate_margin_leverage(leverage)
     if candidate_sizing.decision is RiskDecision.BLOCK or candidate_sizing.stop_levels is None:
         return candidate_sizing
 
@@ -185,10 +191,12 @@ def apply_asset_precision_and_limits(
             reasons=(RiskReason.BLOCK_LOT_SIZE_ZERO.value,),
         )
 
-    quantized_margin = quantized_amount * entry_price
+    # Exchange minimums apply to the order notional; margin funds notional / leverage.
+    quantized_notional = quantized_amount * entry_price
+    quantized_margin = quantized_notional / leverage
 
     # 2. Minimum Notional Filter
-    if quantized_margin < active_min_notional:
+    if quantized_notional < active_min_notional:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,

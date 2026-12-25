@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
@@ -20,14 +21,18 @@ class StrategyConfig:
     macd_slow: int = 26
     macd_signal: int = 9
     sma_period: int = 200
+    # Legacy percentage exits: apply only to positions opened without the risk
+    # engine (no dynamic stop recorded on the position).
     stop_loss_pct: float = 2.0          # % adverse move from entry that triggers an automatic exit
     take_profit_pct: float = 5.0        # % favorable move from entry that triggers an automatic exit
     initial_cash: float = 1000.0        # starting shared simulated USDT balance
     max_concurrent_positions: int = 4   # max number of symbols with an open position at once
-    allocation_per_trade: float = 250.0  # fixed USDT margin per new position
+    allocation_per_trade: float = 250.0  # fixed USDT margin per new position (legacy path without the risk engine)
 
-    # Sentiment filter
-    enable_sentiment_filter: bool = True
+    # Sentiment filter. Off by default since the Phase 1 trend-breakout
+    # decision: news/sentiment is recorded alongside entries but never blocks
+    # them (shadow mode).
+    enable_sentiment_filter: bool = False
     sentiment_reject_threshold: float = 0.2   # |score| beyond this blocks an entry against it
     sentiment_fng_weight: float = 0.6          # weight of the global Fear & Greed Index
     sentiment_news_weight: float = 0.4          # weight of asset-specific news headline scoring
@@ -146,12 +151,85 @@ class StrategyConfig:
 # Constants
 # ---------------------------------------------------------------------------
 
-WATCHLIST = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "ADA/USDT", "DOT/USDT"]
+# Phase 1 fixed crypto universe (reviewed every 3 months).
+WATCHLIST = [
+    "BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT",
+    "DOGE/USDT", "ADA/USDT", "AVAX/USDT", "LINK/USDT",
+]
 SUPPORTED_TIMEFRAMES = ["15m", "1h", "4h", "1d"]
 DEFAULT_TIMEFRAME = "1h"
 DEFAULT_LIMIT = 300
+# Crypto scans need a long 1H history so the BTC EMA400 regime filter is
+# warmed up (Binance serves at most 1000 candles per request).
+CRYPTO_DEFAULT_LIMIT = 1000
 STORAGE_PATH = "trades.json"
 VALID_SIDES = ("LONG", "SHORT")
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 crypto strategy: 1H trend breakout with a BTC regime filter
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TrendBreakoutConfig:
+    """Rules of the Phase 1 crypto strategy (1H closed candles, paper trading).
+
+    LONG  when the BTC regime is BULL, close > highest high of the previous
+          ``breakout_lookback`` closed candles, close > EMA(``trend_ema_period``)
+          and ADX(``adx_period``) > ``adx_threshold``.
+    SHORT mirrors it in a BEAR regime (lowest low, below the EMA).
+    BTC regime: BULL when BTC close > EMA(slow) and EMA(fast) > EMA(slow);
+          BEAR when both are below; otherwise no new positions.
+    There is no strategy exit signal and no fixed take-profit: positions
+    leave through the initial ATR stop or the ATR trailing stop
+    (extreme price since entry -/+ ``trailing_atr_multiplier`` x ATR14).
+    When entries on one candle compete for capacity, the freshest breakout
+    (fewest ATR14 past the broken level) goes first, then the higher
+    volume / SMA20 volume, then the ``entry_priority`` liquidity order.
+    """
+    timeframe: str = "1h"
+    breakout_lookback: int = 20
+    trend_ema_period: int = 200
+    adx_period: int = 14
+    adx_threshold: float = 20.0
+    regime_symbol: str = "BTC/USDT"
+    regime_fast_ema: int = 100
+    regime_slow_ema: int = 400
+    trailing_atr_multiplier: float = 2.5
+    entry_priority: tuple[str, ...] = ("BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "LINK")
+
+    def __post_init__(self) -> None:
+        for name in ("breakout_lookback", "trend_ema_period", "adx_period",
+                     "regime_fast_ema", "regime_slow_ema"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"{name} must be a positive integer, got {val!r}")
+        if self.regime_fast_ema >= self.regime_slow_ema:
+            raise ValueError(
+                f"regime_fast_ema ({self.regime_fast_ema}) must be < regime_slow_ema ({self.regime_slow_ema})"
+            )
+        for name in ("adx_threshold", "trailing_atr_multiplier"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+                raise ValueError(f"{name} must be a positive finite number, got {val!r}")
+        if not isinstance(self.regime_symbol, str) or not self.regime_symbol.strip():
+            raise ValueError(f"regime_symbol must be a non-empty string, got {self.regime_symbol!r}")
+        if self.timeframe not in SUPPORTED_TIMEFRAMES:
+            raise ValueError(f"timeframe must be one of {SUPPORTED_TIMEFRAMES}, got {self.timeframe!r}")
+
+    @property
+    def min_history_bars(self) -> int:
+        """Closed candles a traded symbol needs before entries are allowed
+        (EMAs are given two periods to converge)."""
+        return max(2 * self.trend_ema_period, 2 * self.adx_period, self.breakout_lookback + 1)
+
+    @property
+    def regime_min_history_bars(self) -> int:
+        """Closed BTC candles needed before the regime is trusted."""
+        return 2 * self.regime_slow_ema
+
+
+TREND_BREAKOUT = TrendBreakoutConfig()
 
 
 # ---------------------------------------------------------------------------

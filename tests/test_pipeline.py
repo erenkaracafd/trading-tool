@@ -209,7 +209,8 @@ class TestLastProcessedTs:
         sentiment score allows exactly one retry on the same candle."""
         df = _forced_entry_df(config, side="long")
         confirmed_ts = df.index[-2].isoformat()
-        # Sentiment filter stays enabled (config default): -0.9 vetoes a LONG
+        # Sentiment veto is opt-in (default off since Phase 1): -0.9 vetoes a LONG
+        executor.cfg.enable_sentiment_filter = True
 
         trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=-0.9)
         assert trade is None
@@ -429,6 +430,7 @@ class TestRetrySafety:
         a later acceptable score allows one retry on the same candle."""
         df = _forced_entry_df(config, side="short")
         confirmed_ts = df.index[-2].isoformat()
+        executor.cfg.enable_sentiment_filter = True  # veto is opt-in since Phase 1
 
         trade = evaluate_and_trade_symbol(df, executor, "BTC/USDT", sentiment_score=0.9)
         assert trade is None

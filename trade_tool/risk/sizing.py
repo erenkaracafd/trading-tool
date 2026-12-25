@@ -6,7 +6,7 @@ import math
 from typing import Optional
 
 from trade_tool.config import VALID_SIDES
-from trade_tool.risk.config import RiskConfig
+from trade_tool.risk.config import RiskConfig, validate_margin_leverage
 from trade_tool.risk.models import PositionSizingResult, RiskDecision, RiskReason, StopLevels
 
 
@@ -15,14 +15,15 @@ def calculate_atr_stop_levels(
     entry_price: float,
     atr: float,
     atr_multiplier: float = 2.0,
-    take_profit_multiplier: float = 2.0,
+    take_profit_multiplier: Optional[float] = 2.0,
     min_stop_pct: float = 0.5,
     max_stop_pct: float = 10.0,
 ) -> StopLevels:
     """Calculate deterministic direction-aware stop-loss and take-profit levels using ATR.
 
     Stop distance is calibrated as `atr * atr_multiplier` and clamped strictly within
-    `[min_stop_pct, max_stop_pct]` percent of entry price.
+    `[min_stop_pct, max_stop_pct]` percent of entry price. With
+    `take_profit_multiplier=None` no take-profit is set (all take-profit fields None).
     """
     if side not in VALID_SIDES:
         raise ValueError(f"Unknown position side: {side!r}. Must be one of {VALID_SIDES}.")
@@ -32,8 +33,8 @@ def calculate_atr_stop_levels(
         raise ValueError(f"atr must be a positive finite number, got {atr!r}")
     if isinstance(atr_multiplier, bool) or not isinstance(atr_multiplier, (int, float)) or not math.isfinite(atr_multiplier) or atr_multiplier <= 0:
         raise ValueError(f"atr_multiplier must be a positive finite number, got {atr_multiplier!r}")
-    if isinstance(take_profit_multiplier, bool) or not isinstance(take_profit_multiplier, (int, float)) or not math.isfinite(take_profit_multiplier) or take_profit_multiplier <= 0:
-        raise ValueError(f"take_profit_multiplier must be a positive finite number, got {take_profit_multiplier!r}")
+    if take_profit_multiplier is not None and (isinstance(take_profit_multiplier, bool) or not isinstance(take_profit_multiplier, (int, float)) or not math.isfinite(take_profit_multiplier) or take_profit_multiplier <= 0):
+        raise ValueError(f"take_profit_multiplier must be a positive finite number or None, got {take_profit_multiplier!r}")
     if isinstance(min_stop_pct, bool) or not isinstance(min_stop_pct, (int, float)) or not math.isfinite(min_stop_pct) or min_stop_pct <= 0:
         raise ValueError(f"min_stop_pct must be a positive finite number, got {min_stop_pct!r}")
     if isinstance(max_stop_pct, bool) or not isinstance(max_stop_pct, (int, float)) or not math.isfinite(max_stop_pct) or max_stop_pct < min_stop_pct:
@@ -47,6 +48,25 @@ def calculate_atr_stop_levels(
     clamped_max = raw_distance > max_distance
 
     stop_distance = max(min_distance, min(raw_distance, max_distance))
+
+    if take_profit_multiplier is None:
+        if side == "LONG":
+            stop_loss_price = max(0.0, entry_price - stop_distance)
+        else:  # SHORT
+            stop_loss_price = entry_price + stop_distance
+        return StopLevels(
+            entry_price=entry_price,
+            stop_loss_price=stop_loss_price,
+            take_profit_price=None,
+            stop_distance=stop_distance,
+            take_profit_distance=None,
+            risk_reward_ratio=None,
+            stop_distance_pct=(stop_distance / entry_price) * 100.0,
+            take_profit_pct=None,
+            clamped_min=clamped_min,
+            clamped_max=clamped_max,
+        )
+
     theoretical_tp_distance = stop_distance * take_profit_multiplier
 
     if side == "LONG":
@@ -95,13 +115,16 @@ def calculate_risk_budget_sizing(
     available_cash: Optional[float] = None,
     config: Optional[RiskConfig] = None,
     max_allocation: Optional[float] = None,
+    leverage: float = 1.0,
 ) -> PositionSizingResult:
     """Calculate volatility-adjusted position size based on portfolio risk budget.
 
     - Risk budget is calculated from total portfolio equity (`portfolio_equity * max_risk_per_trade_pct`).
-    - Position margin is separately constrained by available cash (`available_cash`) and optional allocation caps.
+    - Position margin (`notional / leverage`) is separately constrained by available cash
+      (`available_cash`) and optional allocation caps.
     - If required margin exceeds available cash ceiling, position is scaled down (REDUCE).
     """
+    leverage = validate_margin_leverage(leverage)
     cfg = config if config is not None else RiskConfig()
     cash = available_cash if available_cash is not None else portfolio_equity
 
@@ -208,7 +231,8 @@ def calculate_risk_budget_sizing(
             reasons=(f"BLOCK_CALCULATION_ERROR: {exc}",),
         )
 
-    if stop_levels.risk_reward_ratio < cfg.min_risk_reward_ratio:
+    # The R:R gate only applies when a fixed take-profit exists.
+    if stop_levels.risk_reward_ratio is not None and stop_levels.risk_reward_ratio < cfg.min_risk_reward_ratio:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
@@ -223,9 +247,9 @@ def calculate_risk_budget_sizing(
     # Risk budget = portfolio_equity * (max_risk_per_trade_pct / 100)
     risk_budget = portfolio_equity * (cfg.max_risk_per_trade_pct / 100.0)
 
-    # Position amount = risk_budget / stop_distance
+    # Position amount = risk_budget / stop_distance; margin funds notional / leverage
     target_amount = risk_budget / stop_levels.stop_distance
-    required_margin = target_amount * entry_price
+    required_margin = target_amount * entry_price / leverage
 
     # Determine allocation ceiling
     if max_allocation is not None:
@@ -266,7 +290,7 @@ def calculate_risk_budget_sizing(
 
     if required_margin > cash_ceiling:
         # Scale down position to fit available cash / allocation cap
-        adjusted_amount = cash_ceiling / entry_price
+        adjusted_amount = cash_ceiling * leverage / entry_price
         adjusted_margin = cash_ceiling
         adjusted_risk_amount = adjusted_amount * stop_levels.stop_distance
         adjusted_risk_pct = (adjusted_risk_amount / portfolio_equity) * 100.0

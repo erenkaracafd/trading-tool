@@ -11,7 +11,7 @@ from typing import Optional
 
 import pandas as pd
 
-from trade_tool.config import StrategyConfig
+from trade_tool.config import TREND_BREAKOUT, StrategyConfig, TrendBreakoutConfig
 from trade_tool.execution import TradeExecutor
 from trade_tool.indicators import TechnicalIndicators
 from trade_tool.instruments import (
@@ -40,7 +40,15 @@ from trade_tool.market_data.provider import MarketDataError
 from trade_tool.market_data.service import MarketDataService
 from trade_tool.models import EntryAttemptResult, Portfolio, TradeRecord
 
-from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+from trade_tool.signals import (
+    REGIME_TIMEFRAME_OFF,
+    REGIME_WARMUP,
+    SignalGenerator,
+    TrendBreakoutSignalGenerator,
+    compute_btc_regime,
+    get_confirmed_row,
+    get_live_row,
+)
 
 
 
@@ -52,9 +60,51 @@ from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
 # ---------------------------------------------------------------------------
 
 def compute_signals(raw_df, cfg: StrategyConfig):
-    """Indicators + signal columns for a single symbol's OHLCV dataframe."""
+    """Indicators + signal columns for a single symbol's OHLCV dataframe.
+
+    This is the SMA/RSI/MACD analysis used by the equity and daily analysis
+    scans. The crypto paper-trading scan (``run_scan``) uses
+    ``compute_trend_breakout_signals`` instead.
+    """
     with_indicators = TechnicalIndicators.apply_all(raw_df, cfg)
     return SignalGenerator(cfg).generate(with_indicators)
+
+
+def compute_trend_breakout_signals(
+    raw_df,
+    cfg: StrategyConfig,
+    regime,
+    params: TrendBreakoutConfig = TREND_BREAKOUT,
+):
+    """Indicators + Phase 1 trend-breakout signal columns for one crypto symbol.
+
+    ``regime`` comes from ``compute_btc_regime`` (or is a single regime
+    label / None, which blocks entries).
+    """
+    with_indicators = TechnicalIndicators.apply_all(raw_df, cfg)
+    return TrendBreakoutSignalGenerator(params).generate(with_indicators, regime)
+
+
+def _scan_regime(symbols, raw_data, timeframe, limit, fetch_regime_frame, params):
+    """BTC regime for one crypto scan: ``(regime, error_message)``.
+
+    BTC is fetched separately (and not traded) when it is not one of the
+    scanned symbols. Any failure leaves the regime unavailable, which blocks
+    new entries but never exits.
+    """
+    if timeframe != params.timeframe:
+        return REGIME_TIMEFRAME_OFF, None
+    if params.regime_symbol in raw_data:
+        return compute_btc_regime(raw_data[params.regime_symbol], params), None
+    if params.regime_symbol in symbols:
+        return None, None  # requested but failed; its error is already recorded
+    if limit - 1 < params.regime_min_history_bars:
+        return REGIME_WARMUP, None  # too little history to ever be ready
+    try:
+        btc_df = fetch_regime_frame(params.regime_symbol)
+    except (MarketDataError, RuntimeError, ValueError) as exc:
+        return None, f"BTC regime source unavailable: {exc}"
+    return compute_btc_regime(btc_df, params), None
 
 
 # ---------------------------------------------------------------------------
@@ -67,22 +117,33 @@ def run_scan(
     limit: int,
     cfg: StrategyConfig,
     service: MarketDataService | None = None,
+    params: TrendBreakoutConfig = TREND_BREAKOUT,
 ):
     """Fetch + compute indicators/signals for every symbol in the watchlist.
 
-    When *service* is ``None`` (the default), the existing ``DataFetcher``
-    path is used — behaviour is identical to the pre-2A3C implementation.
+    Signals follow the Phase 1 crypto trend-breakout strategy, gated by the
+    BTC regime of the same scan.
 
-    When *service* is provided, data is fetched through the
+    When *service* is ``None`` (the default), the ``DataFetcher`` path is
+    used. When *service* is provided, data is fetched through the
     ``MarketDataService`` (Instrument-based provider routing and resolution).
     """
     if service is not None:
-        return _run_scan_via_service(symbols, timeframe, limit, cfg, service)
+        return _run_scan_via_service(symbols, timeframe, limit, cfg, service, params)
 
-    # Compatibility path — unchanged from pre-2A3C
     fetcher = DataFetcher("binance")
     raw_data, errors = fetcher.fetch_all(symbols, timeframe, limit)
-    data = {sym: compute_signals(df, cfg) for sym, df in raw_data.items()}
+    regime, regime_error = _scan_regime(
+        symbols, raw_data, timeframe, limit,
+        lambda sym: fetcher.fetch_ohlcv(sym, timeframe, limit),
+        params,
+    )
+    if regime_error is not None:
+        errors[params.regime_symbol] = regime_error
+    data = {
+        sym: compute_trend_breakout_signals(df, cfg, regime, params)
+        for sym, df in raw_data.items()
+    }
     return data, errors
 
 
@@ -174,6 +235,7 @@ def _run_scan_via_service(
     limit: int,
     cfg: StrategyConfig,
     service: MarketDataService,
+    params: TrendBreakoutConfig = TREND_BREAKOUT,
 ):
     """Internal path: fetch through ``MarketDataService`` and return
     compatibility-format data and errors dicts.
@@ -181,18 +243,30 @@ def _run_scan_via_service(
     tf = Timeframe(timeframe_str)
     instruments = [_symbol_to_instrument(s) for s in symbols]
 
-    data: dict[str, pd.DataFrame] = {}
+    raw_data: dict[str, pd.DataFrame] = {}
     errors: dict[str, str] = {}
 
     for inst in instruments:
         try:
             result = service.fetch_ohlcv(inst, tf, limit)
             key = _instrument_to_compat_symbol(inst)
-            data[key] = compute_signals(result.candles, cfg)
+            raw_data[key] = result.candles
         except MarketDataError as e:
             key = _instrument_to_compat_symbol(inst)
             errors[key] = str(e)
 
+    regime, regime_error = _scan_regime(
+        symbols, raw_data, timeframe_str, limit,
+        lambda sym: service.fetch_ohlcv(_symbol_to_instrument(sym), tf, limit).candles,
+        params,
+    )
+    if regime_error is not None:
+        errors[params.regime_symbol] = regime_error
+
+    data = {
+        key: compute_trend_breakout_signals(df, cfg, regime, params)
+        for key, df in raw_data.items()
+    }
     return data, errors
 
 
@@ -465,6 +539,7 @@ def evaluate_and_trade_all(
     scanner_scores: Optional[dict[str, float]] = None,
     audit_store: Optional[DecisionAuditStore] = None,
     net_external_cashflow_today: float = 0.0,
+    trailing_stop: Optional[TrendBreakoutConfig] = None,
 ) -> list[TradeRecord]:
 
     """Run deterministic decision engine and execution across the whole watchlist.
@@ -478,9 +553,18 @@ def evaluate_and_trade_all(
     5. Exact retry/persistence tracking: executed trades and terminal blocks advance
        last_processed_ts; retryable blocks remain retryable on the same closed candle.
     6. Durable audit persistence of the final reconciled DecisionPlan.
+
+    When *trailing_stop* is given, open positions' stops are first ratcheted
+    to its ATR trailing level (closed candles of *timeframe* only), so this
+    cycle's stop checks already use the trailed stops.
     """
     if not data:
         return []
+
+    if trailing_stop is not None and timeframe == trailing_stop.timeframe:
+        executor.update_trailing_stops(
+            data, atr_multiplier=trailing_stop.trailing_atr_multiplier, timeframe=timeframe
+        )
 
     # 1. Candidate Extraction (pure, non-mutating)
     candidates = DecisionEngine.extract_candidates(
@@ -504,6 +588,11 @@ def evaluate_and_trade_all(
         else None
     )
 
+    # Realized PnL of today's closed trades feeds the daily loss kill switch
+    realized_pnl_today = (
+        executor.realized_pnl_today() if risk_engine is not None else None
+    )
+
     # Capture immutable starting portfolio snapshot for replay
     portfolio_snapshot = Portfolio(
         cash=float(executor.portfolio.cash),
@@ -521,6 +610,7 @@ def evaluate_and_trade_all(
         current_prices=live_prices,
         starting_day_equity=starting_baseline,
         net_external_cashflow_today=net_external_cashflow_today,
+        realized_pnl_today=realized_pnl_today,
     )
 
     # Replay Snapshot capturing exact inputs at the planning boundary
@@ -534,6 +624,7 @@ def evaluate_and_trade_all(
         net_external_cashflow_today=float(net_external_cashflow_today),
         cycle_id=plan.cycle_id,
         timestamp=plan.timestamp,
+        realized_pnl_today=realized_pnl_today,
     )
 
 

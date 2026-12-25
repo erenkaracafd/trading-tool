@@ -76,7 +76,7 @@ class TestArgumentParsing:
         with patch.object(sys, "argv", ["app.py"]):
             # We can't easily test argparse in isolation without refactoring,
             # so we test via a complete mock of run_cli's dependencies.
-            assert len(WATCHLIST) == 7
+            assert len(WATCHLIST) == 8
             assert "BTC/USDT" in WATCHLIST
 
     def test_default_timeframe_is_1h(self):
@@ -2285,10 +2285,10 @@ class TestUnifiedDailyScan:
                 ) as mock_scan:
                     run_cli()
 
-        # 95 equities + 7 cryptos = 102 -> bounded to 100
+        # 95 equities + 8 cryptos = 103 -> bounded to 100
         assert len(mock_scan.call_args.args[0]) == 100
         out = capsys.readouterr().out
-        assert "NOTICE: unified scan limit is 100; 2 instrument(s) were excluded from this request." in out
+        assert "NOTICE: unified scan limit is 100; 3 instrument(s) were excluded from this request." in out
         # Persisted watchlist was never mutated
         assert len(store.load()) == 95
 

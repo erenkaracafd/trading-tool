@@ -6,6 +6,7 @@ Contains no side effects, no I/O, and no dependencies on the execution engine.
 
 from __future__ import annotations
 
+import math
 from typing import Optional, TYPE_CHECKING
 
 from trade_tool.config import VALID_SIDES
@@ -32,15 +33,50 @@ def calculate_close_proceeds(
     current_price: float,
     amount: float,
     margin: float,
+    leverage: float = 1.0,
 ) -> tuple[float, float]:
     """Pure calculation of closed position PnL % and returned cash proceeds.
 
-    Proceeds are floored at 0.0 (maximum loss is allocated margin).
-    Returns (pnl_pct, proceeds).
+    ``pnl_pct`` is the price move in the position's favour. PnL accrues on
+    the notional (``margin * leverage``), so proceeds are
+    ``margin * (1 + leverage * pnl_pct / 100)``, floored at 0.0 (maximum loss
+    is the allocated margin). Returns (pnl_pct, proceeds).
     """
     pnl_pct = calculate_position_pnl_pct(position_side, entry_price, current_price)
-    proceeds = max(margin * (1.0 + pnl_pct / 100.0), 0.0)
+    proceeds = max(margin * (1.0 + leverage * pnl_pct / 100.0), 0.0)
     return pnl_pct, proceeds
+
+
+def calculate_trailing_stop(
+    position_side: str,
+    extreme_price: float,
+    atr: float,
+    atr_multiplier: float,
+) -> Optional[float]:
+    """ATR trailing stop level: ``extreme - k*ATR`` for LONG (extreme = highest
+    price since entry), ``extreme + k*ATR`` for SHORT (lowest price since
+    entry). Returns None when an input is missing or invalid, or when a LONG
+    level would not be a positive price."""
+    values = (extreme_price, atr, atr_multiplier)
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
+        return None
+    if extreme_price <= 0 or atr <= 0 or atr_multiplier <= 0:
+        return None
+    if position_side == "LONG":
+        level = extreme_price - atr_multiplier * atr
+        return level if level > 0 else None
+    if position_side == "SHORT":
+        return extreme_price + atr_multiplier * atr
+    raise ValueError(f"Unknown position side: {position_side!r}. Must be one of {VALID_SIDES}.")
+
+
+def ratchet_stop(position_side: str, current_stop: float, candidate_stop: float) -> float:
+    """A stop only ever moves in the position's favour: up for LONG, down for SHORT."""
+    if position_side == "LONG":
+        return max(current_stop, candidate_stop)
+    if position_side == "SHORT":
+        return min(current_stop, candidate_stop)
+    raise ValueError(f"Unknown position side: {position_side!r}. Must be one of {VALID_SIDES}.")
 
 
 def check_position_stop_trigger(
@@ -91,7 +127,10 @@ def check_position_stop_trigger(
                 position.take_profit_price,
             )
 
-    # 2. Percentage-based stop/take-profit applies only when dynamic targets are absent (legacy positions)
+    # 2. Percentage-based stop/take-profit applies only when dynamic targets are absent (legacy positions).
+    # A position with a dynamic stop but no take-profit is a deliberate
+    # trend-following position (exits by stop / trailing stop only), so it
+    # never falls back to the percentage take-profit.
     if cfg is not None:
         if position.stop_loss_price is None and cfg.stop_loss_pct is not None:
             if pnl_pct <= -abs(cfg.stop_loss_pct):
@@ -101,7 +140,11 @@ def check_position_stop_trigger(
                     pnl_pct,
                     None,
                 )
-        if position.take_profit_price is None and cfg.take_profit_pct is not None:
+        if (
+            position.take_profit_price is None
+            and position.stop_loss_price is None
+            and cfg.take_profit_pct is not None
+        ):
             if pnl_pct >= abs(cfg.take_profit_pct):
                 return (
                     "TAKE_PROFIT",

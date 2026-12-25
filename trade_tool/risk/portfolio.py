@@ -7,7 +7,7 @@ from typing import Optional, Union
 
 from trade_tool.config import VALID_SIDES
 from trade_tool.models import Portfolio, TradeRecord
-from trade_tool.risk.config import RiskConfig
+from trade_tool.risk.config import RiskConfig, validate_margin_leverage
 from trade_tool.risk.models import (
     OpenPositionRiskInput,
     PortfolioRiskState,
@@ -24,6 +24,7 @@ def evaluate_portfolio_risk_state(
     starting_day_equity: Optional[float] = None,
     net_external_cashflow_today: float = 0.0,
     closed_trades_today: Optional[list[TradeRecord]] = None,
+    realized_pnl_today: Optional[float] = None,
 ) -> PortfolioRiskState:
     """Evaluate consolidated portfolio risk, mark-to-market equity, and exposure metrics.
 
@@ -32,7 +33,9 @@ def evaluate_portfolio_risk_state(
     - Valuation completeness across active positions (missing/invalid prices marked fail-closed)
     - Exact open stop-loss risk from OpenPositionRiskInput (missing metadata marked fail-closed)
     - True daily loss percentage from start-of-day equity delta without double-counting closed trades
-    - Directional (Long vs Short) and Gross exposures
+    - Realized daily loss percentage (the kill-switch input) from ``realized_pnl_today``
+      when given, otherwise from ``closed_trades_today``
+    - Directional (Long vs Short) and Gross exposures on position notional (margin * leverage)
     """
     prices = current_prices or {}
     closed_trades = closed_trades_today or []
@@ -76,14 +79,15 @@ def evaluate_portfolio_risk_state(
     for sym, pos in portfolio.active_positions.items():
         margin = float(pos.margin)
         open_margin += margin
+        notional = margin * float(getattr(pos, "leverage", 1.0))
         price = prices.get(sym, float(pos.entry_price))
 
         if pos.position_side == "LONG":
             pos_pnl = float(pos.amount) * (price - float(pos.entry_price))
-            long_exposure += margin
+            long_exposure += notional
         elif pos.position_side == "SHORT":
             pos_pnl = float(pos.amount) * (float(pos.entry_price) - price)
-            short_exposure += margin
+            short_exposure += notional
         else:
             raise ValueError(f"Invalid position_side {pos.position_side!r} for active position {sym}")
 
@@ -159,13 +163,28 @@ def evaluate_portfolio_risk_state(
         daily_pnl = total_equity - float(starting_day_equity) - float(net_external_cashflow_today)
         daily_loss_pct = (abs(daily_pnl) / float(starting_day_equity)) * 100.0 if daily_pnl < 0 else 0.0
 
-    # Realized PnL from trades closed today (reporting breakdown only)
-    daily_realized_pnl = 0.0
-    for t in closed_trades:
-        if getattr(t, "side", None) == "CLOSE":
-            if getattr(t, "pnl_pct", None) is not None and getattr(t, "entry_price", None) is not None:
-                pos_margin = float(t.amount) * float(t.entry_price)
-                daily_realized_pnl += (float(t.pnl_pct) / 100.0) * pos_margin
+    # Realized PnL today: authoritative figure from the caller when given,
+    # otherwise derived from the trades closed today.
+    if realized_pnl_today is not None:
+        if (
+            isinstance(realized_pnl_today, bool)
+            or not isinstance(realized_pnl_today, (int, float))
+            or not math.isfinite(realized_pnl_today)
+        ):
+            raise ValueError(f"realized_pnl_today must be a finite number, got {realized_pnl_today!r}")
+        daily_realized_pnl = float(realized_pnl_today)
+    else:
+        daily_realized_pnl = 0.0
+        for t in closed_trades:
+            if getattr(t, "side", None) == "CLOSE":
+                if getattr(t, "pnl_pct", None) is not None and getattr(t, "entry_price", None) is not None:
+                    pos_margin = float(t.amount) * float(t.entry_price)
+                    daily_realized_pnl += (float(t.pnl_pct) / 100.0) * pos_margin
+
+    if daily_loss_available and daily_realized_pnl < 0:
+        daily_realized_loss_pct = (abs(daily_realized_pnl) / float(starting_day_equity)) * 100.0
+    else:
+        daily_realized_loss_pct = 0.0
 
     return PortfolioRiskState(
         portfolio_cash=portfolio_cash,
@@ -187,6 +206,7 @@ def evaluate_portfolio_risk_state(
         gross_exposure=gross_exposure,
         net_exposure=net_exposure,
         active_position_count=len(portfolio.active_positions),
+        daily_realized_loss_pct=daily_realized_loss_pct,
     )
 
 
@@ -196,8 +216,12 @@ def validate_new_position_risk(
     portfolio_state: PortfolioRiskState,
     config: Optional[RiskConfig] = None,
     side: Optional[str] = None,
+    leverage: float = 1.0,
 ) -> PositionSizingResult:
     """Validate and potentially scale down a candidate trade against portfolio risk limits.
+
+    ``leverage`` is the candidate's margin leverage (margin = notional / leverage);
+    exposure caps compare notional.
 
     Constraint evaluation order:
     1. Authoritative side validation (mismatch -> BLOCK)
@@ -205,7 +229,7 @@ def validate_new_position_risk(
     3. Portfolio state numeric integrity check
     4. Portfolio valuation completeness (missing/invalid prices -> BLOCK)
     5. Start-of-day baseline availability (unavailable -> BLOCK)
-    6. Daily Loss Limit Kill Switch (daily loss exceeded -> BLOCK)
+    6. Daily Loss Limit Kill Switch (realized loss today exceeded -> BLOCK)
     7. Active position risk completeness (missing stop metadata -> BLOCK)
     8. Current available cash & max allocation revalidation
     9. Gross Exposure Cap (exceeded -> REDUCE or BLOCK)
@@ -305,8 +329,8 @@ def validate_new_position_risk(
             reasons=(RiskReason.BLOCK_DAILY_BASELINE_UNAVAILABLE.value,),
         )
 
-    # 6. Daily Loss Limit Kill Switch
-    if portfolio_state.daily_loss_pct >= cfg.max_daily_loss_pct:
+    # 6. Daily Loss Limit Kill Switch (realized losses only)
+    if portfolio_state.daily_realized_loss_pct >= cfg.max_daily_loss_pct:
         return PositionSizingResult(
             decision=RiskDecision.BLOCK,
             amount=0.0,
@@ -331,7 +355,9 @@ def validate_new_position_risk(
             reasons=(RiskReason.BLOCK_MISSING_OPEN_POSITION_RISK_DATA.value,),
         )
 
-    # Multi-cap scaling tracking
+    # Multi-cap scaling tracking. Margin funds notional / leverage; exposure
+    # caps compare notional (margin * leverage).
+    leverage = validate_margin_leverage(leverage)
     current_amount = candidate_sizing.amount
     current_margin = candidate_sizing.margin
     current_risk_amount = candidate_sizing.risk_amount
@@ -358,7 +384,7 @@ def validate_new_position_risk(
 
     if current_margin > cash_ceiling:
         current_margin = cash_ceiling
-        current_amount = current_margin / entry_price
+        current_amount = current_margin * leverage / entry_price
         current_risk_amount = current_amount * stop_distance
         current_decision = RiskDecision.REDUCE
         reason = (
@@ -376,7 +402,7 @@ def validate_new_position_risk(
     max_gross_allowed = portfolio_state.total_equity * (cfg.max_gross_exposure_pct / 100.0)
     available_gross = max(0.0, max_gross_allowed - portfolio_state.gross_exposure)
 
-    if current_margin > available_gross:
+    if current_margin * leverage > available_gross:
         if available_gross <= 0.0 or math.isclose(available_gross, 0.0):
             return PositionSizingResult(
                 decision=RiskDecision.BLOCK,
@@ -389,8 +415,8 @@ def validate_new_position_risk(
                 reasons=(RiskReason.BLOCK_GROSS_EXPOSURE_EXCEEDED.value,),
             )
         # Scale down to available gross capacity
-        current_margin = available_gross
-        current_amount = current_margin / entry_price
+        current_margin = available_gross / leverage
+        current_amount = available_gross / entry_price
         current_risk_amount = current_amount * stop_distance
         current_decision = RiskDecision.REDUCE
         current_reasons = [RiskReason.REDUCED_BY_EXPOSURE_CAP.value]
@@ -414,13 +440,14 @@ def validate_new_position_risk(
         # Scale down to available risk capacity
         current_risk_amount = available_risk
         current_amount = current_risk_amount / stop_distance
-        current_margin = current_amount * entry_price
+        current_margin = current_amount * entry_price / leverage
         current_decision = RiskDecision.REDUCE
         current_reasons = [RiskReason.REDUCED_BY_PORTFOLIO_RISK_CAP.value]
 
     # 11. Directional Exposure Limit
-    proposed_long = portfolio_state.long_exposure + (current_margin if cand_side == "LONG" else 0.0)
-    proposed_short = portfolio_state.short_exposure + (current_margin if cand_side == "SHORT" else 0.0)
+    proposed_notional = current_margin * leverage
+    proposed_long = portfolio_state.long_exposure + (proposed_notional if cand_side == "LONG" else 0.0)
+    proposed_short = portfolio_state.short_exposure + (proposed_notional if cand_side == "SHORT" else 0.0)
     proposed_net = abs(proposed_long - proposed_short)
     max_directional_allowed = portfolio_state.total_equity * (cfg.max_directional_exposure_pct / 100.0)
 

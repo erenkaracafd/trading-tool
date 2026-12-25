@@ -9,7 +9,12 @@ import pandas as pd
 
 from trade_tool.config import StrategyConfig
 from trade_tool.execution import TradeExecutor
-from trade_tool.reporting import eod_report_to_markdown, generate_eod_report
+from trade_tool.reporting import (
+    compute_phase1_scorecard,
+    eod_report_to_markdown,
+    generate_eod_report,
+    phase1_scorecard_to_markdown,
+)
 from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
 
 
@@ -25,6 +30,13 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
         fng_txt = (f"{fng['value']} ({fng['classification']})" if fng.get("value") is not None
                    else f"unavailable ({fng.get('error', 'unknown error')})")
         print(f"Global Fear & Greed Index: {fng_txt}")
+    regimes = {
+        str(get_confirmed_row(df).get("btc_regime"))
+        for df in data.values()
+        if "btc_regime" in df.columns and len(df) >= 2
+    }
+    if regimes:
+        print(f"BTC regime (last closed candle): {', '.join(sorted(regimes))}")
     print("=" * 112)
     header = f"{'Symbol':<10}{'Price':>12}{'RSI':>8}{'MACD':>10}{'Position':>10}{'Sentiment':>12}{'Signal':>26}"
     print(header)
@@ -68,9 +80,12 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
         else:
             risk_val_str = "N/A (Missing stop metadata)"
             risk_pct_str = "N/A"
-        gross_margin = sum(p.margin for p in executor.portfolio.active_positions.values())
+        # Gross exposure is position notional (margin x leverage)
+        gross_notional = sum(
+            p.margin * getattr(p, "leverage", 1.0) for p in executor.portfolio.active_positions.values()
+        )
         print(f"Open Stop Risk: {risk_val_str} ({risk_pct_str})   "
-              f"Gross Exposure: ${gross_margin:,.2f} ({(gross_margin / max(total_value, 1e-9)) * 100.0:.1f}%)")
+              f"Gross Exposure: ${gross_notional:,.2f} ({(gross_notional / max(total_value, 1e-9)) * 100.0:.1f}%)")
     last_attempt = getattr(executor, "last_entry_attempt", None)
     from trade_tool.models import EntryAttemptResult
     if isinstance(last_attempt, EntryAttemptResult) and not last_attempt.executed:
@@ -78,6 +93,11 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
         print(f"Last Entry Blocked: {last_attempt.symbol} ({last_attempt.side}) -> {reasons_str}")
     print("=" * 112)
 
+
+def _score_text(cand) -> str:
+    """Score column: Phase 1 breakout entries show the ATR distance they rank by (smaller first)."""
+    distance = cand.metadata.get("breakout_atr_dist")
+    return f"{distance:.2f} ATR" if distance is not None else f"{cand.score:.1f}"
 
 
 def print_decision_plan_summary(
@@ -109,7 +129,7 @@ def print_decision_plan_summary(
             reasons_str = reasons_str[:37] + "..."
 
         print(
-            f"{rank:<6}{cand.symbol:<12}{cand.action:<12}{type_str:<16}{cand.score:>8.1f}  "
+            f"{rank:<6}{cand.symbol:<12}{cand.action:<12}{type_str:<16}{_score_text(cand):>8}  "
             f"{status_str:<18}{margin_str:>12}  {reasons_str:<40}"
         )
 
@@ -152,7 +172,7 @@ def decision_plan_to_dataframe(plan: Optional[object]) -> pd.DataFrame:
                 "Symbol": cand.symbol,
                 "Action": cand.action,
                 "Type": cand.candidate_type.value if hasattr(cand.candidate_type, "value") else str(cand.candidate_type),
-                "Score": f"{cand.score:.1f}",
+                "Score": _score_text(cand),
                 "Status": status_txt,
                 "Allocated Margin": margin_txt,
                 "Allocated Amount": amount_txt,
@@ -167,3 +187,5 @@ def print_eod_report_to_console(executor: TradeExecutor, data: dict[str, pd.Data
     report = generate_eod_report(executor.trade_log, data, cfg)
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()} if data else {}
     print(eod_report_to_markdown(report, executor.portfolio, live_prices, cfg))
+    print()
+    print(phase1_scorecard_to_markdown(compute_phase1_scorecard(executor.trade_log, cfg.initial_cash)))
