@@ -26,6 +26,7 @@ watchlist.json
 .env
 .streamlit/secrets.toml
 .claude/settings.local.json
+.claude/worktrees/
 
 # Local automation state/logs (never committed)
 tools/automation/state/

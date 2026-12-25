@@ -45,7 +45,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive).
 - Tests: `.venv\Scripts\python.exe -m pytest -q` (full suite); focused: append `tests/<file>.py`.
 - Live smoke tests (network), run with the venv Python: `-m trade_tool.market_data.smoke_test_yahoo_finance` (keyless), `-m trade_tool.market_data.smoke_test_twelve_data` (needs `TWELVE_DATA_API_KEY`).
-- No build step. Always use the `.venv` interpreter.
+- No build step. Always use the `.venv` interpreter. A git worktree without its own `.venv` uses the one of the main checkout, called from the worktree's root: `& "$(Split-Path (git rev-parse --path-format=absolute --git-common-dir))\.venv\Scripts\python.exe" -m pytest -q`.
 
 ## Secrets and environment
 
