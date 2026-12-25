@@ -1,13 +1,14 @@
 # Trading Tool Architecture and Roadmap
 
 **Status:** Active architectural contract
-**Current stage:** Gate A provider-coverage decision; Phase 2D and Phase 2E
-final-closed; Phase 3A not started
+**Current stage:** Phase 3A in progress (3A1 delivered). Phase 2D, Phase 2E and Gate A are
+closed. The crypto 1H strategy (Financial Phase 1, see §37) is merged; its paper evaluation
+is open
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
 **Phase 2A implementation checkpoint (historical):** `main` at `54c534a0a847d466c94450e69d78d73299460b37` (2026-08-16), 1544 tests passing
 **Execution mode:** Paper trading only
-**Planned first AI provider:** DeepSeek
+**First AI provider:** open decision (the original plan named DeepSeek; no vendor adapter exists)
 **Primary product direction:** Provider-agnostic multi-market analysis and decision platform
 
 > **Operational status facts** (test baseline, protected `trades.json` hash, provider scope, automation state) are maintained in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). This document is the long-lived architectural contract and changes only on architecture-relevant decisions.
@@ -252,14 +253,26 @@ These described current behavior at that checkpoint, not future architectural li
 
 ### 5.2 Current application behavior
 
-The legacy Binance-oriented behavior remains available:
+The crypto path is the only one that opens paper positions. Since PR #150 it runs the
+Financial Phase 1 strategy (parameters in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
-* The CLI and the legacy Streamlit crypto panel scan the same hard-coded 7-symbol
-  crypto `WATCHLIST` through the ccxt compatibility path (`DataFetcher("binance")`
-  behind `CcxtCryptoProvider`, routed through `MarketDataService` with
-  `DEFAULT_ROUTE_POLICY`; only the `CCXT_BINANCE` provider is registered).
-* The same timeframes, indicators, signals, sentiment filter, paper portfolio and
-  `trades.json` persistence apply.
+* The CLI and the Streamlit crypto panel scan the fixed 8-symbol `WATCHLIST` (BTC, ETH,
+  SOL, XRP, DOGE, ADA, AVAX and LINK against USDT) through the ccxt compatibility path
+  (`DataFetcher("binance")` behind `CcxtCryptoProvider`, routed through
+  `MarketDataService` with `DEFAULT_ROUTE_POLICY`; only the `CCXT_BINANCE` provider is
+  registered).
+* Entries need a closed 1H candle beyond the previous 20-candle high (LONG) or low
+  (SHORT), on the right side of EMA200, with ADX14 above 20, in the direction the BTC
+  EMA100/EMA400 regime allows. A neutral or unknown regime, or any other timeframe,
+  opens no new positions.
+* Exits use an initial 2x ATR14 stop and a 2.5x ATR14 trailing stop. There is no fixed
+  take-profit by default.
+* Entries that compete on one candle are ranked by breakout freshness, then volume, then
+  a fixed liquidity order (§20).
+* The sentiment score is recorded. It blocks entries only when the user turns the veto on.
+* The paper portfolio is one shared cash balance persisted in `trades.json`.
+
+RSI, MACD and SMA200 signals remain the strategy of the analysis-only daily paths below.
 
 The current application also provides provider-routed, analysis-only multi-market
 daily workflows:
@@ -328,7 +341,8 @@ In particular:
 
 Current behavior intentionally omits:
 
-* Leverage beyond implicit 1x exposure.
+* Leverage beyond the 1.5x isolated margin of risk-engine crypto entries. Every other
+  position stays at 1x.
 * Liquidation.
 * Maintenance margin.
 * Funding.
@@ -345,8 +359,10 @@ Other assumptions:
 * Position losses are floored at allocated margin.
 * The legacy compatibility path retains configured allocation and fixed-percentage
   SL/TP when deterministic risk data or recorded dynamic targets are absent.
-* Risk-enabled entries use deterministic equity/ATR sizing and recorded dynamic
-  stop-loss/take-profit prices.
+* Risk-enabled entries use deterministic equity/ATR sizing and a recorded dynamic stop
+  price. A take-profit is recorded only when one is configured; none is by default.
+* Paper fills carry no cost. The Financial Phase 1 scorecard subtracts a modeled taker
+  cost of 0.08% per fill when it judges the strategy.
 * Spot OHLCV is used while SHORT positions are simulated.
 * No same-symbol hedge mode.
 * Paper trading only.
@@ -533,12 +549,16 @@ Current layout (package conversion of `trade_tool/market_data.py` into
 ```text
 trading-tool/
 ├── app.py                        # thin entry point — dispatches CLI / Streamlit
+├── AGENTS.md                     # testing policy and review rules (Codex parts inactive)
 ├── ARCHITECTURE.md
 ├── BUGS.md
-├── CLAUDE.md
+├── CLAUDE.md                     # Claude Code instructions and repository overview
+├── EXTERNAL_DATA_INTEGRATION_PLAN.md  # external-data gates (#130)
 ├── PHASE_2A0_DESIGN.md           # Phase 2A0 design contract + implementation errata
 ├── PROJECT_STATUS.md             # operational status checkpoint (live facts)
+├── docs/                         # Gate A validation guide and evidence
 ├── requirements-dev.txt          # test tooling only (pytest, pytest-cov)
+├── requirements-yahoo.txt        # optional pinned yfinance
 ├── trades.json                   # paper trade state (protected hash)
 ├── trade_tool/
 │   ├── __init__.py
@@ -552,12 +572,17 @@ trading-tool/
 │   │   ├── timing.py             # 24/7 timing/freshness utilities
 │   │   ├── sessions.py           # venue session metadata (BINANCE/XIST/XNAS/XNYS)
 │   │   ├── bootstrap.py          # build_application_market_data_service (2A8B)
+│   │   ├── validation.py         # strict daily OHLCV validation (Gate A)
+│   │   ├── freshness.py, diagnostics.py  # candle freshness and provider health
+│   │   ├── smoke_test_twelve_data.py, smoke_test_yahoo_finance.py  # live checks
 │   │   └── providers/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
-│   │       └── twelve_data.py    # TwelveDataProvider (daily equity)
+│   │       ├── twelve_data.py    # TwelveDataProvider (daily equity)
+│   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
+│   ├── ai/                       # Phase 3A1: offline schemas, provider contract, mock
 │   ├── sentiment.py
 │   ├── indicators.py
-│   ├── signals.py
+│   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
 │   ├── scanner.py               # deterministic candidate ranking (Phase 2C)
 │   ├── risk/                    # deterministic risk models/engine (Phase 2D)
 │   ├── decision/                # decision models/engine/audit store (Phase 2E)
@@ -585,7 +610,7 @@ trading-tool/
 │   ├── test_multi_market_characterization.py          # Phase 2A6A (offline)
 │   └── test_multi_market_discovery_characterization.py # Phase 2A6B (offline)
 └── tools/
-    └── automation/               # bounded unattended work-issue queue (V2)
+    └── automation/               # unattended work-issue queue (V2), not in use (§39)
         ├── orchestrator.py
         ├── reviewer.py
         ├── policy.json
@@ -1309,6 +1334,12 @@ Objectives:
 * Produce explicit decision records.
 * Make baseline decisions replayable.
 
+Financial Phase 1 breakout entries do not use the Phase 2C candidate score. They are
+ranked by ATR distance past the broken level (smallest first), then by volume against its
+20-candle average, then by a fixed liquidity order. An entry whose distance cannot be
+computed is blocked. The ranking inputs are stored in the candidate metadata, so replay
+reproduces the order.
+
 `DecisionReplaySnapshot` captures the deterministic inputs at the planning boundary and
 reproduces the pre-execution `planned_plan`. Runtime execution reconciliation produces
 the `final_plan`. Those three records live together in `DecisionCycleAudit` and are
@@ -1436,7 +1467,11 @@ Loss does not automatically mean a bad decision.
 
 ## 22. Phase 3A — AI Infrastructure and Shadow Foundation
 
-Initial future package:
+**Status: in progress** (#133). Delivered by #144 / PR #145: `schemas.py`, `provider.py`
+and `mock_provider.py`, offline only. Not built yet: the `DISABLED`/`SHADOW` service
+(#147), durable AI audit, application integration and any vendor adapter.
+
+Target package:
 
 ```text
 trade_tool/ai/
@@ -1445,7 +1480,7 @@ trade_tool/ai/
 ├── prompts.py
 ├── service.py
 ├── mock_provider.py
-└── deepseek_provider.py
+└── <vendor>_provider.py          # the first vendor is an open decision
 ```
 
 Do not create adapters for providers not being used.
@@ -1848,6 +1883,16 @@ Every behavior-changing phase requires before/after behavioral evidence. For Pha
 
 ## 34. Development Workflow
 
+Planning and implementation are separate (since 2026-12-25):
+
+* A planning chat turns approved decisions into GitHub issues. Each issue states the goal,
+  exact scope, allowed files, acceptance criteria and validation.
+* A separate implementation chat running Claude Sonnet delivers one issue at a time through
+  `/work-issue <N>` and stops at a draft pull request.
+* Financial design decisions (strategy rules, parameters, risk limits, markets, timeframes)
+  come from the maintainer. Neither chat invents or changes them.
+* The maintainer decides what gets merged.
+
 Every mini-phase:
 
 ```text
@@ -1951,14 +1996,16 @@ Phase 2A2     Market-data provider boundary                 COMPLETE (481286f)
 Phase 2A3     Dynamic instrument/watchlist selection        PARTIAL (through 2A10D; retained deferrals below)
 Phase 2A4     Market sessions and provider capabilities    PARTIAL (2A4A–C only)
 Phase 2A5     First equity provider                         PARTIAL (2A5A–B; 2A8B wiring)
-Phase 2A6     Multi-market characterization                 PARTIAL (offline delivered; Gate A coverage incomplete)
+Phase 2A6     Multi-market characterization                 PARTIAL (offline delivered; Gate A cleared for XIST daily)
 
 Phase 2B      Correctness and technical-debt fixes           DELIVERED SLICES
 Phase 2C      Deterministic feature/scanner layer            CURRENT PRODUCT SCOPE COMPLETE (#92 / PR #93)
 Phase 2D      Deterministic risk engine                      FINAL CLOSED (#114 / PR #115)
 Phase 2E      Deterministic decision engine                  FINAL CLOSED (#128 / PR #129)
 
-Phase 3A      AI infrastructure + SHADOW foundation          NOT STARTED / GATE A BLOCKED
+Fin. Phase 1  Crypto 1H trend-breakout strategy (paper)      DELIVERED (PR #150); paper evaluation open
+
+Phase 3A      AI infrastructure + SHADOW foundation          IN PROGRESS (#133; 3A1 delivered, #144 / PR #145)
 Phase 3B      AI news analyst — SHADOW
 Phase 3C      AI market analyst — SHADOW
 Phase 3D      AI post-trade reviewer
@@ -1969,6 +2016,12 @@ Phase 5       Controlled VETO_ONLY / ASSISTED experiments
 ```
 
 Real-money execution remains outside the approved roadmap.
+
+**Two numbering schemes.** Roadmap "Phase 1" is the completed modularization. "Financial
+Phase 1" is the first set of the maintainer's financial design decisions: crypto 1H paper
+trading. Code comments, dashboard labels and PR #150 say "Phase 1" for that strategy.
+Financial Phase 2 (BIST) and Financial Phase 3 (US equities) are later steps with no
+approved design in this repository yet.
 
 This §37 remains the single main roadmap. Current operational evidence and remaining
 scope live in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). External-provider activation
@@ -1990,8 +2043,8 @@ slice names differ, this mapping is authoritative:
 | 2A2 Provider boundary | 2A2 (`481286f`, includes module→package + `DataFetcher` shim) | Complete |
 | 2A3 Dynamic instrument/watchlist selection | 2A3A routing service (`fc3c8c2`), 2A3B CCXT provider (`2cc33c7`), 2A3C pipeline routing (`be5b4b1`), 2A3D CLI/Streamlit wiring (`cfd71f3`); 2A7A–C; 2A8A–C; 2A9A–B; 2A10A–D | **Partial.** Current Streamlit and CLI equity search/analysis/watchlist flows and bounded scan universes are implemented. Multiple named watchlists, broader chart-only lookup and ETF/INDEX application support remain deferred |
 | 2A4 Market sessions and capabilities | 2A4A timing/freshness contracts (`97558fb`), 2A4B service enrichment (`b79dfe6`, `7382d24`; PRs #3/#5), 2A4C remove CCXT timing guesses (`6ca260b`; PR #7) | **Partial.** 24/7 timing/freshness implemented. Session-aware freshness for non-24/7 venues (holidays, half-days) NOT implemented |
-| 2A5 First equity provider | 2A5A Twelve Data daily equity adapter (`a5e617f`; PR #9), 2A5B equity session metadata (`674d305`; PR #11) | **Partial.** Daily-only adapter; intraday equity history (original scorecard: mandatory) NOT implemented — documented deviation in `PHASE_2A0_DESIGN.md`. 2A8B wires the daily adapter into application composition when a `TWELVE_DATA_API_KEY` is supplied |
-| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`25feef6`; PR #19, head commit `b485445`) | **Partial.** Offline characterization and current bounded search/watchlist application integration are delivered. Gate A representative live coverage is incomplete; broad chart-only and ETF/INDEX support remain deferred |
+| 2A5 First equity provider | 2A5A Twelve Data daily equity adapter (`a5e617f`; PR #9), 2A5B equity session metadata (`674d305`; PR #11), Yahoo Finance XIST daily adapter (#141; PR #142) | **Partial.** Daily-only adapters; intraday equity history (original scorecard: mandatory) NOT implemented — documented deviation in `PHASE_2A0_DESIGN.md`. 2A8B wires the daily adapter into application composition when a `TWELVE_DATA_API_KEY` is supplied |
+| 2A6 Multi-market characterization | 2A6A routing characterization (`2c14ab3`; PR #15), 2A6B discovery/identity/adjustment characterization (`25feef6`; PR #19, head commit `b485445`) | **Partial.** Offline characterization and current bounded search/watchlist application integration are delivered. Gate A is cleared for XIST daily through Yahoo Finance (PR #143); broad chart-only and ETF/INDEX support remain deferred |
 
 ### Phase 2A continuation slices (added after the original 2A0–2A6 plan)
 
@@ -2019,29 +2072,32 @@ unattended issue queue (see Automation Governance below).
 
 ---
 
-## 38. Immediate Next Step — Gate A provider coverage decision
+## 38. Immediate Next Step — order the open work
 
-Phase 2D and Phase 2E are final-closed. Gate A live validation ran, but its
-representative result is **FULL PASS = NO**: THYAO passed end to end while ASELS and
-TUPRS search succeeded and daily fetch failed. Phase 3A is therefore **NOT STARTED**
-and blocked.
+State on 2026-12-25 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
-The ordered dependency is:
+* Phase 2D and Phase 2E are final-closed. Gate A is cleared for its bounded scope: XIST
+  daily candles through Yahoo Finance (#132, #136 and #141 are closed).
+* Phase 3A is in progress under #133. Its offline schema, protocol and mock slice is merged
+  (#144 / PR #145).
+* Financial Phase 1 is merged (PR #150). Its scorecard needs at least 60 closed paper
+  trades before it gives a verdict.
+
+Open work, not yet ordered or scheduled:
 
 ```text
-#136 provider-coverage decision
-        ↓
-separately approved provider implementation or activation, if required
-        ↓
-#132 representative Gate A validation remains open
-        ↓
-#133 Phase 3A may begin only after the gate clears
+#147  Phase 3A2: DISABLED/SHADOW service      its dependency (3A1) is merged
+#148  ML research R0: data feasibility plan   research only, may run beside Phase 3A
+#130  External-data gates C to F              each opens with the phase that needs it
 ```
 
-The external activation contract and Gate A evidence are governed by
-[`EXTERNAL_DATA_INTEGRATION_PLAN.md`](EXTERNAL_DATA_INTEGRATION_PLAN.md) and owner
-issue #130. No provider substitution, AI work or execution-authority change is implied
-by this documentation checkpoint.
+The maintainer sets the order in the planning chat. Each step becomes one GitHub issue
+before implementation starts (§34).
+
+The external activation contract is governed by
+[`EXTERNAL_DATA_INTEGRATION_PLAN.md`](EXTERNAL_DATA_INTEGRATION_PLAN.md) and owner issue
+#130. This checkpoint implies no provider substitution, AI authority or execution-authority
+change.
 
 Original Phase 2A deferrals remain explicit: no authoritative equity holiday/half-day
 calendar, no intraday equities, and no ETF/INDEX application support. The static daily
@@ -2054,7 +2110,11 @@ Phase 2A target.
 
 ## 39. Automation Governance
 
-The repository runs a bounded unattended issue-to-PR queue under
+**Not in use.** Neither this queue nor the Codex workflow (`AGENTS.md`, `.agents/`,
+`.codex/`) has been used since 2026-12-20. The code and rules stay for reference and apply
+again only if the maintainer turns them back on. Current work follows §34.
+
+The repository contains a bounded unattended issue-to-PR queue under
 `tools/automation/` — see [`tools/automation/README.md`](tools/automation/README.md) for
 the full operating manual. Its governance rules:
 

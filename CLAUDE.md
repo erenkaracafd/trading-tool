@@ -1,6 +1,13 @@
 # Claude Code Project Instructions
 
-Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. Direction: provider-agnostic, multi-market analysis and decision platform.
+Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. Only the crypto 1H strategy opens paper positions; daily and equity scans are analysis-only. Direction: provider-agnostic, multi-market analysis and decision platform.
+
+## How work is organized
+
+- Planning and coding happen in separate chats. The planning chat turns approved decisions into GitHub issues (goal, exact scope, allowed files, acceptance criteria, validation). An implementation chat running Claude Sonnet delivers one issue at a time through `/work-issue <N>` and stops at a draft PR.
+- Financial design decisions (strategy rules, parameters, risk limits, markets, timeframes) come from the maintainer. Never invent or change them; if an issue leaves one open, stop and ask.
+- The maintainer decides what gets merged.
+- "Phase 1" in code comments, dashboard labels and PR #150 means Financial Phase 1 (the crypto 1H strategy), not roadmap Phase 1 (modularization).
 
 ## Tech stack
 
@@ -14,15 +21,15 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 - `trade_tool/`: the package.
   - `cli.py`, `streamlit_app.py`: terminal mode (flags, unattended loop) and the dashboard.
   - `config.py`: strategy defaults, crypto watchlist, timeframes, `trades.json` path.
-  - `indicators.py`, `signals.py`: RSI/MACD/SMA and LONG/SHORT signals, decided on closed candles only.
+  - `indicators.py`, `signals.py`: the crypto 1H trend-breakout strategy with its BTC regime, and the RSI/MACD/SMA200 signals of the daily scans; decided on closed candles only.
   - `scanner.py`, `pipeline.py`: candidate ranking and the scan → signal → decision → paper-trade flow.
-  - `sentiment.py`: Fear & Greed + headline keywords; can only veto entries.
+  - `sentiment.py`: Fear & Greed + headline keywords; recorded by default, vetoes entries only when turned on.
   - `risk/`: deterministic risk engine (ATR sizing, portfolio caps, precision; ALLOW/REDUCE/BLOCK).
   - `decision/`: deterministic decision engine, its models, append-only JSONL audit.
   - `execution.py`, `stops.py`, `models.py`, `locking.py`: paper executor, PnL/stop math, records, file locks.
   - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions; adapters in `providers/`; two live smoke-test modules.
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
-  - `reporting.py`, `display.py`: end-of-day report/export and console output.
+  - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
   - `ai/`: Phase 3A offline foundation (schemas, provider contract, mock); not imported by the app.
 - `tests/`: flat pytest suite with `conftest.py`.
 - `docs/`: Gate A live-validation guide and evidence.
@@ -47,16 +54,16 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## Critical files
 
 - `ARCHITECTURE.md`: architectural contract and roadmap.
-- `PROJECT_STATUS.md`: latest phase status and measured test baseline.
+- `PROJECT_STATUS.md`: current state, strategy parameters and measured test baseline.
 - `BUGS.md`: characterized behaviors and bug dispositions.
 - `EXTERNAL_DATA_INTEGRATION_PLAN.md`: external-data gates and secret rules. `PHASE_2A0_DESIGN.md`: multi-market data contract.
-- `AGENTS.md`: Codex instructions; its testing policy is authoritative here too.
-- `trades.json`: protected paper-trading state. Tests must not change it; never commit or overwrite local paper-state changes.
+- `AGENTS.md`: its testing policy and review rules are authoritative here too; the Codex workflow in it is no longer used.
+- `trades.json`: protected paper-trading state. Tests must not change it; never commit or overwrite local paper-state changes. The app writes to the local copy, so it normally shows as modified; that does not block work.
 - Runtime, gitignored: `storage/decision_audit.jsonl` (append-only audit), `trades.json.lock`, `watchlist.json`.
 
 ## Before changing code
 
-1. Read `ARCHITECTURE.md` and `BUGS.md`; inspect `git status` and recent commits.
+1. Read the parts of `ARCHITECTURE.md` the task touches (§3, §4 and §34 always apply) and the matching `BUGS.md` entries; inspect `git status` and recent commits.
 2. Select validation under the testing policy in `AGENTS.md`; run the full suite when shared behavior or architecture can be affected, or an explicit issue/safety gate requires it.
 3. Reconcile documentation with git history: a stale status line is never more authoritative than completed commits and tests.
 
@@ -80,7 +87,7 @@ Follow the authoritative [testing policy in AGENTS.md](AGENTS.md#testing-policy)
 
 ## Git discipline
 
-- Never commit directly to `main` for implementation work. One GitHub issue maps to one focused branch/PR unless the issue explicitly defines inseparable steps.
+- Branch from freshly fetched `origin/main`; never commit directly to `main` for implementation work. One GitHub issue maps to one focused branch/PR unless the issue explicitly defines inseparable steps.
 - Before committing, inspect `git diff` and `git status` for unrelated user changes; do not overwrite or revert them.
 - Use descriptive commit messages tied to the task/phase.
 
