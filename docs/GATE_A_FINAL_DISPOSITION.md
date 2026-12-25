@@ -4,6 +4,10 @@ Issue [#132](https://github.com/erenkaracafd/trading-tool/issues/132), roadmap
 [#130](https://github.com/erenkaracafd/trading-tool/issues/130), provider decision
 [#136](https://github.com/erenkaracafd/trading-tool/issues/136).
 
+> **Accepted on 2026-09-28:** PR #143 was merged and #132 closed, so Gate A is cleared for
+> this bounded scope. The provider issue #136 was closed on 2026-12-25. The text below is the
+> record as written before acceptance.
+
 **Fresh representative smoke: PASS. Effective Gate A: NOT CLEARED.**
 **Delivery state: draft / READY_FOR_HUMAN. Phase 3A (#133): NOT STARTED.**
 Proposed disposition: accept the approved Yahoo XIST daily representative evidence

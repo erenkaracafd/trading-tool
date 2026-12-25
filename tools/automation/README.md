@@ -1,5 +1,8 @@
 # Automation V2.2: Pro-only unattended `/work-issue` queue (optional estimated-USD caps)
 
+> **Not in use since 2026-12-20.** Kept for reference. Current work follows
+> [ARCHITECTURE.md §34](../../ARCHITECTURE.md#34-development-workflow).
+
 Unattended orchestrator for the trading-tool repository. It picks the
 lowest-numbered open issue labelled `automation-ready`, re-validates that
 exact state immediately before invoking, runs the repository's

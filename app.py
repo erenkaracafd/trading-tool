@@ -2,27 +2,31 @@
 Trade Tool — Multi-Asset Long/Short Trading Radar & Portfolio Manager
 =======================================================================
 
-A modular cryptocurrency technical-analysis and paper-trading tool that:
-  - Scans a watchlist of symbols on Binance via ccxt (public endpoints, no API
-    key needed), computing RSI(14), MACD(12,26,9) and SMA(200) for each
-  - Generates independent LONG and SHORT entry/exit signals per symbol from a
-    triple-confirmation strategy, evaluated ONLY on completed candles to
-    prevent repainting
-  - Cross-checks every entry signal against a zero-cost SENTIMENT layer (the
-    public Crypto Fear & Greed Index + lightweight keyword-scored news
-    headlines), rejecting LONG entries into bearish sentiment and SHORT
-    entries into bullish sentiment
-  - Runs a simulated $1,000 shared-cash margin account, PARTITIONED across up
-    to `max_concurrent_positions` simultaneous positions (LONG or SHORT), each
-    sized at a fixed `allocation_per_trade` margin — no hedge mode, at most one
-    open position (either direction) per symbol at any time
-  - Independently monitors every open position (LONG or SHORT) against its own
-    entry price for automatic Stop-Loss / Take-Profit exits
+A modular technical-analysis and paper-trading tool that:
+  - Scans a fixed crypto watchlist on Binance via ccxt (public endpoints, no
+    API key needed) and trades it on paper with the Phase 1 strategy: a closed
+    1H candle beyond the previous 20-candle high (LONG) or low (SHORT), on the
+    right side of EMA(200), with ADX(14) above 20. Only completed candles are
+    evaluated, to prevent repainting
+  - Allows LONG entries only in a BULL and SHORT entries only in a BEAR BTC
+    regime (EMA100/EMA400); any other state opens no new positions
+  - Runs a simulated $1,000 shared-cash account across up to
+    `max_concurrent_positions` positions, sized by a deterministic risk engine
+    (equity at risk, ATR stop distance, exposure caps, daily realized-loss
+    stop) — no hedge mode, at most one open position (either direction) per
+    symbol at any time
+  - Exits positions through their own 2x ATR(14) stop and a 2.5x ATR(14)
+    trailing stop, with no fixed take-profit by default
+  - Records a zero-cost SENTIMENT score (the public Crypto Fear & Greed Index +
+    lightweight keyword-scored news headlines) next to entries; it blocks
+    entries only when the veto is turned on
+  - Analyses daily equities (XIST, XNAS, XNYS) with RSI(14), MACD(12,26,9) and
+    SMA(200) when a Twelve Data API key is set; that part never trades
   - Persists all portfolio & trade state to `trades.json`, tolerant of legacy
     (long-only, pre-sentiment) files from earlier versions of this tool
   - Produces an End-of-Day Analyst Report with a rule-based, direction-aware
     "post-mortem" for every closed position across every symbol, exportable to
-    CSV / Markdown
+    CSV / Markdown, and a pass/fail scorecard for the Phase 1 strategy
 
 Run modes
 ---------
@@ -34,26 +38,28 @@ Run modes
 
 Important simulation assumptions (for honest interpretation of results)
 -------------------------------------------------------------------------
-  - This is a SIMPLIFIED perpetual-futures-style simulator: positions are
-    modeled at implicit 1x leverage. No funding rates, no liquidation engine,
-    and no maintenance-margin mechanics are modeled. A SHORT's PnL is settled
-    linearly against its margin, exactly as if 1 unit of margin controlled
-    1 unit of notional exposure.
+  - This is a SIMPLIFIED perpetual-futures-style simulator: crypto entries
+    sized by the risk engine use 1.5x isolated margin and every other position
+    is modeled at 1x. No funding rates, no liquidation engine, and no
+    maintenance-margin mechanics are modeled. PnL is settled linearly on the
+    notional exposure, for a SHORT as for a LONG.
   - Realized PnL on close is floored at zero equity (a position can lose at
     most the margin allocated to it) since there is no liquidation/auto-margin-
     call mechanism to enforce that boundary earlier, as a real exchange would.
-  - No trading fees, funding payments, or slippage are modeled.
-  - Each position is sized at a fixed `allocation_per_trade` (default $250)
-    drawn from the shared cash pool; closing returns 100% of that margin plus/
-    minus realized PnL. Cash is shared and finite across all symbols.
+  - Paper fills carry no trading fees, funding payments, or slippage; the
+    Phase 1 scorecard subtracts a modeled taker cost of 0.08% per fill.
+  - Margin is drawn from the shared cash pool; closing returns 100% of that
+    margin plus/minus realized PnL. Cash is shared and finite across all
+    symbols. The fixed `allocation_per_trade` (default $250) applies only when
+    a position is opened without the risk engine.
   - A symbol can hold at most ONE open position (LONG or SHORT) at a time —
     hedge mode (simultaneous long+short on the same symbol) is not supported.
   - Stop-Loss / Take-Profit are monitored against the latest polled price (not
     true tick-by-tick data), so fills are approximate, not exact.
   - Sentiment is a lightweight, zero-cost HEURISTIC (Fear & Greed Index +
-    keyword-scored headlines) — a soft filter on entries, not a validated
-    NLP/financial-sentiment model. It only ever blocks would-be entries; it
-    never forces an exit or overrides Stop-Loss / Take-Profit.
+    keyword-scored headlines), not a validated NLP/financial-sentiment model.
+    With the veto turned on it only ever blocks would-be entries; it never
+    forces an exit or overrides a stop.
   - This is a PAPER TRADING simulator. No real orders are ever placed.
 """
 

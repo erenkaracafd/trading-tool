@@ -6,7 +6,7 @@ inspection. No entry represents an assumption.
 ## Verification checkpoint (documentation only)
 
 - **Last verified:** 2026-08-16, `main` at `54c534a0a847d466c94450e69d78d73299460b37`
-  (1544 tests passing).
+  (1544 tests passing). Later changes are recorded as dated dispositions below.
 - **Mode:** documentation-only re-verification (Issue #40). No bug or behavior was
   fixed or changed.
 - Every entry below was re-checked against the current code and its referenced test(s);
@@ -249,6 +249,19 @@ evidence tests.
   `test_concurrent_position_cap_respected`, `test_concurrent_cash_limit_respected`,
   `test_concurrent_close_position_syncs_proceeds`) in `tests/test_persistence.py`.
 
+### Disposition (2026-12-25) — PR #150, Financial Phase 1 crypto strategy
+
+PR #150 (merged at `cfa511a`) changed three intentional simplifications for the crypto path.
+Their rows below are updated:
+
+- **S1:** risk-engine entries record a 2x ATR14 stop that a 2.5x ATR14 trailing stop
+  tightens, and no take-profit by default.
+- **S2:** the RSI thresholds matter only for the analysis-only daily and equity scans.
+- **S5:** risk-engine crypto entries use 1.5x isolated margin; other positions stay at 1x.
+
+The sentiment veto behind D5 is off by default; the score is still recorded. No other entry
+was re-verified for this disposition.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
@@ -274,11 +287,11 @@ evidence tests.
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Rationale |
 |----|---------------|----------|------------------|---------------|-----------|
-| S1 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/config.py` → `StrategyConfig` (`stop_loss_pct`, `take_profit_pct`); `trade_tool/stops.py` | The delivered deterministic risk path records volatility-aware ATR stop-loss/take-profit prices and evaluates those dynamic targets first. Fixed percentages (2%/5%) remain only as a compatibility fallback when legacy positions have no dynamic targets. | `test_open_position_with_risk_engine_sets_dynamic_sl_tp`, `test_check_dynamic_stop_loss_triggers_on_price`, and `test_stop_loss_exactly_at_threshold` in `test_execution.py` | Preserve the percentage fallback for legacy records; new risk-enabled entries remain governed by deterministic ATR sizing and recorded price targets. |
-| S2 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/config.py` → `StrategyConfig.rsi_oversold = 35.0` | RSI oversold threshold is 35, more sensitive than the traditional 30. Produces more LONG candidates. | Inspected config. | Tunable parameter — not a misconfiguration. The looser threshold is a deliberate choice for a 7-symbol watchlist. |
+| S1 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/config.py` → `StrategyConfig` (`stop_loss_pct`, `take_profit_pct`); `trade_tool/stops.py` | Risk-engine entries record a 2x ATR14 stop (kept between 0.5% and 8% of price) that a 2.5x ATR14 trailing stop tightens, and no take-profit unless one is configured. Fixed percentages (2%/5%) remain only for positions saved without a dynamic stop. | `test_open_position_with_risk_engine_sets_dynamic_sl_tp`, `test_check_dynamic_stop_loss_triggers_on_price`, and `test_stop_loss_exactly_at_threshold` in `test_execution.py`; `test_trailing_stop_level_and_ratchet` in `test_phase1_trend_breakout.py` | Preserve the percentage fallback for legacy records; new risk-enabled entries remain governed by deterministic ATR sizing and recorded price targets. |
+| S2 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/config.py` → `StrategyConfig.rsi_oversold = 35.0` | RSI oversold threshold is 35, more sensitive than the traditional 30. Produces more LONG candidates in the analysis-only daily scans; the crypto 1H strategy has not used RSI since PR #150. | Inspected config. | Tunable parameter — not a misconfiguration. The looser threshold was a deliberate choice for the original 7-symbol watchlist. |
 | S3 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/execution.py` → `TradeExecutor.close_position()` | PnL floored at zero — a position cannot lose more than its margin. No liquidation engine is modeled. | `test_pnl_floor_at_zero_equity` in `test_execution.py` | Documented in the `app.py` module docstring (simulation assumptions). |
 | S4 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/signals.py` → `get_confirmed_row()`; minimum-3-candles check in `trade_tool/market_data/providers/ccxt_crypto.py` → `DataFetcher.fetch_ohlcv()` | Minimum 3 rows required; `iloc[-2]` is the confirmed candle. For exactly 1 row (theoretical, blocked by min check), falls back to `iloc[-1]`. | `test_get_confirmed_row_selects_second_to_last`, `test_get_confirmed_row_single_row_fallback` in `test_pipeline.py` | The minimum-candle check in `DataFetcher.fetch_ohlcv()` makes single-row fallback effectively unreachable. |
-| S5 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/execution.py` → `TradeExecutor.open_position()` | `coin_amount = margin / price` for both LONG and SHORT. SHORT is modeled at 1x notional — you "borrow" and sell `amount` units at `price`. | `test_short_profitable_close` in `test_execution.py` | Documented in the `app.py` module docstring as simplified 1x perpetual-futures-style simulation. |
+| S5 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/execution.py` → `TradeExecutor.open_position()` | Risk-engine crypto entries use 1.5x isolated margin (`margin = notional / 1.5`) and PnL accrues on the notional. Every other position stays at 1x: `coin_amount = margin / price` for both LONG and SHORT. A SHORT "borrows" and sells `amount` units at `price`. | `test_short_profitable_close` in `test_execution.py`; `test_leveraged_pnl_accrues_on_notional` in `test_phase1_trend_breakout.py` | Documented in the `app.py` module docstring as a simplified perpetual-futures-style simulation. |
 | S6 | `INTENTIONAL_SIMULATION_SIMPLIFICATION` | `trade_tool/sentiment.py` → `SentimentAnalyzer.__init__` (`fng_ttl=1800`, `news_ttl=600`) | Sentiment is cached independently of market data. News sentiment can be up to 10 minutes old. | `test_fng_cache_reuse_before_ttl`, `test_news_cache_reuse_before_ttl` in `test_sentiment.py` | Intentional — news sentiment changes slowly; per-second freshness is unnecessary. |
 
 ## Behaviors Requiring Product Decisions
@@ -290,10 +303,10 @@ evidence tests.
 
 ## Runtime Dependency Note
 
-Verified 2026-08-16: the repository still has no `requirements.txt` or equivalent
-(no `pyproject.toml`, `setup.py`, or `Pipfile`); only `requirements-dev.txt`
-(`pytest`, `pytest-cov`) exists. Runtime dependencies are discovered during test
-setup:
+Verified 2026-12-25: the repository still has no `requirements.txt` or equivalent
+(no `pyproject.toml`, `setup.py`, or `Pipfile`). Only `requirements-dev.txt` (`pytest`,
+`pytest-cov`) and `requirements-yahoo.txt` (optional pinned `yfinance`) exist. Runtime
+dependencies are discovered during test setup:
 
 - `numpy` — indicator calculations
 - `pandas` — DataFrame operations

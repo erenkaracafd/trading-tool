@@ -3,6 +3,7 @@
 **Status:** Active roadmap contract  
 **Owner issue:** #130  
 **Baseline:** Phase 2E closed on `main` at `8cc26905009183cdd1098945c5ac82b45c789b93` after PR #129 / issue #128  
+**Gate status (2026-12-25):** Gate A cleared for XIST daily through Yahoo Finance (#132, #141; PR #143). Gate B (Phase 3A) in progress under #133. Gates C to F not started.  
 **Execution mode:** Paper trading only
 
 ## 1. Purpose

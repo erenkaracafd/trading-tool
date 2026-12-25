@@ -1,5 +1,64 @@
 # Project Status — Operational Checkpoint
 
+**Dated:** 2026-12-25
+**Reviewed merged base:** `main` at `cfa511a` (PR #150, merged 2026-12-25).
+**Evidence used:** current code and tests, merged history through PR #150, and the open
+GitHub issues on 2026-12-25.
+
+| Area | State |
+|------|-------|
+| Phase 2D risk engine | Final-closed (#114 / PR #115) |
+| Phase 2E decision engine | Final-closed (#128 / PR #129) |
+| Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); paper evaluation open |
+| Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
+| ML research R0 | Not started (#148) |
+| Codex workflow and automation queue | Not in use since 2026-12-20 |
+
+**Next dependency:** the maintainer orders the open work (#147, #148, external-data gates
+under #130) in the planning chat; see [ARCHITECTURE.md §38](ARCHITECTURE.md). Each step then
+becomes one GitHub issue for the implementation chat.
+
+**Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
+
+## Current baseline
+
+- Full suite on clean checkouts of `39d2442`, whose content is identical to `main` at
+  `cfa511a`: **2,509 passed**, none failed or skipped (2026-12-25, project-local `.venv`).
+- Execution mode: **paper trading only**. No real-money execution path exists.
+- Protected `trades.json`: the tracked file is unchanged. The SHA-256 of a Windows (CRLF)
+  checkout is `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
+  Running the app writes the maintainer's paper ledger into the working copy, so a local
+  difference is normal. Never commit, reset or overwrite it.
+
+## Financial Phase 1 — crypto 1H strategy (PR #150)
+
+The maintainer's first set of financial design decisions: crypto 1H, paper trading only. It
+is not roadmap Phase 1 (modularization). Changing a value below is a financial decision, not
+an implementation detail.
+
+| Rule | Value | Code |
+|------|-------|------|
+| Universe | BTC, ETH, SOL, XRP, DOGE, ADA, AVAX, LINK against USDT; reviewed every 3 months | `config.py` |
+| Entry | Closed 1H candle beyond the previous 20-candle high (LONG) or low (SHORT), right side of EMA200, ADX14 above 20 | `config.py`, `signals.py` |
+| BTC regime | BULL when close and EMA100 are above EMA400, BEAR when both are below; anything else opens no new positions | `signals.py` |
+| Competing entries | Fewest ATR14 past the level, then volume / SMA20 volume, then the fixed liquidity order | `signals.py`, `decision/engine.py` |
+| Initial stop | 2x ATR14, kept between 0.5% and 8% of price | `risk/config.py` |
+| Exit | 2.5x ATR14 trailing stop that only tightens; no fixed take-profit by default | `stops.py`, `execution.py` |
+| Position size | 1% of equity at risk per trade, at most 4 positions, total open stop risk at most 6% | `risk/config.py`, `config.py` |
+| Exposure | Notional at most 150% of equity, gross and per direction; 1.5x isolated margin on crypto | `risk/config.py` |
+| Daily loss | No new entries after a realized loss of 5% of start-of-day equity | `risk/config.py` |
+| Sentiment | Recorded; blocks entries only when the veto is turned on | `config.py` |
+| Verdict | Needs 60 closed trades. PASS: profit factor at least 1.15, net above 0, max drawdown at most 18%. EMERGENCY STOP: drawdown above 22%, more than 14 losses in a row, or profit factor below 1.0 after 60 trades | `reporting.py` |
+
+Not delivered with it: the LLM shadow risk score (its service is #147), a maker / 1.5%-risk
+profile, and a check of realized against planned cost (paper fills carry no fees, so the
+scorecard charges a modeled 0.08% per fill).
+
+## Checkpoint of 2026-10-01 (historical)
+
+Kept as recorded. The table at the top of this file is current.
+
 **Dated:** 2026-10-01
 **Reviewed merged base:** `main` at `aa1b41e0cff320328ad4ac9967947d28c68494c3`
 (PR #143, owner-accepted and merged 2026-09-28; #132 closed).
@@ -31,14 +90,9 @@ coverage, reliability/SLA guarantees, or authoritative holiday/half-day calendar
 the offline schema/protocol/mock foundation. Runtime SHADOW processing and full
 Phase 3A acceptance remain pending; no application AI mode is activated.
 
-**Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
-
-## Current baseline
-
 - Issue #144 pre-edit baseline on the reviewed merged base: decision models/audit/
   hardening/stabilization/pipeline **120 passed in 1.31s**; full suite
   **2,394 passed in 84.92s**. Post-change evidence is recorded below.
-- Execution mode: **paper trading only**. No real-money execution path exists.
 
 ## Issue #144 Phase 3A foundation
 
@@ -140,8 +194,9 @@ Phase 3A acceptance remain pending; no application AI mode is activated.
   through the Binance-oriented ccxt path: `DataFetcher("binance")` /
   `CcxtCryptoProvider`, routed via `MarketDataService` with
   `DEFAULT_ROUTE_POLICY` (only the `CCXT_BINANCE` provider is registered).
-  Timeframes `15m/1h/4h/1d`, RSI/MACD/SMA200 signals, sentiment entry filter,
-  shared-cash paper portfolio persisted in `trades.json`.
+  Timeframes `15m/1h/4h/1d`. Financial Phase 1 signals apply on `1h` only; the other
+  timeframes open no new positions. The dashboard shows the BTC regime, ADX, EMA200 and
+  the 20-candle levels. Shared-cash paper portfolio persisted in `trades.json`.
   **Multi-market daily analysis (no execution)** section (Phase 2A8C):
   * explicit **EQUITY search** for supported XIST/XNAS/XNYS results
     (`MarketDataService.search_instruments`, EQUITY only, limit 25);
@@ -341,6 +396,12 @@ scanning (2A10D).
 
 ## Truthful limitations (verified at this checkpoint)
 
+- Paper positions open and close only when the app runs (CLI scan, `--loop` or the
+  dashboard), so the 60 closed trades that the Financial Phase 1 verdict needs depend on
+  running time.
+- The crypto scan fetches its symbols one after another. On 2026-12-25 connections to
+  `api.binance.com` timed out and the dashboard waited more than 55 s; a later run of the
+  same code finished in 31 s.
 - Twelve Data adapter is daily (`1d`) only; Twelve Data's current
   zero-cost/free-validation access for XIST is treated as EOD/daily.
 - Only the official XIST trial symbol (`THYAO`) was intended for free validation of the
@@ -887,10 +948,13 @@ historical section are not current backlog declarations.
   PASS. The [final disposition](docs/GATE_A_FINAL_DISPOSITION.md) was accepted,
   PR #143 merged and #132 closed on 2026-09-28. Gate A is cleared for that bounded
   scope; Phase 3A is IN PROGRESS with #144's offline foundation. SHADOW service,
-  audit and integration remain separately planned under #133. #136 remains open
-  despite the recorded owner decision.
+  audit and integration remain separately planned under #133. #136 was closed on
+  2026-12-25 because its provider decision is delivered.
 
 ## Codex repository-native planning and execution
+
+**Not in use since 2026-12-20.** This section records how the Codex workflow worked. Current
+work follows [ARCHITECTURE.md §34](ARCHITECTURE.md#34-development-workflow).
 
 Repository-native Codex operation is separate from the legacy
 `tools/automation/**` runner:
@@ -937,7 +1001,10 @@ PR #61 subsequently merged; these requirements are not pending current work.
 
 ## Automation V2 operating summary
 
-The repository runs a bounded unattended issue-to-PR queue — see
+**Not in use since 2026-12-20.** Kept for reference; the rules apply again only if the
+maintainer turns the queue back on.
+
+The repository contains a bounded unattended issue-to-PR queue — see
 [`tools/automation/README.md`](tools/automation/README.md) for full mechanics.
 Automation V2.1 is merged (PR #23: Pro-only model pin, bounded spend per run,
 optional shutdown). Automation V2.2 (issue #38) is merged as of PR #39
@@ -989,8 +1056,9 @@ Standing automation properties (unchanged):
 
 Any PR touching a protected path (including `ARCHITECTURE.md`, repository
 workflow instructions, or agent behavior covered by an issue's mandatory
-human-stop contract) stops at `READY_FOR_HUMAN`: the automation/Codex runner
-leaves it as a draft PR and human review/merge is required.
+human-stop contract) needs the maintainer's decision before it is merged. The
+implementation chat leaves it as a draft PR. A merge that the maintainer asks for
+directly is that decision.
 
 ## Update protocol for future phase/architecture PRs
 
@@ -1006,6 +1074,7 @@ When an implementation, phase, or architecture PR is merged, update this file in
 5. Update provider capability boundaries and truthful limitations when applicable.
 6. Record any roadmap/design deviation in `PHASE_2A0_DESIGN.md` when its contract
    requires an amendment; do not silently invent an architecture decision.
-7. Re-run the full suite and confirm only intended files changed.
-8. If the PR is classified mandatory-human by its issue/architecture rules, keep it
-   `READY_FOR_HUMAN` and do not merge it through Codex.
+7. Run the validation that the [testing policy](AGENTS.md#testing-policy) requires and
+   confirm only intended files changed.
+8. If the PR is classified mandatory-human by its issue/architecture rules, keep it a
+   draft until the maintainer decides.

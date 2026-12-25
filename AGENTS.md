@@ -1,5 +1,9 @@
 # Codex Project Instructions
 
+> **Status (2026-12-25):** Codex is no longer used in this repository. Claude Code follows [`CLAUDE.md`](CLAUDE.md).
+> This file stays because its [testing policy](#testing-policy) and [code review rules](#code-review-rules) apply to every
+> agent. The `/plan-project`, `/run-project` and Codex merge rules below are inactive.
+
 ## Source of truth
 
 Before changing the repository:
