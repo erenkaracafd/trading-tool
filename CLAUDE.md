@@ -13,8 +13,8 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## Tech stack
 
 - Python 3 in the project-local `.venv` (currently 3.13). No build or packaging step: no `pyproject.toml`, `setup.py` or pytest config.
-- Runtime dependencies have no requirements file: numpy, pandas, ccxt (core); requests (sentiment, Twelve Data); streamlit, plotly (dashboard only).
-- `requirements-dev.txt`: pytest, pytest-cov. `requirements-yahoo.txt`: pinned yfinance (optional, imported lazily).
+- `requirements.txt` (pinned runtime packages): numpy, pandas, ccxt (core); requests (sentiment, Twelve Data); streamlit, plotly (dashboard only).
+- `requirements-dev.txt`: pinned pytest, pytest-cov. `requirements-yahoo.txt`: pinned yfinance (optional, imported lazily).
 
 ## Layout
 
@@ -39,7 +39,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 ## Commands (PowerShell, repo root; POSIX venv: `.venv/bin/python`)
 
-- Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install numpy pandas ccxt requests streamlit plotly -r requirements-dev.txt -r requirements-yahoo.txt`.
+- Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt`.
 - Dashboard: `.venv\Scripts\python.exe -m streamlit run app.py`.
 - CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`.
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive).

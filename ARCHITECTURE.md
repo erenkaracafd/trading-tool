@@ -558,6 +558,7 @@ trading-tool/
 ├── PHASE_2A0_DESIGN.md           # Phase 2A0 design contract + implementation errata
 ├── PROJECT_STATUS.md             # operational status checkpoint (live facts)
 ├── docs/                         # Gate A validation guide and evidence
+├── requirements.txt              # pinned runtime packages
 ├── requirements-dev.txt          # test tooling only (pytest, pytest-cov)
 ├── requirements-yahoo.txt        # optional pinned yfinance
 ├── trades.json                   # paper trade state (protected hash)

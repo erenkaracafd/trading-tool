@@ -1,0 +1,6 @@
+numpy==2.5.2
+pandas==3.0.5
+ccxt==4.5.73
+requests==2.34.2
+streamlit==1.61.1
+plotly==6.9.0

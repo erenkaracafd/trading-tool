@@ -303,10 +303,11 @@ was re-verified for this disposition.
 
 ## Runtime Dependency Note
 
-Verified 2026-12-25: the repository still has no `requirements.txt` or equivalent
-(no `pyproject.toml`, `setup.py`, or `Pipfile`). Only `requirements-dev.txt` (`pytest`,
-`pytest-cov`) and `requirements-yahoo.txt` (optional pinned `yfinance`) exist. Runtime
-dependencies are discovered during test setup:
+[requirements.txt](requirements.txt) pins the runtime packages (issue #153),
+[requirements-dev.txt](requirements-dev.txt) the test tooling and
+[requirements-yahoo.txt](requirements-yahoo.txt) the optional `yfinance`. Only these
+direct dependencies are pinned: there is no lock file, `pyproject.toml`, `setup.py` or
+`Pipfile`. What the runtime packages are for:
 
 - `numpy` — indicator calculations
 - `pandas` — DataFrame operations
@@ -315,5 +316,3 @@ dependencies are discovered during test setup:
   for core trading; degrades gracefully)
 - `streamlit` — web UI (optional, only for `streamlit run`)
 - `plotly` — charting (optional, only for Streamlit charts)
-
-This note is documentation only: no dependency file was added or changed.
