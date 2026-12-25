@@ -121,16 +121,16 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 
 | Order | ID | Issue | Size | Risk | Needs | State |
 |-------|----|-------|------|------|-------|-------|
-| 1 | M0-1 | Runtime requirements file | S | low | - | Ready |
-| 2 | M0-2 | Tests on every pull request | S | low | M0-1 | Ready |
-| 3 | M1-1 | Simulated clock and in-memory state | M | high | M0-2 | Ready |
-| 4 | M1-2 | Candle history store | M | medium | M0-2 | Ready |
-| 5 | M1-3 | Entry at the live price, for ten minutes | S | high | M1-1 | Ready |
-| 6 | M1-4 | Stops on closed candles | M | high | M1-1 | Ready |
-| 7 | M1-5 | Position size | S | high | M0-2 | Ready |
-| 8 | M1-6 | Replay runner | M | high | M1-1 to M1-5 | Ready |
-| 9 | M1-7 | Replay report | M | medium | M1-6 | Ready |
-| 10 | M1-8 | Evidence report for the current rules | S | low | M1-7 | Ready |
+| 1 | M0-1 | Runtime requirements file ([#153](https://github.com/erenkaracafd/trading-tool/issues/153)) | S | low | - | Ready |
+| 2 | M0-2 | Tests on every pull request ([#154](https://github.com/erenkaracafd/trading-tool/issues/154)) | S | low | M0-1 | Ready |
+| 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Ready |
+| 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Ready |
+| 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Ready |
+| 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Ready |
+| 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Ready |
+| 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Ready |
+| 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Ready |
+| 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Ready |
 | 11 | M2-1 | Versions as data | M | medium | M1-8 | Outline |
 | 12 | M2-2 | Round 1: V1 to V4 | S | medium | M2-1 | Outline |
 | 13 | M2-3 | Round 2: V5 and V6 | M | medium | M2-2 | Outline |
@@ -641,13 +641,14 @@ because M1-4 reads its last processed candle.
 - Below that, without effect on the result: the standard error of the average R; the profit factor
   in R; tables by year, quarter, side and pair; trades per month; entries skipped by DEC-4; the
   same trades at half and at double cost; the funding estimate of DEC-1; and how often a window of
-  40 trades would break an emergency limit of DEC-3.
+  40 trades would break the limits of DEC-3 for drawdown or for losses in a row.
 - The header names commit, settings, period and candle fingerprint.
 
 **Files.** `trade_tool/replay/report.py` (new), `trade_tool/replay/__main__.py` (new),
 `tests/test_replay_report.py` (new), `CLAUDE.md` (command list), `PROJECT_STATUS.md`.
 
-**Not in this issue.** Dashboard, charts, `trade_tool/reporting.py`.
+**Not in this issue.** Dashboard, charts, `trade_tool/reporting.py`, a run of `--evidence` on real
+data (M1-8).
 
 **Done when.**
 

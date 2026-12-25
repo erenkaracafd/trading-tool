@@ -17,9 +17,9 @@ GitHub issues on 2026-12-25.
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M0-1, then M0-2. [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of
-work, the maintainer's decisions and the issue list; the implementation chat takes one issue at
-a time.
+**Next step:** M0-1 (#153), then M0-2 (#154). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+the order of work, the maintainer's decisions and the issue list; the implementation chat takes
+one issue at a time.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
