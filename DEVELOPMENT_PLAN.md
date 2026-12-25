@@ -1,0 +1,1032 @@
+# Development Plan
+
+**Dated:** 2026-12-25
+**Base:** `main` at `f1f17c1`
+**Status:** in force once it is on `main`. DEC-1 to DEC-4 are decided; DEC-5 to DEC-13 wait until
+they are needed ([section 4](#4-decisions-the-maintainer-makes))
+
+This file puts the work after 2026-12-25 in order and cuts it into issues that one
+implementation chat can finish one at a time. It replaces the order of the older plans, not
+their content: `ARCHITECTURE.md`, `EXTERNAL_DATA_INTEGRATION_PLAN.md` and
+`PHASE_2A0_DESIGN.md` stay in the repository, and their safety rules still apply
+([section 8](#8-what-happened-to-the-older-plans)).
+
+Milestones are called M0 to M10 so that nobody confuses them with the roadmap phases, the
+financial phases or the external-data gates. Decisions are called DEC-1 to DEC-13, because
+`BUGS.md` already uses D1 to D9.
+
+1. [Starting point](#1-starting-point)
+2. [Order of work](#2-order-of-work)
+3. [Issue list](#3-issue-list)
+4. [Decisions the maintainer makes](#4-decisions-the-maintainer-makes)
+5. [Rules for the implementation chat](#5-rules-for-the-implementation-chat)
+6. [Issues in detail: M0, M1 and M3](#6-issues-in-detail-m0-m1-and-m3)
+7. [Outlines: M2 and M4 to M10](#7-outlines-m2-and-m4-to-m10)
+8. [What happened to the older plans](#8-what-happened-to-the-older-plans)
+9. [Keeping this plan current](#9-keeping-this-plan-current)
+
+---
+
+## 1. Starting point
+
+**Working:** the multi-market data layer, the risk engine, the decision engine with a
+replayable audit, the crypto 1H strategy in paper mode, and the offline AI schemas.
+
+**Not started:** the paper evaluation of the crypto strategy (the ledger holds 0 trades), any
+running AI, and a strategy for BIST or US stocks.
+
+### Evidence behind this order
+
+On 2026-12-25 a throwaway script drove the app's own signal, risk and execution code over
+Binance 1H candles from 2024-01-01 to 2026-12-25, with the eight pairs and the rules of that day,
+including 1% risk per trade. R is the amount a trade risks: position size times the distance
+from entry to the first stop.
+
+| Question | Result |
+|----------|--------|
+| How many trades? | 1,945 closed, about 54 a month |
+| How long do 60 closed trades take? | 22 to 51 days when the app runs all the time |
+| Does the strategy earn money? | Profit factor 1.09 before costs, 0.92 after costs. DEC-1 asks for 1.15 after costs |
+| And on one account without restarts, as DEC-1 measures it? | 2024: 1.053 before and 0.897 after costs, worst drawdown 50%. 2025 to now: 1.007, 0.852 and 73%. The drawdowns belong to 1% risk; DEC-1 now sets 0.5% |
+| What does one trade bring on average? | +0.05 R before costs, -0.03 R after. Costs take 0.08 R |
+| Is it stable? | Net profit factor per quarter from 0.46 to 1.42, above 1.0 in 5 of 12 quarters |
+| What would the old 60-trade test have said? | Of all 60-trade windows, 27% end in PASS, 7% in NOT PASSED and 66% in EMERGENCY STOP |
+| What if the app is off for nine hours every night (21:00 to 06:00 UTC)? | About 38 closed trades a month instead of 50 (2026) |
+
+A second script that shares no code with the app (own indicators, no shared cash limit) gave
+2,829 trades and a net profit factor of 0.98.
+
+These are planning estimates. The scripts are not reviewed and not in the repository. Unless
+the table says otherwise, the account starts again with $1,000 every quarter. Stops fill exactly
+at the stop price, and short positions pay no funding. M1 replaces the estimate with a tested
+tool.
+
+What follows:
+
+1. **History first.** The current rules show no edge after costs. A tested replay (M1) has to
+   confirm or correct this before more is built on the strategy.
+2. **The strategy question comes before the paper-run tools.** They are only worth building for
+   a strategy that has passed DEC-1, so the strategy rounds (M2) come before the paper run (M3).
+3. **The paper run gets a different job.** Sixty trades cannot tell a good strategy from a
+   lucky one: an average edge of 0.1 R needs about 1,050 trades to show. The paper run proves
+   that the live app does what the replay does.
+4. **AI comes after the strategy question.** An AI filter cannot be judged on top of a
+   strategy that may still be replaced.
+
+---
+
+## 2. Order of work
+
+The rows run from top to bottom.
+
+```text
+M0 Base --> M1 Replay --> not KEEP --> M2 Strategy rounds --> M3 Paper run --> counted run
+                |                                              ^               (in the background)
+                +--------> KEEP: skip M2 ----------------------+
+
+No version reaches KEEP in M2: the strategy is retired, and M3 waits until BIST needs it.
+
+M4 AI shadow --> M5 BIST --> M6 News --> M7 AI analysts --> M8 Comparison --> M9 Veto test
+                    |
+                    +--> M10 US stocks
+
+R  ML research: any time after M1-2, never blocks the rest
+```
+
+| Milestone | What exists afterwards | Finished when |
+|-----------|------------------------|---------------|
+| M0 Base | A setup that can be rebuilt, tests on every pull request | A pull request shows a green test run |
+| M1 Replay evidence | The rules of DEC-1, DEC-2 and DEC-4 in the app, and a tested tool that replays the strategy over years of candles | The evidence report is merged and says KEEP, CHANGE or RETIRE |
+| M2 Strategy rounds | A version that passes DEC-1, or a retired strategy | The passing version is the app's rule set, or crypto entries are switched off |
+| M3 Paper run | Own state folder, fixed rules, coverage report, comparison with the replay | A 7-day trial covers at least 95% of the hours, every difference from its replay is explained, and the counted run has started |
+| M4 AI shadow | AI can watch and be recorded, never act (roadmap Phase 3A) | The acceptance list of #133 is met |
+| M5 BIST daily | BIST data, strategy, replay and paper trading (Financial Phase 2) | The evidence report is merged and the BIST paper run has started |
+| M6 News | Stored, normalized news and a news analyst in shadow (Gate C, Phase 3B) | The analyst runs on stored news only |
+| M7 AI analysts | Market analyst and post-trade reviewer in shadow (Phases 3C, 3D) | Both write validated records linked to decisions |
+| M8 Comparison | Baseline against baseline plus AI (rest of Phase 4) | The evidence report is merged and DEC-10 can be decided |
+| M9 Veto test | AI may block entries in a paper experiment (first step of Phase 5) | The result is compared with shadow mode |
+| M10 US stocks | The M5 path for US stocks (Financial Phase 3) | Same as M5 |
+
+Real-money trading, broker credentials and the `ENFORCED` AI mode are not part of this plan.
+
+---
+
+## 3. Issue list
+
+Sizes: **S** is up to about 150 changed lines of production code, **M** up to about 400.
+Nothing larger is planned; larger work is split.
+
+States: **Ready** is fully described and needs no decision. **Decision** waits for section 4.
+**Outline** becomes a full issue when its milestone comes up.
+
+| Order | ID | Issue | Size | Risk | Needs | State |
+|-------|----|-------|------|------|-------|-------|
+| 1 | M0-1 | Runtime requirements file ([#153](https://github.com/erenkaracafd/trading-tool/issues/153)) | S | low | - | Ready |
+| 2 | M0-2 | Tests on every pull request ([#154](https://github.com/erenkaracafd/trading-tool/issues/154)) | S | low | M0-1 | Ready |
+| 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Ready |
+| 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Ready |
+| 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Ready |
+| 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Ready |
+| 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Ready |
+| 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Ready |
+| 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Ready |
+| 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Ready |
+| 11 | M2-1 | Versions as data | M | medium | M1-8 | Outline |
+| 12 | M2-2 | Round 1: V1 to V4 | S | medium | M2-1 | Outline |
+| 13 | M2-3 | Round 2: V5 and V6 | M | medium | M2-2 | Outline |
+| 14 | M2-4 | Adopt the passing version, or switch entries off | M | high | M2-2 or M2-3 | Outline |
+| 15 | M3-1 | State folder | S | high | M0-2 | Ready |
+| 16 | M3-2 | Run file with fixed rules | M | high | M3-1 | Ready |
+| 17 | M3-3 | Dashboard observer mode | M | high | M3-2 | Ready |
+| 18 | M3-4 | Ledger safety | S | high | M0-2 | Ready |
+| 19 | M3-5 | Coverage report | S | medium | M3-2 | Ready |
+| 20 | M3-6 | Give up quickly when Binance does not answer | S | medium | M0-2 | Ready |
+| 21 | M3-7 | Paper run criteria | S | medium | M3-2 | Ready |
+| 22 | M3-8 | Paper run guide | S | low | M3-3, M3-4, M3-5, M3-7 | Ready |
+| 23 | M3-9 | Compare a paper run with its replay | M | medium | M1-7, M3-8, 7 days of trial run | Ready |
+| 24 | M4-1 | Shadow service ([#147](https://github.com/erenkaracafd/trading-tool/issues/147)) | M | medium | M0-2 | Ready |
+| 25 | M4-2 to M4-4 | AI audit, loop integration, closeout | S-M | medium | M3-1, M4-1 | Outline |
+| 26 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3 | Decision DEC-6, DEC-7 |
+| 27 | M5-1 to M5-3 | BIST without a key, data check, calendar | S-M | medium | M0-2 | Outline |
+| 28 | M5-4 to M5-8 | BIST replay, portfolio, strategy, paper trading | S-M | high | M1-7, M5-2, M5-3 | Decision DEC-8 |
+| 29 | M6 to M10 | Later milestones | - | - | see section 7 | Outline |
+
+**No idle time.** Nothing in M0 and M1 waits for a decision any more. If a later issue has to
+wait, take the next Ready issue whose needs are merged. M3-1, M3-4 and M3-6 help whatever happens
+to the strategy, and M4-1 runs offline and does not depend on it either.
+
+**If the strategy is retired**, M4-1 and M5-1 to M5-3 come next, and M3 follows when a BIST
+strategy needs a paper run.
+
+A trial paper run may start at any time from a separate checkout. It finds practical problems;
+its result does not count.
+
+---
+
+## 4. Decisions the maintainer makes
+
+Financial decisions are never filled in by a chat. A decision is written here with its date
+before the issues that need it start. DEC-1 to DEC-4 were made on 2026-12-25, before any tested
+result existed. Their limits do not change once the first evidence run has started.
+
+### DEC-1 Keep, change or retire the crypto strategy
+
+The replay covers two periods: 2021 to 2024, and 2025 to the last full month. Each period runs on
+one continuous account, without restarts, with **0.5% risk per trade**. All figures are after
+costs of 0.08% per fill unless a line says otherwise.
+
+| Result | Condition |
+|--------|-----------|
+| KEEP | In **both** periods: profit factor at least 1.15, average at least +0.07 R, maximum drawdown at most 25%, and enough closed trades |
+| CHANGE | Not KEEP, but in at least one period the profit factor is at least 1.05 before costs or at least 0.90 after costs |
+| RETIRE | In both periods the profit factor is below 1.05 before costs and below 0.90 after costs. The current 1H rules are dropped |
+
+| Enough closed trades | 2021 to 2024 | From 2025 on | Both together |
+|----------------------|--------------|--------------|---------------|
+| Rules on 1H candles | 400 | 200 | 1,000 |
+| Rules on 4H candles | 300 | 150 | 500 |
+
+After CHANGE and after RETIRE, the versions below are tried. The whole strategy is retired only
+when none of them reaches KEEP.
+
+- Why two periods: 2021 to 2024 holds a full market cycle, 2025 on shows the present. Passing
+  only one of them can be luck.
+- Why RETIRE does not end the rounds: costs weigh heavily on the current rules, and the 4H and the
+  filtered versions lower exactly this burden.
+- Why fewer trades on 4H candles: a position is held longer, so there are fewer of them.
+- Why 0.5% risk: at 1%, the drawdown limit did not fit the other limits. The known trades were
+  shuffled and improved to +0.10 R on average, which is better than DEC-1 asks for. On 1H candles
+  the typical worst drawdown was still 39% to 51% at 1% risk, and 22% to 29% at 0.5%.
+
+**Versions.** At most two rounds with six fixed versions. No version is added after a result is
+known. What a row does not name follows the rules of the app, including DEC-2, DEC-4 and 0.5%
+risk per trade.
+
+| Version | Round | Rules |
+|---------|-------|-------|
+| V1 | 1 | 4H candles: BTC regime with EMA25 and EMA100, trend filter EMA50, breakout of the previous 20 candles |
+| V2 | 1 | 1H candles: breakout of the previous 48 candles, first stop 2.5 x ATR14, trailing stop 3.5 x ATR14 |
+| V3 | 1 | 1H candles with two more entry conditions: volume above 1.2 x its 20-candle average, and ATR14 at least 1.2% of the price |
+| V4 | 1 | V1 with wider stops: first stop 2.5 x ATR14, trailing stop 3.5 x ATR14 |
+| V5 | 2 | The best version of round 1 with limit orders for the entry: 0.03% cost for the entry, 0.08% for the exit |
+| V6 | 2 | V5 with 0.75% risk per trade |
+
+- **Round 1.** V1 to V4 compete on 2021 to 2024. The best one is the version with the highest
+  profit factor after costs among those that meet all KEEP limits there. It is tested on the later
+  period once. If no version meets them all, the later period is not used, and the best one is the
+  version with the highest profit factor after costs among those with enough trades. Reason:
+  otherwise a version that breaks a limit could push out one that meets them all.
+- **Round 2.** Only if the best version misses KEEP but has a profit factor of at least 1.15
+  before costs in 2021 to 2024. Otherwise the strategy is retired without round 2. An entry counts
+  only if the price comes back to the limit in time. If V5 and V6 both pass, V5 wins. Reason: a
+  stop always pays the taker cost, and limit orders that are always filled show a profit that does
+  not exist.
+- **Funding.** The history of funding payments is not part of the test. The report shows an
+  estimate, 0.025% of the position size per day held, as information only.
+
+### DEC-2 Late entries and missed stops
+
+- An entry is booked at the live price of the cycle that opens it, never at an old closing price.
+- It is allowed for 10 minutes after the signal candle closed, 15 minutes for a 4H version. Then
+  the signal is cancelled and the next closed candle counts.
+- Every closed candle is checked once against the stop, whether the app was running or off. If
+  the candle reached the stop, the position closes at the stop price. If it opened beyond the
+  stop, the position closes at that opening price. The usual exit cost applies.
+
+Reason: nobody gets a price from 40 minutes ago, and a real stop order waits on the exchange
+around the clock and reacts even to a touch of one second.
+
+### DEC-3 What the replay judges and what the paper run judges
+
+- **The replay** says whether the strategy earns money, with the number of trades from DEC-1.
+- **The paper run** says whether the app does what the replay does. It uses 0.5% risk per trade
+  too. These rules replace the old ones (60 trades, profit factor, 14 losses in a row):
+
+| Result | Condition |
+|--------|-----------|
+| Sample | At least 30 days and at least 40 closed trades |
+| PASS | At least 95% of signals and directions match the replay of the same period, fills differ by at most 0.15% on average, maximum drawdown at most 22%, no accounting or stop error |
+| EMERGENCY STOP | Drawdown above 22%, or more than 20 losses in a row, or the average R of the last 20 closed trades is more than 0.15 R worse than in the replay of the same period |
+
+Reason: 60 trades are mostly noise, and 14 losses in a row are normal bad luck when 34% of the
+trades win.
+
+### DEC-4 Smallest position
+
+An entry is skipped when its real risk would be less than 35% of the planned risk, and the slot
+stays free. Reason: a very small position adds little and can block a full-size trade. At the old
+1% risk, this would have skipped about 5% of the entries in the estimate. At 0.5%, cash runs short
+less often.
+
+### How the planning chat reads these decisions
+
+The decisions leave some details to the reader. These readings are used in the issues; the
+maintainer corrects them here if one is wrong.
+
+- Round 1 runs after CHANGE and after RETIRE. After KEEP nothing has to be replaced, so the rounds
+  are skipped.
+- Each period of DEC-1 starts with the app's own $1,000. Profit factor is measured in dollars.
+  "Before costs" means the same trades without their costs. Drawdown counts closed trades, as the
+  scorecard does today.
+- V5 and V6 need the number of trades that belongs to their candles. An order that is not filled
+  is not a trade. Like in round 1, the later period is calculated only for a version that meets
+  all limits in 2021 to 2024.
+- The limit order of V5 and V6 stands at the closing price of the signal candle, for the 10 or
+  15 minutes of DEC-2. It counts as filled only when the price trades beyond it.
+- The first stop is calculated from the real entry price.
+- An exit found in a closed candle is dated to the end of that candle, so the loss counts for the
+  day on which it happened.
+- DEC-4 compares after every reduction: cash, exposure and open risk. A skipped signal is not
+  tried again on the same candle.
+- A paper trade matches when pair, direction and signal candle are the same. The share is the
+  number of matched trades divided by the larger of the two trade counts. The fill difference is
+  the average distance, whether better or worse. R is compared before costs, because the paper
+  account pays none.
+- A paper run that has its sample but misses PASS is NOT PASSED. Its differences become bug
+  issues, and a new run starts.
+
+What follows from them:
+
+- **The counted run needs a computer that is always on.** Of 40 trades, only two may differ. In
+  the estimate, nine hours off every night cost a quarter of the trades. This makes DEC-5 more
+  urgent.
+- **A 4H version needs patience.** At the smallest sample of 500 trades in six years, 40 paper
+  trades take almost six months.
+- **V6 can only inform.** It makes almost the same trades as V5 with a larger drawdown. In 18,000
+  simulated runs it never passed when V5 failed, and if both pass, V5 wins.
+- **The daily loss limit of 5% will hardly ever act.** At 0.5% risk it takes about ten full losses
+  in one day.
+- **The later period is not unseen for the current rules**, because the estimate in section 1
+  covers 2024 to 2026. For V1 to V6 nothing has been calculated, on purpose.
+
+### Open decisions
+
+| ID | Kind | Question | Needed for | Suggestion from planning |
+|----|------|----------|------------|--------------------------|
+| DEC-5 | project | Where does the counted paper run live? | end of M3 | This PC for the trial. A small server for the counted run if this PC is switched off at night |
+| DEC-6 | project | Which AI vendor and model, and what monthly budget? | M4-5 | Decide after M4-3, when the number of calls is known |
+| DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
+| DEC-8 | financial | BIST strategy: stocks, entry and exit rules, long only or not, risk limits, costs, starting cash in TRY | M5-4 | Decide after M5-2 shows which data can be trusted |
+| DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | Decide on the source study M6-2 |
+| DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
+| DEC-11 | financial | US stock strategy | M10 | After the BIST results |
+| DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
+| DEC-13 | financial | Are the eight crypto pairs still the right ones? | Every 3 months, next in March 2027 | Change pairs only between two runs, because the pairs belong to the rules of a run |
+
+---
+
+## 5. Rules for the implementation chat
+
+These add to `CLAUDE.md` and the `/work-issue` skill.
+
+1. One issue per chat. Start a new chat, run `/work-issue <number>`, stop at the draft pull
+   request.
+2. Read the issue, `CLAUDE.md` and the files the issue names. Do not read whole planning
+   documents.
+3. "Files" is a closed list. If another file is needed, stop and report it.
+4. Never fill an open decision of section 4 with a guess.
+5. If the change grows past the size in section 3, or a second behavior appears, stop and
+   propose a split.
+6. Every issue here follows the Phase 3+ testing policy in `AGENTS.md`: few tests, each for a
+   real risk. New tests go into the file the issue names. Existing tests stay as they are,
+   unless the issue names the test that changes.
+7. Something else is wrong? Write it into the handoff for the planning chat. Do not fix it.
+8. Never run V1 to V6 before their issue, not even to try them out. A result cannot be unseen.
+9. Paper trading only. Never stage `trades.json`.
+
+---
+
+## 6. Issues in detail: M0, M1 and M3
+
+These milestones are described in full, because their rules are decided. M2 is an outline in
+section 7: whether it happens depends on the result of M1.
+
+**Validation** is the same for every issue: the new tests and the tests of the changed modules
+while working, then the full suite once at the end. From M0-2 on, GitHub runs the full suite.
+Section 3 gives the risk class that the testing policy asks for.
+
+### M0-1 Runtime requirements file
+
+**Goal.** Anyone can rebuild the environment in which the tests were measured.
+
+**Today.** Runtime packages are listed in `CLAUDE.md` and `BUGS.md` without versions. The
+project's `.venv` holds numpy 2.5.2, pandas 3.0.5, ccxt 4.5.73, requests 2.34.2,
+streamlit 1.61.1, plotly 6.9.0, pytest 9.1.1 and pytest-cov 7.1.0.
+
+**Do.**
+
+- Add `requirements.txt` with the six runtime packages at these versions.
+- Pin the two test packages in `requirements-dev.txt`.
+- Point the setup command in `CLAUDE.md` and the dependency note in `BUGS.md` to the files.
+
+**Files.** `requirements.txt` (new), `requirements-dev.txt`, `CLAUDE.md`, `BUGS.md`,
+`ARCHITECTURE.md` (§8 tree), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Upgrades, `pyproject.toml`, hash-locked files.
+
+**Done when.** A new temporary virtual environment, built only from the three requirements
+files, passes the full suite with the same count as `main`.
+
+### M0-2 Tests on every pull request
+
+**Goal.** Every pull request carries its own full test result. The implementation chat can
+then run focused tests and leave the full suite to GitHub.
+
+**Do.**
+
+- Add a workflow that runs `python -m pytest -q` for pull requests to `main` and pushes to
+  `main`: `windows-latest`, Python 3.13, the three requirements files, read-only permissions,
+  no secrets.
+- State in the testing policy and in the `/work-issue` skill that the green run on `main` counts
+  as the baseline before editing, and a green run on the pull request's head commit as the
+  full-suite evidence afterwards.
+
+**Files.** `.github/workflows/tests.yml` (new), `AGENTS.md`,
+`.claude/skills/work-issue/SKILL.md`, `CLAUDE.md`, `PROJECT_STATUS.md`.
+
+**Not in this issue.** Linters, coverage limits, other operating systems, scheduled runs.
+
+**Done when.** The run on this pull request is green, and its number of passed tests equals a
+local run on the same commit.
+
+**Stop and report if** a test passes locally but fails on GitHub for a reason other than plain
+runner setup, such as a missing git identity.
+
+### M1-1 Simulated clock and in-memory state
+
+**Goal.** The paper-trading path can run at a simulated time and without touching the disk.
+Normal use does not change.
+
+**Today.** `TradeExecutor` reads the real time for entry times, trade times, the daily baseline
+and today's realized result. `DecisionEngine.plan_decisions` accepts `now`, but
+`evaluate_and_trade_all` does not pass it. Loading, saving and locking always use
+`storage_path`.
+
+**Do.**
+
+- `TradeExecutor(..., clock=None)`: a function that returns an aware UTC time. The default is
+  the real time, looked up at call time so that existing test patches keep working. The name
+  of a corrupt-file backup keeps using the real time.
+- `storage_path=None` means in memory: no load, no save, no lock file, no audit file.
+- `evaluate_and_trade_all` passes the executor's time to `plan_decisions`.
+
+**Files.** `trade_tool/execution.py`, `trade_tool/pipeline.py`,
+`tests/test_simulated_clock.py` (new), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Trading rules, `trade_tool/decision/engine.py`, file formats, CLI,
+dashboard.
+
+**Done when.**
+
+- All existing tests pass unchanged.
+- With a fixed clock, entry time, trade times, baseline day, today's realized result and plan
+  time all come from it.
+- The trailing stop moves correctly for a position opened at a simulated past time.
+- With `storage_path=None`, a full open, trail and close cycle creates no file.
+
+### M1-2 Candle history store
+
+**Goal.** Complete, checkable candle history for the eight pairs on the local disk.
+
+**Today.** `DataFetcher.fetch_ohlcv` returns only the newest candles, at most 1,000. Binance has
+BTC and ETH from August 2017; the youngest pair, AVAX, starts on 2020-09-22. A trial download of
+27,720 hourly candles per pair had no gaps.
+
+**Do.**
+
+- `providers/ccxt_history.py`: fetch closed candles page by page, 1,000 per request, with a
+  fixed number of retries.
+- `history.py`: one CSV per pair and timeframe under `storage/history/` (already ignored by
+  git). Two timeframes, 1H and 4H, because V1 and V4 of DEC-1 use 4H candles. Later runs add only
+  missing candles. A manifest records first and last candle, count, gaps and SHA-256.
+- A loader that returns a date range with the same columns and UTC index as
+  `DataFetcher.fetch_ohlcv`.
+- A command: `python -m trade_tool.market_data.history --from 2020-10-01 --timeframe 1h`.
+- Refuse a file with a wrong hash, a wrong order or impossible prices. Never repair data silently.
+
+**Files.** `trade_tool/market_data/history.py` (new),
+`trade_tool/market_data/providers/ccxt_history.py` (new), `tests/test_candle_history.py` (new),
+`ARCHITECTURE.md` (§8 tree), `CLAUDE.md` (command list), `PROJECT_STATUS.md`.
+
+**Not in this issue.** `DataFetcher`, `CcxtCryptoProvider`, `MarketDataService`, stocks.
+
+**Done when.**
+
+- Offline tests with a fake exchange cover paging, resuming, the retry limit, the unfinished
+  last candle, a gap and a damaged file.
+- One live run for all eight pairs from 2020-10-01 works in both timeframes. The manifests are in
+  the pull request text; the data is not committed.
+
+### M1-3 Entry at the live price, for ten minutes
+
+**Goal.** An entry is booked at a price that was really available (DEC-2).
+
+**Today.** An entry is booked at the closing price of the signal candle, even when it was blocked
+at first and became possible only up to an hour later. In the estimate, 3% of the entries came
+late like this.
+
+**Do.**
+
+- `TrendBreakoutConfig` gets `max_entry_delay_minutes = 10`.
+- Every entry uses the live price of the current cycle for its size, its first stop and its
+  recorded price.
+- When `evaluate_and_trade_all` gets the strategy settings (`trailing_stop`), it blocks an entry
+  whose signal candle closed more than ten minutes ago by the executor's clock, whatever held it
+  back before: reason `BLOCK_STALE_SIGNAL`, outcome `BLOCKED_STALE`, not tried again on this
+  candle.
+- Without these settings there is no time limit, as today, because existing tests use old dates.
+
+**Files.** `trade_tool/config.py`, `trade_tool/decision/engine.py`, `trade_tool/pipeline.py`,
+`tests/test_entry_window.py` (new), `BUGS.md` (D3), `PROJECT_STATUS.md`.
+
+**Not in this issue.** `evaluate_and_trade_symbol`, which the app does not call. Exits. The
+15 minutes for 4H candles (M2-4).
+
+**Done when.**
+
+- An entry in the first cycle, and one that becomes possible after five minutes, are booked at the
+  live price of their cycle, with the first stop two ATR14 away from it.
+- After eleven minutes the entry is refused, the audit shows the reason, and the next candle can
+  open a trade again.
+- All existing tests pass unchanged. A draft passed the 917 tests of the affected modules on
+  2026-12-25.
+
+### M1-4 Stops on closed candles
+
+**Goal.** A stop that was reached while nobody looked is found and booked (DEC-2).
+
+**Today.** A stop is compared only with the price at the moment of a cycle. What happened between
+two cycles, or while the app was off, is never seen. After a break the trailing stop moves once,
+from all candles together, instead of candle by candle.
+
+**Do.**
+
+- At the start of a cycle, go through the closed candles after the pair's last processed candle,
+  oldest first. Opened beyond the stop: close at the opening price. Reached the stop: close at
+  the stop price. Otherwise move the trailing stop with this candle and take the next one.
+- The candle in which a position was opened counts as a whole, as it does in the replay.
+- Date the exit to the end of that candle. `close_position` gets an optional time for this.
+- Check every candle exactly once. Save the moved stop and the last processed candle of a held
+  pair together, under the ledger lock. Otherwise, after a crash, a candle could be compared with
+  a stop that it moved itself.
+- A signal on the last closed candle can still open a trade in the same cycle, as it can today
+  after a stop inside that candle.
+- Run it only with the strategy settings and on their timeframe, like the trailing stop today.
+- The exit has its own note in the trade list and appears in the output of the cycle. The audit
+  format stays as it is: the exit happens before the planning snapshot, like a moved trailing stop
+  today.
+- The app loads 1,000 candles, about 40 days. After a longer break, start with the oldest one and
+  print a warning.
+
+**Files.** `trade_tool/execution.py`, `trade_tool/stops.py`, `trade_tool/pipeline.py`,
+`tests/test_closed_candle_stops.py` (new), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Take-profit prices (off by default), positions with percentage stops,
+other timeframes.
+
+**Done when.**
+
+- For LONG and SHORT, a touch, a gap and a miss give the results calculated by hand.
+- A break of several hours gives the same exit price, exit time and stop as a run without a break.
+  In a draft, price and stop were the same for 400 of 400 random positions.
+- A stop reached yesterday does not count for today's loss limit.
+- A second cycle on the same candles changes nothing.
+- All existing tests pass unchanged. The draft passed the 917 tests of the affected modules.
+
+### M1-5 Position size
+
+**Goal.** An entry risks 0.5% of the account (DEC-1), and none opens with less than 35% of that
+(DEC-4).
+
+**Today.** The default in `RiskConfig` is 1%, and the CLI and the dashboard take it from there.
+When cash or a portfolio limit is short, a position is made smaller without a lower end.
+`RiskConfig` refuses to load a record in which a key is missing, so a new required value would
+break older audit records.
+
+**Do.**
+
+- Change the default of `max_risk_per_trade_pct` from 1.0 to 0.5. Older records keep the value
+  that is stored in them.
+- `RiskConfig` gets an optional `min_planned_risk_share`: off by default, written into a record
+  only when it is set, and read as off when a record does not have it. Older records then replay
+  with the rules they were made under.
+- After all reductions, block the entry when its risk is below this share of
+  `max_risk_per_trade_pct`: new reason `BLOCK_RISK_BELOW_MINIMUM`, not tried again on this candle.
+- One constant with the value 0.35 in `trade_tool/config.py`. The CLI and the dashboard switch the
+  rule on with it.
+
+**Files.** `trade_tool/risk/config.py`, `trade_tool/risk/models.py`,
+`trade_tool/risk/portfolio.py`, `trade_tool/config.py`, `trade_tool/cli.py`,
+`trade_tool/streamlit_app.py`, `tests/test_minimum_risk.py` (new), the four test files named
+below, `PROJECT_STATUS.md`.
+
+**Existing tests.** DEC-1 changes a tested default. Six tests are updated, no other one:
+
+- They check the default and now expect 0.5: `test_default_valid_config` in `tests/test_risk.py`,
+  `test_defaults_match_risk_config` in `tests/test_phase_2d_final_acceptance.py`, and
+  `test_original_object_mutation_does_not_affect_snapshot` in `tests/test_decision_hardening.py`.
+- They only calculate with it, so they set 1.0 themselves and keep their numbers:
+  `test_evaluate_entry_equity_integer_shares_quantization` in `tests/test_risk.py`, and
+  `test_default_engine_funds_crypto_notional_with_margin_leverage` and
+  `test_freshest_breakout_gets_capacity_first` in `tests/test_phase1_trend_breakout.py`.
+
+**Not in this issue.** New flags or input fields, other limits, the order of competing entries.
+
+**Done when.**
+
+- Without flags, the CLI and the dashboard size an entry with 0.5% risk.
+- An entry just below 35% of the planned risk is blocked and one at 35% is allowed, both for
+  missing cash and for the limit on open risk.
+- A record from before this change loads and replays to the same plan.
+- With the six updates above, all existing tests pass. A draft passed the 917 tests of the
+  affected modules on 2026-12-25.
+
+### M1-6 Replay runner
+
+**Goal.** Replay the app's own crypto path over stored candles and get the trades it would have
+made.
+
+**Today.** `replay_decision_snapshot` repeats one planning step; nothing replays a period. The
+live scan calculates its indicators from the last 1,000 candles. Calculating them once over the
+full history is much faster, and in a planning check with 1,294 samples it gave the same entry
+signals every time. Only the BTC regime label differed, in two samples.
+
+**Do.**
+
+- New package `trade_tool/replay/` with `runner.py`. It calls `compute_btc_regime`,
+  `compute_trend_breakout_signals` and `evaluate_and_trade_all` with a real `RiskEngine` and a
+  `TradeExecutor` from M1-1. It contains no trading rule of its own.
+- One step per candle, right after it closes. The live price is the opening price of the next
+  candle. A stop reached inside a candle is found by the app's own rule from M1-4. In a planning
+  check over two quarters, this gave exactly the same 277 trades as a version that also simulated
+  the moment inside the candle.
+- Inputs: period, pairs, timeframe, strategy and risk settings, cost per fill, starting cash. The
+  defaults are the app's own values.
+- One continuous account from start to end. Take both costs of a trade from the account when the
+  trade closes, so that later positions are sized from the money that is left. Taking the entry
+  cost at once can push the free cash below zero, which the risk engine refuses.
+- Return the trades, the settings and the candle fingerprint.
+
+**Files.** `trade_tool/replay/__init__.py` (new), `trade_tool/replay/runner.py` (new),
+`tests/test_replay_runner.py` (new), `ARCHITECTURE.md` (§8 tree), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Changes to signal, risk, decision, execution or pipeline code, reports,
+the versions of DEC-1.
+
+**Done when.**
+
+- One LONG and one SHORT, calculated by hand, match through entry, trailing stop, exit and cost.
+- Cutting the data after a moment changes no trade that closed before it.
+- Two runs on the same input give the same trades, and a run writes no file.
+- In a sample of at least 1,000 hours, the entry signals equal those the live scan calculates
+  from its last 1,000 candles. The pull request lists every difference.
+- Four years for eight pairs finish in under 15 minutes.
+
+**Hint.** Each step only needs the symbols that are held or have an entry on the closed candle.
+The others would only get their candle marker advanced. A held symbol must be part of every step,
+because M1-4 reads its last processed candle.
+
+### M1-7 Replay report
+
+**Goal.** One command turns a replay into a report that a person can judge.
+
+**Do.**
+
+- `python -m trade_tool.replay --from 2021-01-01 --to 2024-12-31` prints a summary and writes
+  Markdown and JSON under `storage/replay/`.
+- The figures of DEC-1 come first, each marked as met or missed: closed trades, profit factor and
+  average R before and after costs, maximum drawdown.
+- `--evidence` runs both periods of DEC-1 and prints KEEP, CHANGE or RETIRE. The limits stand in
+  one place in `report.py`, with both sets of trade numbers, for 1H and for 4H candles.
+- Below that, without effect on the result: the standard error of the average R; the profit factor
+  in R; tables by year, quarter, side and pair; trades per month; entries skipped by DEC-4; the
+  same trades at half and at double cost; the funding estimate of DEC-1; and how often a window of
+  40 trades would break the limits of DEC-3 for drawdown or for losses in a row.
+- The header names commit, settings, period and candle fingerprint.
+
+**Files.** `trade_tool/replay/report.py` (new), `trade_tool/replay/__main__.py` (new),
+`tests/test_replay_report.py` (new), `CLAUDE.md` (command list), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Dashboard, charts, `trade_tool/reporting.py`, a run of `--evidence` on real
+data (M1-8).
+
+**Done when.**
+
+- For a small fixed list of trades, every figure matches a value calculated by hand.
+- Tests cover KEEP, CHANGE and RETIRE, a figure exactly on a limit, and a sample that is too
+  small.
+- A real run over one year works.
+
+**Hint.** In dollars, a shrinking account gives late trades less weight. In the estimate for 2025
+to now, the same trades have a profit factor of 0.85 in dollars and 0.92 in R. DEC-1 uses dollars.
+
+### M1-8 Evidence report for the current rules
+
+**Goal.** KEEP, CHANGE or RETIRE for the current rules, in a form that others can check.
+
+**Do.**
+
+- Run `--evidence` with the app's own rules, including M1-3 to M1-5. From this first run on, no
+  limit in DEC-1 changes any more.
+- Write `docs/CRYPTO_1H_REPLAY_EVIDENCE.md`: command, commit, fingerprint, both results, the
+  limits of the method, and the outcome under DEC-1.
+- Check the tool against the estimate in section 1: call the runner of M1-6 once for 2024 to today
+  with the old settings, 1% risk and no smallest position. Explain a large difference before
+  publishing.
+
+**Files.** `docs/CRYPTO_1H_REPLAY_EVIDENCE.md` (new), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Changing or tuning a rule, running V1 to V6, trading advice.
+
+**Done when.** Someone else can repeat the run from the document and get the same numbers.
+
+### M3-1 State folder
+
+**Goal.** A paper run keeps its ledger outside the code folder.
+
+**Today.** `trades.json` is relative to the working directory and also tracked by git, so a
+paper run and development share one file.
+
+**Do.**
+
+- Environment variable `TRADE_TOOL_STATE_DIR`: when set, `trades.json`, its lock file and
+  `decision_audit.jsonl` live in that folder, for the CLI and the dashboard. When not set,
+  everything stays as it is today.
+- A folder that does not exist stops the app with a clear message before the first scan.
+- The test suite removes the variable before it imports the app, so tests never touch a real
+  run.
+
+**Files.** `trade_tool/config.py`, `trade_tool/cli.py`, `trade_tool/streamlit_app.py`,
+`tests/conftest.py`, `tests/test_state_folder.py` (new), `CLAUDE.md`, `PROJECT_STATUS.md`.
+
+**Not in this issue.** File formats, `watchlist.json`, the tracked `trades.json`.
+
+**Done when.** With the variable set, an open and close cycle through the CLI path writes only
+inside that folder. Without it, all existing tests pass unchanged.
+
+### M3-2 Run file with fixed rules
+
+**Goal.** A counted run has the same rules from start to end.
+
+**Today.** Risk flags and dashboard inputs can change the rules at any time, and no record says
+under which rules a trade was made.
+
+**Do.**
+
+- `app.py --start-run` writes `run.json` into the state folder: run ID, start time, commit,
+  pairs, timeframe, strategy and risk parameters, scorecard criteria, and one fingerprint of
+  the parameters. It needs a state folder, an empty ledger, and a checkout in which no tracked
+  file except `trades.json` is changed. It never overwrites a run.
+- If `run.json` exists, the loop compares its own parameters and commit at startup. If one
+  differs, it names the difference and does not start.
+- `--report` shows the run above the scorecard.
+
+**Files.** `trade_tool/paper_run.py` (new), `trade_tool/cli.py`, `trade_tool/display.py`,
+`tests/test_paper_run.py` (new), `ARCHITECTURE.md` (§8 tree), `CLAUDE.md`,
+`PROJECT_STATUS.md`.
+
+**Not in this issue.** The `trades.json` format, the dashboard (M3-3), execution code.
+
+**Done when.** Tests cover a normal start, a refused second start, a refused non-empty ledger, a
+changed flag and a changed commit that are named, an unchanged setup that is accepted, and the
+run in the report.
+
+### M3-3 Dashboard observer mode
+
+**Goal.** Opening the dashboard cannot change a counted run.
+
+**Today.** Every refresh trades on the same ledger with the sidebar's values. Choosing another
+timeframe overwrites the candle markers that prevent a second entry on the same candle
+(reproduced on 2026-12-25). One click on the reset button wipes everything.
+
+**Do.**
+
+- If `run.json` exists, the dashboard only shows the run: no trading call, no stop update, no
+  write to the ledger, no reset button, disabled risk inputs, and a visible line with the run
+  ID. The decision table is not shown, because only the loop makes plans.
+- Without a run it works as today, except that a reset needs a click on a second, separate
+  button. A checkbox would break `test_reset_button_triggers_reset`, which stays unchanged.
+
+**Files.** `trade_tool/streamlit_app.py`, `tests/test_dashboard_observer.py` (new),
+`PROJECT_STATUS.md`.
+
+**Not in this issue.** New charts, layout changes, the equity section.
+
+**Done when.** With a run, a refresh with changed sidebar values leaves the ledger identical,
+byte for byte. Without a run, all existing dashboard tests pass unchanged.
+
+### M3-4 Ledger safety
+
+**Goal.** A reset or a blocked file never loses a trade record.
+
+**Today.** `reset()` overwrites the ledger. On Windows a save fails while another program has the
+file open. The app prints a warning and goes on, and the record reaches the disk only with the
+next save (reproduced on 2026-12-25).
+
+**Do.**
+
+- `reset()` first copies an existing ledger to `trades.<UTC time>.archive.json` in the same
+  folder, and does not reset if the copy fails.
+- `_save()` repeats a blocked replace for a short, fixed time before it gives the existing
+  warning.
+
+**Files.** `trade_tool/execution.py`, `tests/test_ledger_safety.py` (new), `.gitignore`,
+`BUGS.md`, `PROJECT_STATUS.md`.
+
+**Not in this issue.** The ledger format, SQLite.
+
+**Done when.** Tests cover the archived content, a failed archive, a save that works after a
+short block, and a save that stays blocked.
+
+### M3-5 Coverage report
+
+**Goal.** Know for which hours the app was really running.
+
+**Today.** Each cycle with market data adds one line with its UTC time to
+`decision_audit.jsonl`: about 1.6 KB, so about 2 MB a day.
+
+**Do.**
+
+- Read only the times, line by line, for the period of the run. Report the hours with a cycle
+  within five minutes of the candle close, the hours with any cycle, and the longest break.
+- Show it in `--report` next to the scorecard.
+
+**Files.** `trade_tool/paper_run.py`, `trade_tool/cli.py`, `trade_tool/display.py`,
+`tests/test_paper_run.py`, `PROJECT_STATUS.md`.
+
+**Not in this issue.** A new log file, alerts, the dashboard.
+
+**Done when.** An audit file with known breaks gives exactly the expected figures. A damaged
+line is counted and reported and does not stop the report.
+
+### M3-6 Give up quickly when Binance does not answer
+
+**Goal.** A cycle ends quickly when the exchange cannot be reached.
+
+**Today.** Each pair waits for its own timeout, one after another. In a check on 2026-12-25,
+while Binance did not answer, the dashboard had not finished loading after 55 seconds.
+
+**Do.** In the scan through `MarketDataService`, after two `NetworkError` failures in a row, mark
+the remaining pairs as failed for this cycle without calling the exchange again. Their stops are
+checked again in the next cycle, 60 seconds later. A single failure changes nothing.
+
+**Files.** `trade_tool/pipeline.py`, `tests/test_scan_fail_fast.py` (new), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Threads, extra retries, `DataFetcher`.
+
+**Done when.** With a fake service, two failures in a row stop further calls and every remaining
+pair has an error text. With one failure between two successes, all pairs are tried.
+
+### M3-7 Paper run criteria
+
+**Goal.** The scorecard uses the paper rules of DEC-3.
+
+**Today.** `Phase1Criteria` asks for 60 trades and a profit factor of 1.15, and stops after
+14 losses in a row. Under DEC-3, PASS depends on the comparison with the replay, which the
+scorecard cannot see.
+
+**Do.**
+
+- New values: 30 days, 40 closed trades, 22% drawdown, 20 losses in a row. Profit factor and
+  average R are still shown, but no longer decide anything. The description of `Phase1Criteria`
+  names 0.5% risk per trade instead of 1%.
+- From the ledger alone, the scorecard says EMERGENCY STOP, INSUFFICIENT SAMPLE or, new,
+  READY TO COMPARE. PASS and NOT PASSED come only from M3-9.
+- The days count from the start in `run.json`, or from the first trade when there is no run.
+
+**Files.** `trade_tool/reporting.py`, `trade_tool/display.py`, `trade_tool/streamlit_app.py`,
+`tests/test_phase1_trend_breakout.py`, `PROJECT_STATUS.md`.
+
+**Existing tests.** DEC-3 replaces a tested rule: `test_scorecard_verdicts` is rewritten for the
+new limits, and `test_scorecard_metrics` may change in its verdict line. No other existing test
+changes.
+
+**Not in this issue.** The comparison itself, stopping the loop automatically.
+
+**Done when.** Tests cover 39 trades, 29 days, 21 losses in a row, a drawdown just above 22%, and
+a full sample that asks for the comparison.
+
+### M3-8 Paper run guide
+
+**Goal.** The maintainer can start, check and end a run without help.
+
+**Do.** Write `docs/PAPER_RUN_GUIDE.md`: a separate worktree at a fixed commit, the state
+folder, `--start-run`, the loop as a Windows scheduled task that restarts after a failure, power
+settings, the log file, reading the coverage, comparing with the replay once a week, ending and
+archiving a run. State two rules: code and settings of a run do not change, and the computer of a
+counted run is always on.
+
+**Files.** `docs/PAPER_RUN_GUIDE.md` (new), `CLAUDE.md`, `PROJECT_STATUS.md`.
+
+**Not in this issue.** Servers, containers, notifications.
+
+**Done when.** The maintainer has started the 7-day trial run with the guide alone.
+
+### M3-9 Compare a paper run with its replay
+
+**Goal.** Show whether the live app does what the replay says, and give the verdict of DEC-3.
+
+**Do.**
+
+- `python -m trade_tool.replay --compare <state folder>` replays the period of the run with the
+  settings of the run, but without costs, because the paper account pays none.
+- List the trades as matched, missing or extra, with their differences in time and price.
+- Calculate the figures of DEC-3: share of matches, average fill difference, drawdown, longest
+  losing streak, and the average R of the last 20 closed trades against the replay's trades of
+  the same period.
+- Count the errors. Accounting error: the cash recalculated from the trade list differs from the
+  stored cash. Stop error: a closed candle reached a position's stop and the position stayed open.
+- Print PASS, NOT PASSED, EMERGENCY STOP or INSUFFICIENT SAMPLE.
+- Run it on the trial run and record the result in `docs/PAPER_RUN_TRIAL.md`. A break in
+  coverage or the 60-second polling explains a difference, or it becomes a bug issue.
+
+**Files.** `trade_tool/replay/compare.py` (new), `trade_tool/replay/__main__.py`,
+`tests/test_replay_compare.py` (new), `docs/PAPER_RUN_TRIAL.md` (new), `CLAUDE.md` (command
+list), `PROJECT_STATUS.md`.
+
+**Not in this issue.** Fixing the differences, changing rules.
+
+**Done when.** Tests with a small ledger cover a matched, a missing and an extra trade, one error
+of each kind and each verdict, and the trial result is recorded.
+
+---
+
+## 7. Outlines: M2 and M4 to M10
+
+### M2 Strategy rounds
+
+Follows M1-8, unless the current rules reach KEEP. The rules are fixed in DEC-1; this milestone
+only carries them out.
+
+| ID | Issue | Content |
+|----|-------|---------|
+| M2-1 | Versions as data | The replay takes V1 to V6 by name. V1, V2 and V4 only change existing settings. V3 needs two new entry conditions, optional and off by default. The app itself does not change |
+| M2-2 | Round 1 | V1 to V4 on 2021 to 2024, then the best one on the later period once, if it meets all limits so far. All results go into `docs/CRYPTO_STRATEGY_ROUNDS.md`, bad ones too |
+| M2-3 | Round 2 | Only if DEC-1 allows it. Needs 1-minute candles of the first 10 or 15 minutes after each signal, to see whether the limit order was filled. V6 is calculated for information |
+| M2-4 | Adopt or switch off | A version with KEEP becomes the app's rule set: settings, timeframe, 15 minutes for 4H entries, texts and documents. If none passes, the app opens no new crypto positions. The change may need two issues |
+
+- The first stop stays between 0.5% and 8% of the price. With 4H candles the upper limit will
+  apply more often, so the reports show how often it does.
+- The versions were written after the results of 2024 to 2026 were known. Only the counted run
+  tests a rule on really new data.
+- If the strategy is retired, M1 keeps its value: the BIST strategy goes through the same replay.
+
+### M4 AI shadow
+
+Parent: [#133](https://github.com/erenkaracafd/trading-tool/issues/133).
+
+| ID | Issue | Content |
+|----|-------|---------|
+| M4-1 | Shadow service | [#147](https://github.com/erenkaracafd/trading-tool/issues/147) as written. A local branch `issue-147-shadow-service` already exists. It holds no work and is older than PR #150, so bring it up to the current `main` before starting |
+| M4-2 | AI audit store | Append-only `ai_audit.jsonl` in the state folder: request fingerprints, answer or error, latency, attempts, cost when known. No secrets. Separate from `decision_audit.jsonl` |
+| M4-3 | Loop integration with the mock | `--ai-mode disabled` (default) or `shadow`. Runs after the baseline trades are saved, only for cycles with an entry candidate. A failure leaves an audit record and nothing else |
+| M4-4 | Phase 3A closeout | Check against the acceptance list of #133 and close it |
+| M4-5 | First vendor adapter | Needs DEC-6 |
+| M4-6 | Shadow risk score | Needs DEC-7. Left open by PR #150 |
+
+A model already knows the past, so M8 can judge it only on decisions made after its training
+cutoff. Recording should start early for that reason. The code of a counted run does not change,
+so once M4-5 is merged, a new run with the same rules replaces the counted run and records AI
+answers from its first hour.
+
+### M5 BIST daily
+
+M5-1 to M5-3 need no financial decision and can be done early.
+
+| ID | Issue | Content |
+|----|-------|---------|
+| M5-1 | BIST analysis without a key | The Yahoo adapter is merged, but only its smoke test uses it. The equity commands need `TWELVE_DATA_API_KEY`, whose free XIST access was only meant for the trial symbol THYAO. CLI first, the dashboard as a second issue. Yahoo has no search, so exact IDs are entered |
+| M5-2 | BIST data check | In a trial with 12 large stocks, all returned at least 1,500 daily candles and seven returned 3,500 (from April 2013). For TUPRS, KCHOL, SAHOL and FROTO a request for 2,500 was refused because older rows are invalid. The seven long series contain about 70 days without volume each. Both need a rule before an indicator can be trusted |
+| M5-3 | XIST calendar | Holidays and half days from an official source, stored as data with source and year |
+| M5-4 | Daily replay for stocks | Signal on the closed daily candle, fill at the next open. "Close equals next open" holds for crypto, not for stocks |
+| M5-5 | Separate TRY portfolio | Own cash, currency, lot size and costs, never mixed with the USDT ledger |
+| M5-6 | Strategy from DEC-8 | One issue per group of rules |
+| M5-7 | Evidence report | Like M1-8 |
+| M5-8 | BIST paper trading | Needs M3 and the maintainer's explicit approval. Stocks are analysis-only today |
+
+### M6 to M10
+
+| Milestone | Issues | Needs |
+|-----------|--------|-------|
+| M6 News | M6-1 news record, provider contract and offline fake. M6-2 source study: coverage, licence, limits, history. M6-3 first adapter and local news store. M6-4 news analyst in shadow. M6-5 comparison with the keyword score and the price reaction | M4-3, M5-1, DEC-9 |
+| M7 AI analysts | M7-1 market analyst in shadow, only for candidates the rules already found. M7-2 agreement report against the baseline. M7-3 post-trade reviewer for closed paper trades | M4-5, M6-4 |
+| M8 Comparison | M8-1 data set that links shadow answers to results, only after the model's training cutoff. M8-2 comparison report: wrong vetoes, wrong approvals, calibration, AI cost. M8-3 evidence report | M7, enough shadow records |
+| M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
+| M10 US stocks | The M5 steps for XNAS and XNYS. The Yahoo adapter covers XIST only, so the data source comes first | M5, DEC-11 |
+
+### R ML research
+
+| ID | Issue | Content |
+|----|-------|---------|
+| R0 | Feasibility and experiment plan | [#148](https://github.com/erenkaracafd/trading-tool/issues/148), after M1-2 for crypto history and M5-2 for BIST history |
+| R1 | First simple model | Offline only, judged on the validation period like every other idea |
+| R2 | Result | Continue or stop |
+
+### Backlog
+
+Nothing here is scheduled. Each item waits for its reason.
+
+| Item | Reason to start |
+|------|-----------------|
+| README for the public repository | Any quiet moment |
+| Remove Codex skills and the automation queue, with their 300 tests | DEC-12 |
+| Stop tracking `trades.json` | DEC-12, after M3-1 |
+| Delete the 54 merged branches on GitHub | DEC-12 |
+| Split `trade_tool/streamlit_app.py` (1,399 lines) | Before the next large dashboard feature |
+| Move the history in `PROJECT_STATUS.md` (1,080 lines) into an archive file | When it gets in the way of an issue |
+| SQLite | When a comparison cannot be answered from the JSON files |
+| Compare the modeled cost of 0.08% per fill with real fees and spreads (left open by PR #150) | Before M2-3, because V5 depends on the cost |
+| Intraday stocks, ETFs and indices, named watchlists, chart-only lookup, macro data (Gate F) | When an approved strategy needs them |
+
+---
+
+## 8. What happened to the older plans
+
+No older plan is deleted. This is how each part was used:
+
+| Older plan | Judgement | In this plan |
+|------------|-----------|--------------|
+| Roadmap Phases 0 to 2E | Finished | The base for everything here |
+| Open parts of Phase 2A: calendar, intraday stocks, ETFs and indices, named watchlists, chart-only lookup | Useful only when a strategy needs them | Calendar in M5-3, the rest in the backlog |
+| Phase 3A | Good and clearly bounded | M4, content unchanged |
+| Phases 3B, 3C, 3D | Good, order kept | M6 and M7 |
+| Phase 4 | Good content, but it came last | Split: the replay without AI moves to M1, the AI comparison stays in M8 |
+| Phase 5 | Good, careful steps | M9, first step only |
+| Gates A to F | Good rule: no provider before the code that uses it | Kept. A is cleared, B is M4, C is M6, D only if M7 needs it, F is in the backlog. E is done in parts: crypto candles in M1-2, BIST candles in M5-2, news history in M8 |
+| Financial Phases 1 to 3 | Phase 1 is built, 2 and 3 have no design yet | M1 to M3, M5 and M10 |
+| ML research (#148) | Good, but it needs stored history | R |
+| Left out of PR #150 | Still open | Shadow risk score in M4-6, maker profile in V5 and V6 of DEC-1, cost check in the backlog |
+| Open entries D5 and D6 in `BUGS.md` | No effect on trades by default | D5, the keyword sentiment, is compared in M6-5. D6, fixed offsets in a report text, waits until that text changes |
+| SQLite and UI roadmaps (`ARCHITECTURE.md` §31, §32) | Good rule: nothing before it is needed | Backlog, or inside the milestone that needs it |
+| Real money (§29) | Stays outside | Not planned |
+
+Three things are new: the replay comes before AI, the paper run is compared with its replay, and
+rules are tuned and judged on different periods.
+
+---
+
+## 9. Keeping this plan current
+
+The planning chat keeps this file current. `ARCHITECTURE.md` §37 names the phases and §38 the next
+step. The order of work, the issue list and the decisions live here.
+
+**After every merge**, it updates the state in section 3 and reads the handoff for new findings.
+
+**At the end of a milestone**, it checks the gate in section 2 and turns the next outlines into
+full issues. Only one milestone is prepared ahead, because results can change what comes next.
+
+**When a decision is made**, it is written into section 4 with its date and copied into the issues
+that need it. An issue on GitHub is a copy of its text in section 6 together with these decisions.
+When a text changes here, the issue changes with it.
+
+Every new issue uses the shape of section 6:
+
+```text
+Goal                one sentence, what is true afterwards
+Today               facts from the code, checked on the current main
+Do                  the exact scope
+Files               closed list, new files marked
+Not in this issue   what the implementer may be tempted to add
+Done when           results that can be checked
+Validation          risk class, plus anything beyond the common rule in section 6
+```

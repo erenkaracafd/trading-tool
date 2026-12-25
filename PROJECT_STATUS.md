@@ -1,8 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-25
-**Reviewed merged base:** `main` at `cfa511a` (PR #150, merged 2026-12-25).
-**Evidence used:** current code and tests, merged history through PR #150, and the open
+**Reviewed merged base:** `main` at `f1f17c1` (PR #151, merged 2026-12-25; only documentation
+since PR #150).
+**Evidence used:** current code and tests, merged history through PR #151, and the open
 GitHub issues on 2026-12-25.
 
 | Area | State |
@@ -10,14 +11,15 @@ GitHub issues on 2026-12-25.
 | Phase 2D risk engine | Final-closed (#114 / PR #115) |
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
-| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); paper evaluation open |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
+| Development plan | M0 and M1 are ready, nothing started ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next dependency:** the maintainer orders the open work (#147, #148, external-data gates
-under #130) in the planning chat; see [ARCHITECTURE.md §38](ARCHITECTURE.md). Each step then
-becomes one GitHub issue for the implementation chat.
+**Next step:** M0-1 (#153), then M0-2 (#154). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+the order of work, the maintainer's decisions and the issue list; the implementation chat takes
+one issue at a time.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
@@ -50,6 +52,12 @@ an implementation detail.
 | Daily loss | No new entries after a realized loss of 5% of start-of-day equity | `risk/config.py` |
 | Sentiment | Recorded; blocks entries only when the veto is turned on | `config.py` |
 | Verdict | Needs 60 closed trades. PASS: profit factor at least 1.15, net above 0, max drawdown at most 18%. EMERGENCY STOP: drawdown above 22%, more than 14 losses in a row, or profit factor below 1.0 after 60 trades | `reporting.py` |
+
+Decided on 2026-12-25 and not in the code yet
+([DEVELOPMENT_PLAN.md, section 4](DEVELOPMENT_PLAN.md#4-decisions-the-maintainer-makes)): 0.5%
+risk per trade (DEC-1), entries at the live price within ten minutes and stops checked on closed
+candles (DEC-2), new criteria for the paper run (DEC-3), no entry below 35% of the planned risk
+(DEC-4). The table describes the code; it changes with the issues that build these decisions.
 
 Not delivered with it: the LLM shadow risk score (its service is #147), a maker / 1.5%-risk
 profile, and a check of realized against planned cost (paper fills carry no fees, so the
