@@ -1,9 +1,9 @@
 # Trading Tool Architecture and Roadmap
 
 **Status:** Active architectural contract
-**Current stage:** Phase 3A in progress (3A1 delivered). Phase 2D, Phase 2E and Gate A are
-closed. The crypto 1H strategy (Financial Phase 1, see §37) is merged; its paper evaluation
-is open
+**Current stage:** Phase 2D, Phase 2E and Gate A are closed. The crypto 1H strategy (Financial
+Phase 1) and the first slice of Phase 3A are merged. Next is a replay of the crypto rules, before
+the rest of Phase 3 (§37, §38)
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
 **Phase 2A implementation checkpoint (historical):** `main` at `54c534a0a847d466c94450e69d78d73299460b37` (2026-08-16), 1544 tests passing
@@ -553,6 +553,7 @@ trading-tool/
 ├── ARCHITECTURE.md
 ├── BUGS.md
 ├── CLAUDE.md                     # Claude Code instructions and repository overview
+├── DEVELOPMENT_PLAN.md           # order of work, maintainer decisions, issue list
 ├── EXTERNAL_DATA_INTEGRATION_PLAN.md  # external-data gates (#130)
 ├── PHASE_2A0_DESIGN.md           # Phase 2A0 design contract + implementation errata
 ├── PROJECT_STATUS.md             # operational status checkpoint (live facts)
@@ -2003,19 +2004,38 @@ Phase 2C      Deterministic feature/scanner layer            CURRENT PRODUCT SCO
 Phase 2D      Deterministic risk engine                      FINAL CLOSED (#114 / PR #115)
 Phase 2E      Deterministic decision engine                  FINAL CLOSED (#128 / PR #129)
 
-Fin. Phase 1  Crypto 1H trend-breakout strategy (paper)      DELIVERED (PR #150); paper evaluation open
+Fin. Phase 1  Crypto 1H trend-breakout strategy (paper)      DELIVERED (PR #150); evaluation in M1 to M3
 
 Phase 3A      AI infrastructure + SHADOW foundation          IN PROGRESS (#133; 3A1 delivered, #144 / PR #145)
 Phase 3B      AI news analyst — SHADOW
 Phase 3C      AI market analyst — SHADOW
 Phase 3D      AI post-trade reviewer
 
-Phase 4       Historical replay and comparative evaluation
+Phase 4       Historical replay and comparative evaluation   SPLIT: replay without AI is M1, comparison is M8
 
 Phase 5       Controlled VETO_ONLY / ASSISTED experiments
 ```
 
 Real-money execution remains outside the approved roadmap.
+
+**Order of work.** The phase numbers are names, not an order. The order, the issue list and the
+maintainer's decisions live in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md). Its milestones map
+to this roadmap as follows:
+
+| Milestone | Part of the roadmap |
+|-----------|---------------------|
+| M0 | Project base, no phase |
+| M1 | Phase 4, only the replay without AI |
+| M2, M3 | Financial Phase 1: strategy rounds, then the paper run |
+| M4 | Phase 3A |
+| M5 | Financial Phase 2 (BIST) |
+| M6, M7 | Phase 3B, then Phases 3C and 3D |
+| M8 | Phase 4, the comparison with AI |
+| M9 | Phase 5, first step only (`VETO_ONLY` on paper) |
+| M10 | Financial Phase 3 (US equities) |
+
+The replay comes before the rest of Phase 3 because an AI filter cannot be judged on top of a
+strategy that may still be replaced.
 
 **Two numbering schemes.** Roadmap "Phase 1" is the completed modularization. "Financial
 Phase 1" is the first set of the maintainer's financial design decisions: crypto 1H paper
@@ -2023,7 +2043,7 @@ trading. Code comments, dashboard labels and PR #150 say "Phase 1" for that stra
 Financial Phase 2 (BIST) and Financial Phase 3 (US equities) are later steps with no
 approved design in this repository yet.
 
-This §37 remains the single main roadmap. Current operational evidence and remaining
+This §37 remains the single main roadmap of phases. Current operational evidence and remaining
 scope live in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). External-provider activation
 gates and their owner issue #130 live in
 [`EXTERNAL_DATA_INTEGRATION_PLAN.md`](EXTERNAL_DATA_INTEGRATION_PLAN.md); they do not
@@ -2072,7 +2092,7 @@ unattended issue queue (see Automation Governance below).
 
 ---
 
-## 38. Immediate Next Step — order the open work
+## 38. Immediate Next Step — replay of the crypto rules
 
 State on 2026-12-25 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
@@ -2080,19 +2100,25 @@ State on 2026-12-25 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
   daily candles through Yahoo Finance (#132, #136 and #141 are closed).
 * Phase 3A is in progress under #133. Its offline schema, protocol and mock slice is merged
   (#144 / PR #145).
-* Financial Phase 1 is merged (PR #150). Its scorecard needs at least 60 closed paper
-  trades before it gives a verdict.
+* Financial Phase 1 is merged (PR #150). A replay from 2021 to today decides whether its rules
+  are kept, changed or retired (DEC-1), no longer a verdict after 60 paper trades. A later
+  paper run checks that the app does what the replay does (DEC-3).
 
-Open work, not yet ordered or scheduled:
+Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-#147  Phase 3A2: DISABLED/SHADOW service      its dependency (3A1) is merged
-#148  ML research R0: data feasibility plan   research only, may run beside Phase 3A
-#130  External-data gates C to F              each opens with the phase that needs it
+M0  Base              requirements file, tests on every pull request
+M1  Replay evidence   DEC-1, DEC-2 and DEC-4 in the app; crypto rules on stored Binance candles
+M2  Strategy rounds   six fixed versions, unless the current rules pass
+M3  Paper run         only for a strategy that has passed
+M4  Phase 3A          starts with #147; #148 (ML research) may run beside it
 ```
 
-The maintainer sets the order in the planning chat. Each step becomes one GitHub issue
-before implementation starts (§34).
+The replay in M1 reads the public Binance data that the app already uses. It covers the crypto
+part of Gate E and nothing else; every other gate under #130 keeps its conditions. It gives AI
+no authority: the comparison with AI (§27) still follows Phase 3.
+
+Each step becomes one GitHub issue before implementation starts (§34).
 
 The external activation contract is governed by
 [`EXTERNAL_DATA_INTEGRATION_PLAN.md`](EXTERNAL_DATA_INTEGRATION_PLAN.md) and owner issue

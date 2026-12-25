@@ -5,6 +5,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## How work is organized
 
 - Planning and coding happen in separate chats. The planning chat turns approved decisions into GitHub issues (goal, exact scope, allowed files, acceptance criteria, validation). An implementation chat running Claude Sonnet delivers one issue at a time through `/work-issue <N>` and stops at a draft PR.
+- `DEVELOPMENT_PLAN.md` holds the order of work (milestones M0 to M10), the maintainer's decisions (DEC-1 and following) and the issue list. Its section 5 has extra rules for the implementation chat: read that section, not the whole plan.
 - Financial design decisions (strategy rules, parameters, risk limits, markets, timeframes) come from the maintainer. Never invent or change them; if an issue leaves one open, stop and ask.
 - The maintainer decides what gets merged.
 - "Phase 1" in code comments, dashboard labels and PR #150 means Financial Phase 1 (the crypto 1H strategy), not roadmap Phase 1 (modularization).
@@ -54,6 +55,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## Critical files
 
 - `ARCHITECTURE.md`: architectural contract and roadmap.
+- `DEVELOPMENT_PLAN.md`: order of work, decisions, issue list.
 - `PROJECT_STATUS.md`: current state, strategy parameters and measured test baseline.
 - `BUGS.md`: characterized behaviors and bug dispositions.
 - `EXTERNAL_DATA_INTEGRATION_PLAN.md`: external-data gates and secret rules. `PHASE_2A0_DESIGN.md`: multi-market data contract.
