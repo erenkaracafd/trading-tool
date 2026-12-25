@@ -94,6 +94,11 @@ def print_radar_summary(data: dict[str, pd.DataFrame], errors: dict[str, str], e
     print("=" * 112)
 
 
+def _score_text(cand) -> str:
+    """Score column: Phase 1 breakout entries show the ATR distance they rank by (smaller first)."""
+    distance = cand.metadata.get("breakout_atr_dist")
+    return f"{distance:.2f} ATR" if distance is not None else f"{cand.score:.1f}"
+
 
 def print_decision_plan_summary(
     plan: Optional[object],
@@ -124,7 +129,7 @@ def print_decision_plan_summary(
             reasons_str = reasons_str[:37] + "..."
 
         print(
-            f"{rank:<6}{cand.symbol:<12}{cand.action:<12}{type_str:<16}{cand.score:>8.1f}  "
+            f"{rank:<6}{cand.symbol:<12}{cand.action:<12}{type_str:<16}{_score_text(cand):>8}  "
             f"{status_str:<18}{margin_str:>12}  {reasons_str:<40}"
         )
 
@@ -167,7 +172,7 @@ def decision_plan_to_dataframe(plan: Optional[object]) -> pd.DataFrame:
                 "Symbol": cand.symbol,
                 "Action": cand.action,
                 "Type": cand.candidate_type.value if hasattr(cand.candidate_type, "value") else str(cand.candidate_type),
-                "Score": f"{cand.score:.1f}",
+                "Score": _score_text(cand),
                 "Status": status_txt,
                 "Allocated Margin": margin_txt,
                 "Allocated Amount": amount_txt,

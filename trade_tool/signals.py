@@ -276,6 +276,36 @@ def _trend_breakout_reason(label: str, row: pd.Series, default: str) -> str:
     return default
 
 
+def breakout_entry_rank(row: pd.Series, side: str, symbol: str,
+                        params: TrendBreakoutConfig = TREND_BREAKOUT) -> Optional[dict]:
+    """Ranking inputs of a Phase 1 entry that competes with others on one candle.
+
+    ``breakout_atr_dist`` (ATR14s between the close and the broken level) ranks
+    smallest first, so stretched candles are not chased. ``breakout_volume_ratio``
+    (volume / SMA20 volume, 0.0 when unknown) ranks largest first and
+    ``breakout_liquidity_rank`` (place in ``params.entry_priority``) smallest first.
+    None when the distance cannot be computed.
+    """
+    close, atr = float(row["close"]), float(row.get("atr", np.nan))
+    if side == "LONG":
+        distance = close - float(row.get("breakout_high", np.nan))
+    else:
+        distance = float(row.get("breakout_low", np.nan)) - close
+    if not (np.isfinite(distance) and np.isfinite(atr) and atr > 0):
+        return None
+
+    volume, avg_volume = float(row.get("volume", np.nan)), float(row.get("vol_sma20", np.nan))
+    has_volume = np.isfinite(volume) and np.isfinite(avg_volume) and avg_volume > 0
+    base = symbol.rsplit(":", 1)[-1].replace("-", "/").split("/")[0].upper()
+    order = params.entry_priority
+    return {
+        # Rounded so that equal ratios of differently priced coins compare equal.
+        "breakout_atr_dist": round(distance / atr, 9),
+        "breakout_volume_ratio": round(volume / avg_volume, 9) if has_volume else 0.0,
+        "breakout_liquidity_rank": order.index(base) if base in order else len(order),
+    }
+
+
 def get_confirmed_row(df: pd.DataFrame) -> pd.Series:
     """Return the last COMPLETED candle (index -2), never the still-forming one (-1).
 

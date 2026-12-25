@@ -183,6 +183,9 @@ class TrendBreakoutConfig:
     There is no strategy exit signal and no fixed take-profit: positions
     leave through the initial ATR stop or the ATR trailing stop
     (extreme price since entry -/+ ``trailing_atr_multiplier`` x ATR14).
+    When entries on one candle compete for capacity, the freshest breakout
+    (fewest ATR14 past the broken level) goes first, then the higher
+    volume / SMA20 volume, then the ``entry_priority`` liquidity order.
     """
     timeframe: str = "1h"
     breakout_lookback: int = 20
@@ -193,6 +196,7 @@ class TrendBreakoutConfig:
     regime_fast_ema: int = 100
     regime_slow_ema: int = 400
     trailing_atr_multiplier: float = 2.5
+    entry_priority: tuple[str, ...] = ("BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "LINK")
 
     def __post_init__(self) -> None:
         for name in ("breakout_lookback", "trend_ema_period", "adx_period",

@@ -2,8 +2,9 @@
 
 Covers the behaviours this phase introduced: breakout levels without
 lookahead, BTC regime gating, trailing stops that only tighten, isolated
-margin leverage for crypto, the realized-loss daily kill switch, persistence
-of the new fields, and the Phase 1 pass/fail scorecard.
+margin leverage for crypto, the realized-loss daily kill switch, the ranking of
+entries that compete on one candle, persistence of the new fields, and the
+Phase 1 pass/fail scorecard.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ import pytest
 
 from trade_tool.config import TREND_BREAKOUT, StrategyConfig
 from trade_tool.decision.engine import DecisionEngine
-from trade_tool.decision.models import DecisionReplaySnapshot
+from trade_tool.decision.models import DecisionCandidate, DecisionReplaySnapshot
+from trade_tool.display import decision_plan_to_dataframe
 from trade_tool.execution import TradeExecutor
 from trade_tool.indicators import TechnicalIndicators
 from trade_tool.models import Portfolio, PositionRecord, TradeRecord
@@ -47,6 +49,7 @@ from trade_tool.signals import (
     REGIME_TIMEFRAME_OFF,
     REGIME_UNAVAILABLE,
     REGIME_WARMUP,
+    TREND_BREAKOUT_STRATEGY_ID,
     TrendBreakoutSignalGenerator,
     compute_btc_regime,
 )
@@ -296,6 +299,96 @@ def test_planned_exit_loss_counts_toward_the_kill_switch():
     assert RiskReason.BLOCK_DAILY_LOSS_EXCEEDED.value in blocked.record.reasons
     # A realized gain earlier today offsets it (net -10, 1%)
     assert btc_entry(40.0).approved is True
+
+
+# ---------------------------------------------------------------------------
+# Entry ranking: competing breakouts on one candle
+# ---------------------------------------------------------------------------
+
+def _breakout_frame(side: str = "LONG", *, dist: float = 0.5, price: float = 100.0,
+                    atr_pct: float = 0.5, volume: float = 1000.0,
+                    avg_volume: float = 1000.0) -> pd.DataFrame:
+    """Confirmed Phase 1 entry whose close is ``dist`` ATR14 past the broken level."""
+    is_long = side == "LONG"
+    atr = price * atr_pct / 100.0
+    level = price - dist * atr if is_long else price + dist * atr
+    return pd.DataFrame(
+        {
+            "open": price, "high": price, "low": price, "close": price,
+            "volume": volume, "vol_sma20": avg_volume, "atr": atr,
+            "breakout_high": level, "breakout_low": level,
+            "long_entry": is_long, "short_entry": not is_long,
+            "long_exit": False, "short_exit": False,
+            "strategy_id": TREND_BREAKOUT_STRATEGY_ID,
+        },
+        index=pd.date_range(end=pd.Timestamp("2026-12-01", tz="UTC"), periods=3, freq="1h"),
+    )
+
+
+def _entry_plan(data):
+    portfolio = Portfolio(cash=1000.0, active_positions={})
+    candidates = tuple(
+        dataclasses.replace(c, market_data_fresh=True)
+        for c in DecisionEngine.extract_candidates(data, portfolio)
+    )
+    return DecisionEngine.plan_decisions(
+        candidates, portfolio, cfg=StrategyConfig(), risk_engine=RiskEngine(RiskConfig()),
+        current_prices={sym: float(df["close"].iloc[-1]) for sym, df in data.items()},
+        starting_day_equity=1000.0,
+    )
+
+
+@pytest.mark.parametrize("side", ["LONG", "SHORT"])
+def test_freshest_breakout_gets_capacity_first(side):
+    # BTC has the best volume and liquidity, but its candle is the most stretched
+    data = {
+        "BTC/USDT": _breakout_frame(side, dist=1.8, volume=9000.0),
+        "LINK/USDT": _breakout_frame(side, dist=0.2),
+        "SOL/USDT": _breakout_frame(side, dist=0.9, volume=5000.0),
+    }
+    plan = _entry_plan(data)
+
+    # Every entry wants 100% of equity in notional; the gross cap has room for 150%
+    assert [(d.candidate.symbol, d.approved) for d in plan.decisions] == [
+        ("LINK/USDT", True), ("SOL/USDT", True), ("BTC/USDT", False),
+    ]
+    assert [d.allocated_amount * 100.0 for d in plan.decisions] == pytest.approx([1000.0, 500.0, 0.0], rel=1e-3)
+    assert decision_plan_to_dataframe(plan)["Score"].tolist() == ["0.20 ATR", "0.90 ATR", "1.80 ATR"]
+
+
+def test_equal_distances_rank_by_volume_then_fixed_liquidity_order():
+    data = {
+        "ZEC/USDT": _breakout_frame(),
+        "AAVE/USDT": _breakout_frame(),
+        "DOGE/USDT": _breakout_frame(avg_volume=float("nan")),
+        "XRP/USDT": _breakout_frame(avg_volume=0.0),
+        "ADA/USDT": _breakout_frame(price=0.37),
+        "ETH/USDT": _breakout_frame(price=3_071.3),
+        "BTC/USDT": _breakout_frame(price=90_123.7),
+        "LINK/USDT": _breakout_frame(volume=3000.0),
+    }
+    expected = [
+        "LINK/USDT",                            # more volume behind an equal distance
+        "BTC/USDT", "ETH/USDT", "ADA/USDT",     # equal volume: liquidity order, not the alphabet
+        "AAVE/USDT", "ZEC/USDT",                # not in the liquidity order: last, alphabetical
+        "XRP/USDT", "DOGE/USDT",                # unknown average volume counts as 0.0
+    ]
+    portfolio = Portfolio(cash=1000.0, active_positions={})
+    for scan_order in (list(data), list(reversed(data)), sorted(data)):
+        candidates = DecisionEngine.extract_candidates({sym: data[sym] for sym in scan_order}, portfolio)
+        assert [c.symbol for c in candidates] == expected
+
+    # A persisted replay snapshot keeps everything the tie-breakers need
+    restored = [DecisionCandidate.from_dict(json.loads(json.dumps(c.to_dict()))) for c in reversed(candidates)]
+    assert [c.symbol for c in DecisionEngine.sort_candidates(restored)] == expected
+
+
+@pytest.mark.parametrize("atr_pct", [0.0, float("nan")])
+def test_entry_without_a_breakout_distance_is_blocked(atr_pct):
+    plan = _entry_plan({"BTC/USDT": _breakout_frame(atr_pct=atr_pct), "LINK/USDT": _breakout_frame(dist=3.0)})
+    outcome = {d.candidate.symbol: (d.approved, d.record.reasons) for d in plan.decisions}
+    assert outcome["BTC/USDT"] == (False, ("BLOCK_SCANNER_SCORING_FAILED",))
+    assert outcome["LINK/USDT"][0] is True
 
 
 # ---------------------------------------------------------------------------

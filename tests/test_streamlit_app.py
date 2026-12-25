@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from trade_tool.config import TREND_BREAKOUT
 from trade_tool.reporting import ReportScope, utc_day_window
 
 
@@ -141,7 +142,7 @@ def _make_mock_plotly_module():
     """Build a mock plotly.graph_objects module.
 
     Each ``go.Figure()`` returns a distinct MagicMock so individual
-    figures (primary, RSI, MACD) can be interrogated separately.
+    figures (primary, ADX) can be interrogated separately.
     """
     go = MagicMock()
     _figures = []
@@ -167,6 +168,9 @@ def _mock_df(n=20):
             "rsi": np.full(n, 50.0), "macd": np.full(n, 0.5),
             "macd_signal": np.full(n, 0.3), "macd_hist": np.full(n, 0.2),
             "sma200": np.full(n, 98.0),
+            "ema_trend": np.full(n, 97.0), "adx": np.full(n, 25.0),
+            "breakout_high": close * 1.01, "breakout_low": close * 0.99,
+            "btc_regime": "BULL",
             "long_entry": np.full(n, False), "long_exit": np.full(n, False),
             "short_entry": np.full(n, False), "short_exit": np.full(n, False),
         },
@@ -625,31 +629,39 @@ class TestPlotlyRendering:
                               {"value": 50, "classification": "Neutral"}),
         )
 
-    def test_three_figures_created(self):
+    def test_price_and_adx_figures_rendered(self):
         st, go, mocks = self._run_chart()
-        assert go.Figure.call_count == 3
-        assert len(go._figures) == 3
+        assert go.Figure.call_count == 2
+        assert [call.args[0] for call in st.plotly_chart.call_args_list] == go._figures
 
-    def test_primary_figure_traces(self):
+    def test_primary_figure_draws_the_phase1_entry_levels(self):
         st, go, mocks = self._run_chart()
         go.Candlestick.assert_called()
-        assert go.Scatter.call_count >= 5   # SMA + 4 markers + RSI/MACD
+        names = [call.kwargs["name"] for call in go.Scatter.call_args_list]
+        assert names == ["EMA 200", "20-candle high", "20-candle low",
+                         "LONG ENTRY", "LONG EXIT", "SHORT ENTRY", "SHORT EXIT", "ADX"]
 
-    def test_rsi_figure_has_two_hlines(self):
+    def test_adx_figure_marks_the_entry_threshold(self):
         st, go, mocks = self._run_chart()
-        assert go._figures[1].add_hline.call_count == 2
+        go._figures[1].add_hline.assert_called_once()
+        assert go._figures[1].add_hline.call_args.kwargs["y"] == TREND_BREAKOUT.adx_threshold
 
-    def test_macd_figure_traces(self):
-        st, go, mocks = self._run_chart()
-        assert go._figures[2].add_trace.call_count == 3
+    @pytest.mark.parametrize("regime,hint", [
+        ("BULL", "only LONG breakouts can open"),
+        ("BEAR", "only SHORT breakouts can open"),
+        ("NEUTRAL", "no new positions"),
+    ])
+    def test_radar_shows_what_the_strategy_looks_at(self, regime, hint):
+        st = _make_mock_streamlit_module()
+        df = _mock_df().assign(close=0.32123, breakout_high=0.33456, breakout_low=0.31234, btc_regime=regime)
+        _run_with_mocks(st, _make_mock_plotly_module(), run_scan=({"BTC/USDT": df}, {"ETH/USDT": "timeout"}))
 
-    def test_all_three_charts_rendered(self):
-        st, go, mocks = self._run_chart()
-        st.plotly_chart.assert_called()
-        # Sub-charts rendered through the first st.columns(2) (RSI/MACD)
-        two_col_results = [cols for n, cols in st._columns_results if n == 2]
-        rsi_col, macd_col = two_col_results[0]
-        assert rsi_col.plotly_chart.called or macd_col.plotly_chart.called
+        radar = st.dataframe.call_args_list[0].args[0].set_index("Symbol")
+        assert not {"RSI(14)", "MACD"} & set(radar.columns)
+        shown = radar.loc["BTC/USDT", ["Price", "ADX(14)", "20-Candle High", "20-Candle Low"]]
+        assert shown.tolist() == [0.3212, 25.0, 0.3346, 0.3123]   # sub-dollar coins keep 4 decimals
+        assert radar.loc["ETH/USDT", "Signal"] == "FETCH ERROR"
+        assert any(f"{regime} — {hint}" in str(call.args[0]) for call in st.markdown.call_args_list)
 
     def test_auto_refresh_triggers_sleep_and_rerun(self):
         st = _make_mock_streamlit_module()
@@ -2641,7 +2653,7 @@ class TestStreamlitRiskManagementUI:
 
         # Check sidebar header
         sidebar_subheaders = [c[0][0] for c in st.sidebar.subheader.call_args_list]
-        assert any("Risk Engine (Phase 2D)" in s for s in sidebar_subheaders)
+        assert any("Risk Engine" in s for s in sidebar_subheaders)
 
         # Check evaluate_and_trade_all received risk_engine
         eval_call = mocks["evaluate_and_trade_all"]

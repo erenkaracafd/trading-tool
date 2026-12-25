@@ -27,7 +27,13 @@ from trade_tool.risk.models import (
     RiskDecision,
     RiskReason,
 )
-from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+from trade_tool.signals import (
+    TREND_BREAKOUT_STRATEGY_ID,
+    SignalGenerator,
+    breakout_entry_rank,
+    get_confirmed_row,
+    get_live_row,
+)
 from trade_tool.stops import calculate_close_proceeds, check_position_stop_trigger
 
 
@@ -84,15 +90,20 @@ class DecisionEngine:
         """Sort candidates in strict deterministic priority order.
 
         1. Priority category (DYNAMIC_STOP -> EXIT_SIGNAL -> ENTRY_LONG / ENTRY_SHORT)
-        2. Score descending (-score)
-        3. Symbol ascending (alphabetical tie-breaker)
-        4. Action ascending (tie-breaker)
+        2. Score descending (-score); for Phase 1 breakout entries the score is
+           the negated ATR distance past the broken level (freshest first)
+        3. Phase 1 breakout entries only: volume ratio descending, then the
+           fixed liquidity order (see ``breakout_entry_rank``)
+        4. Symbol ascending (alphabetical tie-breaker)
+        5. Action ascending (tie-breaker)
         """
         return sorted(
             candidates,
             key=lambda c: (
                 cls._category_priority(c.candidate_type),
                 -float(c.score),
+                -float(c.metadata.get("breakout_volume_ratio", 0.0)),
+                int(c.metadata.get("breakout_liquidity_rank", 0)),
                 c.symbol,
                 c.action,
             ),
@@ -147,10 +158,18 @@ class DecisionEngine:
 
             canonical_id, asset_class = _resolve_canonical_identity(symbol)
 
-            # Score calculation: authoritative Phase 2C score if scanner_scores not supplied
+            # Score calculation: authoritative Phase 2C score if scanner_scores not supplied.
+            # The Phase 1 breakout strategy never uses that RSI/MACD/SMA200 score; its
+            # entries are ranked below, once the entry side is known.
+            rank_as_breakout = (
+                scanner_scores is None
+                and confirmed_row.get("strategy_id") == TREND_BREAKOUT_STRATEGY_ID
+            )
             scoring_failed = False
             scoring_error = None
-            if scanner_scores is None:
+            if rank_as_breakout:
+                score = 0.0
+            elif scanner_scores is None:
                 try:
                     from trade_tool.scanner import score_candidate
                     cand_res = score_candidate(df, canonical_id=symbol, use_confirmed=True)
@@ -222,6 +241,15 @@ class DecisionEngine:
                 "atr": float(confirmed_row.get("atr", confirmed_row.get("atr_14", 0.0))),
                 "status_label": label,
             }
+            if rank_as_breakout and raw_action in ("OPEN_LONG", "OPEN_SHORT"):
+                side = "LONG" if raw_action == "OPEN_LONG" else "SHORT"
+                rank = breakout_entry_rank(confirmed_row, side, symbol)
+                if rank is None:
+                    scoring_failed = True
+                    scoring_error = "Breakout distance unavailable (ATR or breakout level missing)"
+                else:
+                    score = -rank["breakout_atr_dist"]
+                    meta.update(rank)
             if scoring_failed:
                 meta["scoring_failed"] = True
                 meta["scoring_error"] = scoring_error

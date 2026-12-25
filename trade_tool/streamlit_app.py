@@ -40,7 +40,14 @@ from trade_tool.reporting import (
     utc_day_window,
 )
 from trade_tool.sentiment import SentimentAnalyzer, gather_sentiment
-from trade_tool.signals import SignalGenerator, get_confirmed_row, get_live_row
+from trade_tool.signals import (
+    REGIME_BEAR,
+    REGIME_BULL,
+    REGIME_TIMEFRAME_OFF,
+    SignalGenerator,
+    get_confirmed_row,
+    get_live_row,
+)
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
 
@@ -170,6 +177,26 @@ def _cache_age(fetched_at, *, now: datetime) -> timedelta | None:
     return age if age >= timedelta(0) else None
 
 
+def _regime_line(data: dict) -> str | None:
+    """BTC regime of the last closed candle and which entries it allows."""
+    regimes = sorted({str(get_confirmed_row(df)["btc_regime"]) for df in data.values()})
+    if not regimes:
+        return None
+    allowed = {
+        REGIME_BULL: "only LONG breakouts can open",
+        REGIME_BEAR: "only SHORT breakouts can open",
+        REGIME_TIMEFRAME_OFF: f"no new positions, the strategy trades {TREND_BREAKOUT.timeframe} candles only",
+    }
+    return "**BTC regime (last closed candle):** " + "; ".join(
+        f"{regime} — {allowed.get(regime, 'no new positions')}" for regime in regimes
+    )
+
+
+def _radar_price(value) -> float:
+    """Price with enough decimals to compare low-priced coins with their breakout levels."""
+    return round(float(value), 2 if abs(float(value)) >= 100 else 4)
+
+
 # Report-scope selector options (Phase 2B4, issue #49). "Today (UTC)" is the
 # default: the truthful single-UTC-day report. "This session" reports from
 # the per-session start (``report_session_started_at``) to the current
@@ -200,19 +227,21 @@ def run_streamlit_app() -> None:
 
     st.sidebar.markdown("---")
     st.sidebar.subheader("Risk & Allocation")
-    cfg.stop_loss_pct = st.sidebar.number_input("Stop-Loss %", min_value=0.1, max_value=50.0,
-                                                 value=cfg.stop_loss_pct, step=0.1)
-    cfg.take_profit_pct = st.sidebar.number_input("Take-Profit %", min_value=0.1, max_value=100.0,
-                                                   value=cfg.take_profit_pct, step=0.1)
+    old_positions_help = ("Applies only to positions saved without an ATR stop. Phase 1 positions exit by "
+                          "their own ATR stop and trailing stop, with no fixed take-profit.")
+    cfg.stop_loss_pct = st.sidebar.number_input("Stop-Loss % (old positions only)", min_value=0.1, max_value=50.0,
+                                                 value=cfg.stop_loss_pct, step=0.1, help=old_positions_help)
+    cfg.take_profit_pct = st.sidebar.number_input("Take-Profit % (old positions only)", min_value=0.1, max_value=100.0,
+                                                   value=cfg.take_profit_pct, step=0.1, help=old_positions_help)
     cfg.max_concurrent_positions = st.sidebar.number_input("Max Concurrent Positions", min_value=1, max_value=len(WATCHLIST),
                                                              value=cfg.max_concurrent_positions, step=1)
-    cfg.allocation_per_trade = st.sidebar.number_input("Margin per Trade ($)", min_value=10.0, max_value=cfg.initial_cash,
+    cfg.allocation_per_trade = st.sidebar.number_input("Margin per Trade ($, not used by Phase 1)", min_value=10.0, max_value=cfg.initial_cash,
                                                          value=cfg.allocation_per_trade, step=10.0,
                                                          help="Legacy fixed margin, used only without the risk engine. "
                                                               "Risk-engine entries are sized by risk per trade.")
 
     st.sidebar.markdown("---")
-    st.sidebar.subheader("🛡️ Risk Engine (Phase 2D)")
+    st.sidebar.subheader("🛡️ Risk Engine")
     from trade_tool.risk.config import RiskConfig
     from trade_tool.risk.engine import RiskEngine
     from trade_tool.risk.models import OpenPositionRiskInput
@@ -475,11 +504,16 @@ def run_streamlit_app() -> None:
     elif data:
         st.success("24/7 crypto timeframe freshness: all successfully fetched symbols are fresh.")
 
+    regime_line = _regime_line(data)
+    if regime_line:
+        st.markdown(regime_line)
+
     radar_rows = []
     for symbol in WATCHLIST:
         if symbol not in data:
             radar_rows.append({
-                "Symbol": symbol, "Price": None, "RSI(14)": None, "MACD": "Error",
+                "Symbol": symbol, "Price": None, "ADX(14)": None,
+                "20-Candle High": None, "20-Candle Low": None,
                 "Position": "—", "Sentiment": "—", "Signal": "FETCH ERROR",
                 "Freshness": "ERROR", "Live UTC": "—", "Confirmed UTC": "—",
                 "Live Age": "—",
@@ -497,15 +531,15 @@ def run_streamlit_app() -> None:
             sentiment_reject_threshold=cfg.sentiment_reject_threshold,
             enable_sentiment_filter=cfg.enable_sentiment_filter,
         )
-        macd_state = "Bullish" if live_row["macd"] > live_row["macd_signal"] else "Bearish"
         sent_display = (f"{sent_score:+.2f} ({sentiment_label(sent_score, cfg.sentiment_reject_threshold)})"
                          if sent_score is not None else "n/a")
         freshness = freshness_results[symbol]
         radar_rows.append({
             "Symbol": symbol,
-            "Price": round(float(live_row["close"]), 2),
-            "RSI(14)": round(float(live_row["rsi"]), 1),
-            "MACD": macd_state,
+            "Price": _radar_price(live_row["close"]),
+            "ADX(14)": round(float(live_row["adx"]), 1),
+            "20-Candle High": _radar_price(live_row["breakout_high"]),
+            "20-Candle Low": _radar_price(live_row["breakout_low"]),
             "Position": current_side if current_side else "Flat",
             "Sentiment": sent_display,
             "Signal": status["label"],
@@ -587,11 +621,20 @@ def run_streamlit_app() -> None:
             low=chart_df["low"], close=chart_df["close"],
             name=chart_symbol,
         ))
+        # The levels the Phase 1 entries are decided on
+        lookback = TREND_BREAKOUT.breakout_lookback
         fig.add_trace(go.Scatter(
-            x=chart_df.index, y=chart_df["sma200"],
-            mode="lines", name="SMA 200",
-            line=dict(color="#3366ff", width=1.5),
+            x=chart_df.index, y=chart_df["ema_trend"],
+            mode="lines", name=f"EMA {TREND_BREAKOUT.trend_ema_period}",
+            line=dict(color="#338ced", width=2),
         ))
+        for column, name in (("breakout_high", f"{lookback}-candle high"),
+                             ("breakout_low", f"{lookback}-candle low")):
+            fig.add_trace(go.Scatter(
+                x=chart_df.index, y=chart_df[column],
+                mode="lines", name=name,
+                line=dict(color="#d28e05", width=1.5, dash="dot"),
+            ))
 
         long_entries = chart_df[chart_df["long_entry"]]
         long_exits = chart_df[chart_df["long_exit"]]
@@ -628,24 +671,16 @@ def run_streamlit_app() -> None:
         )
         st.plotly_chart(fig, width="stretch")
 
-        with st.expander("Show RSI & MACD sub-charts"):
-            sub1, sub2 = st.columns(2)
-
-            rsi_fig = go.Figure()
-            rsi_fig.add_trace(go.Scatter(x=chart_df.index, y=chart_df["rsi"], name="RSI", line=dict(color="#ffaa00")))
-            rsi_fig.add_hline(y=70, line_dash="dash", line_color="red")
-            rsi_fig.add_hline(y=35, line_dash="dash", line_color="green")
-            rsi_fig.update_layout(height=300, template="plotly_dark", title="RSI (14)",
-                                   margin=dict(l=10, r=10, t=40, b=10))
-            sub1.plotly_chart(rsi_fig, width="stretch")
-
-            macd_fig = go.Figure()
-            macd_fig.add_trace(go.Scatter(x=chart_df.index, y=chart_df["macd"], name="MACD", line=dict(color="#00bfff")))
-            macd_fig.add_trace(go.Scatter(x=chart_df.index, y=chart_df["macd_signal"], name="Signal", line=dict(color="#ff66cc")))
-            macd_fig.add_trace(go.Bar(x=chart_df.index, y=chart_df["macd_hist"], name="Histogram", marker_color="gray"))
-            macd_fig.update_layout(height=300, template="plotly_dark", title="MACD (12, 26, 9)",
-                                    margin=dict(l=10, r=10, t=40, b=10))
-            sub2.plotly_chart(macd_fig, width="stretch")
+        with st.expander("Show ADX sub-chart (trend strength)"):
+            adx_fig = go.Figure()
+            adx_fig.add_trace(go.Scatter(x=chart_df.index, y=chart_df["adx"], mode="lines", name="ADX",
+                                         line=dict(color="#00a888", width=2)))
+            adx_fig.add_hline(y=TREND_BREAKOUT.adx_threshold, line_dash="dash", line_width=1.5, line_color="#bbbbbb",
+                              annotation_text=f"Entries need ADX above {TREND_BREAKOUT.adx_threshold:g}",
+                              annotation_position="top left")
+            adx_fig.update_layout(height=300, template="plotly_dark", title=f"ADX ({TREND_BREAKOUT.adx_period})",
+                                  yaxis_rangemode="tozero", margin=dict(l=10, r=10, t=40, b=10))
+            st.plotly_chart(adx_fig, width="stretch")
 
         confirmed_row = get_confirmed_row(data[chart_symbol])
         current_side = executor.portfolio.side_of(chart_symbol)
@@ -1167,7 +1202,7 @@ def _render_multi_market_section(st, go, cfg) -> None:
 
     # --- bounded session-local scan universe -----------------------------------
     include_crypto = st.checkbox(
-        "Include default Binance Crypto universe (BTC, ETH, SOL, BNB, XRP, ADA, DOT)",
+        f"Include default Binance Crypto universe ({', '.join(s.split('/')[0] for s in WATCHLIST)})",
         value=False,
         key="equity_include_crypto",
         help="Include bounded liquid crypto pairs in daily cross-asset analysis.",
