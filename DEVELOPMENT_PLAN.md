@@ -128,7 +128,7 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Done ([PR #169](https://github.com/erenkaracafd/trading-tool/pull/169)) |
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Done ([PR #171](https://github.com/erenkaracafd/trading-tool/pull/171)) |
 | 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Done ([PR #173](https://github.com/erenkaracafd/trading-tool/pull/173)) |
-| 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Ready |
+| 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Done ([PR #175](https://github.com/erenkaracafd/trading-tool/pull/175)) |
 | 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Ready |
 | 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Ready |
 | 11 | M2-1 | Versions as data | M | medium | M1-8 | Outline |
@@ -604,8 +604,10 @@ made.
 
 **Today.** `replay_decision_snapshot` repeats one planning step; nothing replays a period. The
 live scan calculates its indicators from the last 1,000 candles. Calculating them once over the
-full history is much faster, and in a planning check with 1,294 samples it gave the same entry
-signals every time. Only the BTC regime label differed, in two samples.
+full history is much faster and gives the same signals, except for the BTC regime: its EMA400 has
+not settled after 1,000 candles, so its label changes some hours earlier or later. From 2021 to
+2024 this alone changes 43 of the app's 3,024 trades, and in three periods of ten days around such
+changes 9 of 63.
 
 **Do.**
 
@@ -617,6 +619,8 @@ signals every time. Only the BTC regime label differed, in two samples.
   period, whose end is not part of it. A stop reached inside a candle is found by the app's own
   rule from M1-4. In a planning check over two quarters, this gave exactly the same 277 trades as
   a version that also simulated the moment inside the candle.
+- Calculate the signals once over the full history, but take the BTC regime of each candle from
+  the last 1,000 candles at that moment, as the live scan does.
 - Each frame holds the last 1,000 candles, as in the app, and of the unfinished candle only its
   opening price: high, low and close are set to it, and it carries no indicator and no signal.
 - Inputs: period, pairs, timeframe, strategy and risk settings, cost per fill, starting cash. The
@@ -662,23 +666,39 @@ time can put the daily baseline and today's realized result on different days.
 
 **Do.**
 
-- `python -m trade_tool.replay --from 2021-01-01 --to 2024-12-31` prints a summary and writes
-  Markdown and JSON under `storage/replay/`.
-- The figures of DEC-1 come first, each marked as met or missed: closed trades, profit factor and
-  average R before and after costs, maximum drawdown.
-- `--evidence` runs both periods of DEC-1 and prints KEEP, CHANGE or RETIRE. The limits stand in
-  one place in `report.py`, with both sets of trade numbers, for 1H and for 4H candles.
+- `python -m trade_tool.replay --from 2021-01-01 --to 2024-12-31` prints a summary and writes one
+  Markdown and one JSON file under `storage/replay/`, named after the period. Both dates are UTC
+  days, and the last one belongs to the run. The JSON also holds the list of trades.
+- The figures of DEC-1 come first: closed trades, profit factor and average R before and after
+  costs, maximum drawdown. Those with a KEEP limit are marked as met or missed, the number of
+  trades only when the run is one of the two periods of DEC-1. A figure exactly on its limit meets
+  it, despite rounding in the calculation.
+- `--evidence` runs both periods of DEC-1, the later one up to the end of the last full month,
+  prints KEEP, CHANGE or RETIRE and writes both results and the outcome into one Markdown and one
+  JSON file. The limits stand in one place in `report.py`, with both sets of trade numbers, for 1H
+  and for 4H candles.
 - Below that, without effect on the result: the standard error of the average R; the profit factor
-  in R; tables by year, quarter, side and pair; trades per month; entries skipped by DEC-4; the
-  same trades at half and at double cost; the funding estimate of DEC-1; and how often a window of
-  40 trades would break the limits of DEC-3 for drawdown or for losses in a row.
-- The header names commit, settings, period and candle fingerprint.
+  in R; tables by year, quarter, side and pair; trades per month; positions still open at the end;
+  entries skipped by DEC-4; the same trades at half and at double cost; the funding estimate of
+  DEC-1; and how often a window of 40 trades would break the limits of DEC-3 for drawdown or for
+  losses in a row.
+- The header names commit, settings, period and candle fingerprint, and says so when files under
+  `trade_tool/` differ from the commit.
+- How the figures are counted: a trade belongs to the year and quarter of its exit. Its R is its
+  result divided by the amount times the distance from entry to first stop. Drawdown compares the
+  account after each closed trade with its highest value so far, the starting cash included. The
+  standard error is the standard deviation with n - 1, divided by the square root of n. A month
+  has 365.25 / 12 days. The figures below the first ones are after costs. Funding is counted on
+  amount times entry price for the time held, as a sum in dollars and as an average in R. A window
+  is any 40 trades that closed one after the other, and its drawdown starts from the account
+  before the first of them.
 
 **Files.** `trade_tool/replay/report.py` (new), `trade_tool/replay/__main__.py` (new),
-`tests/test_replay_report.py` (new), `CLAUDE.md` (command list), `PROJECT_STATUS.md`.
+`tests/test_replay_report.py` (new), `CLAUDE.md` (command list), `ARCHITECTURE.md` (§8 tree),
+`PROJECT_STATUS.md`.
 
-**Not in this issue.** Dashboard, charts, `trade_tool/reporting.py`, a run of `--evidence` on real
-data (M1-8).
+**Not in this issue.** Dashboard, charts, `trade_tool/reporting.py`, a run of `--evidence` or of
+any candle from 2025 on with real data (M1-8).
 
 **Done when.**
 
