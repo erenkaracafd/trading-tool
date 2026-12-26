@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `bcef4a2` (PR #171, merged 2026-12-26; the closed-candle
-stops of #158).
-**Evidence used:** current code and tests, merged history through PR #171, the open
-GitHub issues on 2026-12-26, and the pull request for #159.
+**Reviewed merged base:** `main` at `511b315` (PR #173, merged 2026-12-26; the position size of
+#159).
+**Evidence used:** current code and tests, merged history through PR #174 (plan text only after
+#173), the open GitHub issues on 2026-12-26, and the pull request for #160.
 
 | Area | State |
 |------|-------|
@@ -12,12 +12,12 @@ GitHub issues on 2026-12-26, and the pull request for #159.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-5 delivered (#155, #156, #157, #158, #159) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-6 delivered (#155, #156, #157, #158, #159, #160) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M1-6 (#160, replay runner). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+**Next step:** M1-7 (#161, replay report). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
 the order of work, the maintainer's decisions and the issue list; the implementation chat takes
 one issue at a time.
 
@@ -25,9 +25,9 @@ one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `bcef4a2`, the base of #159
-  ([GitHub run 51956505065](https://github.com/erenkaracafd/trading-tool/actions/runs/51956505065)):
-  **2,555 passed**. The full-suite evidence for #159 is the run on its pull request's head commit.
+- Full suite on `main` at `511b315`, the base of #160
+  ([GitHub run 51959386717](https://github.com/erenkaracafd/trading-tool/actions/runs/51959386717)):
+  **2,573 passed**. The full-suite evidence for #160 is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -130,6 +130,35 @@ A trade risks 0.5% of the account, and none opens much smaller than planned (DEC
   stored risk and without the rule, and replay as they were made.
 - Not changed: flags and input fields, other limits, the order of competing entries, and the
   "1% risk per trade" in the description of `Phase1Criteria`, which changes with DEC-3.
+
+## M1-6: replay runner (#160)
+
+The replay of the crypto 1H rules over stored candles, which M1 judges the strategy with. The
+app does not use it.
+
+- `trade_tool/replay/runner.py`: `load_candles(start, end)` reads the stored history of the
+  watchlist with at least 1,000 candles before `start`; `run_replay(candles, start, end)`
+  returns the trades the app would have made. It calls `compute_btc_regime`,
+  `compute_trend_breakout_signals` and `evaluate_and_trade_all` with a `RiskEngine` and an
+  in-memory `TradeExecutor`, and adds no trading rule.
+- One step per candle, at the opening of the next one, whose opening price is the live price.
+  A pair's frame holds its last 1,000 candles, of the unfinished one only the opening price; a
+  pair without a candle at a step is left out.
+- The costs of both fills (0.08% each by default) come off the cash after the cycle in which
+  the trade closed. The result also holds the open positions, the number of entries that the
+  minimum risk of M1-5 skipped, the settings and a SHA-256 of the candles.
+- Indicators and signals are calculated once over the whole history, not once per step, except
+  the BTC regime: each step takes it from its last 1,000 candles, as the live scan does. Its
+  EMA400 does not settle within them, so over the whole history the label changes some hours
+  earlier or later. The entry signals equal the live scan's on all 12,653 candles of the eight
+  pairs in 2021-2024 that can carry an entry (a breakout in the direction of the regime), and
+  signals and regime are equal at 3,188 sampled candle times (25,480 pair-hours).
+- At the computer's normal speed one year with the eight pairs takes about half a minute, and
+  2021-2024 on one account a few minutes. On 2026-12-26 that four-year run took 17 minutes
+  while the computer ran about six times slower than usual. Most of the time is the app's own
+  cycle: its daily-loss check reads the whole trade log at every step, so a long run slows down
+  as trades add up.
+- Candles of 2025 or later have not been run; that period is used once, in M1-8.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 

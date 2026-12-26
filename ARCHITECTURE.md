@@ -596,6 +596,8 @@ trading-tool/
 │   ├── reporting.py
 │   ├── display.py
 │   ├── pipeline.py
+│   ├── replay/                   # replay of the crypto 1H rules over stored candles (M1)
+│   │   └── runner.py             # candles to trades through the app's signal, risk and execution code
 │   ├── cli.py
 │   ├── watchlists.py             # WatchlistStore — canonical-ID watchlists (2A7B)
 │   └── streamlit_app.py
