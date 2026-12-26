@@ -12,7 +12,7 @@ GitHub run of `main` at `dfb453c` and the official round-1 run of #187.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); round 1 of the versions NOT KEEP, round 2 next (M2-2, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M3-1 and M3-4 delivered (#184, #185) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
@@ -269,6 +269,18 @@ A reset or a blocked file should never lose a trade record.
 - Limit: a change whose save was given up exists only in that process. It is lost if the process
   ends before its next save, or if another process writes the ledger in between.
 - Unchanged: the ledger format. The replay and other in-memory runs read and write no file.
+
+## M3-6: give up quickly when Binance does not answer (#186)
+
+- In the crypto scan through `MarketDataService`, after two `NetworkError` failures in a row the
+  exchange is not asked again in that scan. Each remaining pair gets an error text that says so,
+  and so does the BTC regime pair when it would be fetched on its own (new entries are then
+  blocked, exits are not).
+- The next scan starts a new count, so stops of pairs that were not fetched are checked then. A
+  success or an error of another kind also starts the count again; one failure changes nothing.
+- With a Binance address that does not answer, the scan of the 8 watchlist pairs took 14.5 s
+  instead of 57.3 s.
+- Unchanged: the `DataFetcher` path and the multi-market analysis scan.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
