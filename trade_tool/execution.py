@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from trade_tool.config import STORAGE_PATH, VALID_SIDES, StrategyConfig
 from trade_tool.models import (
@@ -94,15 +94,27 @@ class TradeExecutor:
     `reduceOnly`/position-mode flags) using an authenticated ccxt instance —
     the rest of the app (Streamlit UI, CLI, signal logic) does not need to
     change.
+
+    ``clock`` returns the executor's time as an aware UTC datetime; by default
+    it is the real time. ``storage_path=None`` keeps the state in memory: no
+    file is read or written, not even a lock file.
     """
 
     last_entry_attempt: Optional[EntryAttemptResult] = None
     risk_runtime: RiskRuntimeState
 
-    def __init__(self, cfg: StrategyConfig, storage_path: str = STORAGE_PATH, live: bool = False):
+    def __init__(
+        self,
+        cfg: StrategyConfig,
+        storage_path: Optional[str] = STORAGE_PATH,
+        live: bool = False,
+        clock: Optional[Callable[[], datetime]] = None,
+    ):
         self.cfg = cfg
         self.storage_path = storage_path
         self.live = live
+        self.clock = clock
+        self._memory_lock = threading.Lock()
 
         self.portfolio = Portfolio(cash=cfg.initial_cash)
         self.trade_log: list[TradeRecord] = []
@@ -121,15 +133,27 @@ class TradeExecutor:
 
         self._load()
 
+    def utc_now(self) -> datetime:
+        """The executor's time: the injected ``clock``, else the real time."""
+        if self.clock is not None:
+            return self.clock()
+        return datetime.now(timezone.utc)
+
     @property
-    def lock_path(self) -> str:
-        return f"{self.storage_path}.lock"
+    def lock_path(self) -> Optional[str]:
+        return None if self.storage_path is None else f"{self.storage_path}.lock"
 
     # -- persistence ---------------------------------------------------
 
+    def _state_lock(self):
+        """Guard for one read-modify-write of the state."""
+        if self.storage_path is None:
+            return self._memory_lock
+        return FileLock(self.lock_path)
+
     def _sync_disk_state_if_modified(self) -> None:
         """Reload persisted state if an external writer updated the file."""
-        if not os.path.exists(self.storage_path):
+        if self.storage_path is None or not os.path.exists(self.storage_path):
             return
         try:
             st = os.stat(self.storage_path)
@@ -139,6 +163,8 @@ class TradeExecutor:
             pass
 
     def _load(self) -> None:
+        if self.storage_path is None:
+            return
         # Proactively clean up any stale .tmp file left by an interrupted prior save.
         tmp_path = f"{self.storage_path}.tmp"
         if os.path.exists(tmp_path):
@@ -204,6 +230,8 @@ class TradeExecutor:
         return max(value, minimum)
 
     def _save(self) -> None:
+        if self.storage_path is None:
+            return
         state = {
             "portfolio": self.portfolio.to_dict(),
             "trade_log": [t.to_dict() for t in self.trade_log],
@@ -229,7 +257,7 @@ class TradeExecutor:
 
     def reset(self) -> None:
         """Wipe the simulated portfolio, risk runtime, and trade history back to a fresh start."""
-        with FileLock(self.lock_path):
+        with self._state_lock():
             self.portfolio = Portfolio(cash=self.cfg.initial_cash)
             self.trade_log = []
             self.next_trade_id = 1
@@ -245,7 +273,7 @@ class TradeExecutor:
         now: Optional[datetime] = None,
     ) -> Optional[float]:
         """Ensure and return the persisted starting-day equity baseline for the current UTC day."""
-        with FileLock(self.lock_path):
+        with self._state_lock():
             return self._ensure_daily_risk_baseline_locked(current_prices=current_prices, now=now)
 
     def _ensure_daily_risk_baseline_locked(
@@ -253,7 +281,7 @@ class TradeExecutor:
         current_prices: Optional[dict[str, float]] = None,
         now: Optional[datetime] = None,
     ) -> Optional[float]:
-        now_utc = now or datetime.now(timezone.utc)
+        now_utc = now or self.utc_now()
         current_utc_day = now_utc.strftime("%Y-%m-%d")
 
         self._sync_disk_state_if_modified()
@@ -307,12 +335,12 @@ class TradeExecutor:
 
         The daily loss kill switch counts realized losses only.
         """
-        with FileLock(self.lock_path):
+        with self._state_lock():
             self._sync_disk_state_if_modified()
             return self._realized_pnl_today_locked(now)
 
     def _realized_pnl_today_locked(self, now: Optional[datetime] = None) -> float:
-        day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d")
+        day = (now or self.utc_now()).astimezone(timezone.utc).strftime("%Y-%m-%d")
         total = 0.0
         for t in self.trade_log:
             if t.side != "CLOSE" or t.pnl_pct is None or t.entry_price is None:
@@ -341,7 +369,7 @@ class TradeExecutor:
         """
         candle = pd.Timedelta(timeframe)
         updates: dict[str, tuple[float, float]] = {}
-        with FileLock(self.lock_path):
+        with self._state_lock():
             self._sync_disk_state_if_modified()
             for symbol, pos in self.portfolio.active_positions.items():
                 if pos.stop_loss_price is None:
@@ -430,7 +458,7 @@ class TradeExecutor:
             )
             return None
 
-        with FileLock(self.lock_path):
+        with self._state_lock():
             self._sync_disk_state_if_modified()
             if self.portfolio.is_holding(symbol):
                 self.last_entry_attempt = EntryAttemptResult(
@@ -570,7 +598,7 @@ class TradeExecutor:
             ind = self._snapshot_indicators(row)
             position_id = self.next_position_id
             self.next_position_id += 1
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = self.utc_now().isoformat()
 
             self.portfolio.cash -= margin
             self.portfolio.active_positions[symbol] = PositionRecord(
@@ -639,7 +667,7 @@ class TradeExecutor:
         if price <= 0:
             return None
 
-        with FileLock(self.lock_path):
+        with self._state_lock():
             self._sync_disk_state_if_modified()
             position = self.portfolio.active_positions.get(symbol)
             if position is None:
@@ -664,7 +692,7 @@ class TradeExecutor:
                 price=price,
                 amount=position.amount,
                 cash_after=self.portfolio.cash,
-                timestamp=datetime.now(timezone.utc).isoformat(),
+                timestamp=self.utc_now().isoformat(),
                 entry_price=position.entry_price,
                 pnl_pct=pnl_pct,
                 sentiment_score=sentiment_score,
