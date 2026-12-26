@@ -4,6 +4,7 @@ import ast
 from dataclasses import FrozenInstanceError, fields, replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from tests.test_ai_schemas import NOW, baseline, build_ai_request, canonical, re
 
 
 SHADOW = ShadowServiceConfig(mode=AIMode.SHADOW)
+USED = AIUsage(input_tokens=900, output_tokens=40)  # what an answer reports
 
 
 class Time:
@@ -63,7 +65,7 @@ class Unreadable(AIResponse):
 
 
 def unreadable_response():
-    answer = response()
+    answer = replace(response(), usage=USED)
     return Unreadable(**{f.name: getattr(answer, f.name) for f in fields(AIResponse)})
 
 
@@ -89,7 +91,7 @@ def test_a_valid_answer_in_time_ends_the_call():
 
     outcome = service.observe(req)
 
-    attempt = AIAttempt(1, NOW, 7.0, OutcomeStatus.ACCEPTED, None)
+    attempt = AIAttempt(1, NOW, 7.0, OutcomeStatus.ACCEPTED, None, None)
     record = AICallRecord(
         request_id="req-1", cycle_id="cycle-1",
         snapshot_fingerprint=req.snapshot_fingerprint, plan_fingerprint=req.plan_fingerprint,
@@ -114,22 +116,24 @@ def test_a_later_attempt_can_succeed():
     assert (outcome.status, outcome.response) == (OutcomeStatus.ACCEPTED, answer)
     assert (outcome.record.status, outcome.record.latency_seconds) == (OutcomeStatus.ACCEPTED, 3.0)
     assert outcome.record.attempts == (
-        AIAttempt(1, NOW, 1.0, OutcomeStatus.PROVIDER_ERROR, "RuntimeError"),
-        AIAttempt(2, NOW + timedelta(seconds=1), 2.0, OutcomeStatus.ACCEPTED, None),
+        AIAttempt(1, NOW, 1.0, OutcomeStatus.PROVIDER_ERROR, "RuntimeError", None),
+        AIAttempt(2, NOW + timedelta(seconds=1), 2.0, OutcomeStatus.ACCEPTED, None, None),
     )
 
 
-@pytest.mark.parametrize("seconds, answer, status, error_type", [
-    (1.0, RuntimeError("boom"), OutcomeStatus.PROVIDER_ERROR, "RuntimeError"),
-    (1.0, TimeoutError(), OutcomeStatus.TIMEOUT, "TimeoutError"),
-    (1.0, {"action": "BUY"}, OutcomeStatus.INVALID_RESPONSE, "TypeError"),
-    (1.0, replace(response(), cycle_id="cycle-2"), OutcomeStatus.INVALID_RESPONSE, "ValueError"),
-    (1.0, unreadable_response(), OutcomeStatus.INVALID_RESPONSE, "RuntimeError"),
-    (20.5, replace(response(), usage=AIUsage(input_tokens=5)), OutcomeStatus.TIMEOUT, None),
-    (30.0, ConnectionError(), OutcomeStatus.TIMEOUT, "ConnectionError"),
+@pytest.mark.parametrize("seconds, answer, status, error_type, usage", [
+    (1.0, RuntimeError("boom"), OutcomeStatus.PROVIDER_ERROR, "RuntimeError", None),
+    (1.0, TimeoutError(), OutcomeStatus.TIMEOUT, "TimeoutError", None),
+    (1.0, SimpleNamespace(to_dict=lambda: replace(response(), usage=USED).to_dict()),
+     OutcomeStatus.INVALID_RESPONSE, "TypeError", None),
+    (1.0, replace(response(), cycle_id="cycle-2", usage=USED),
+     OutcomeStatus.INVALID_RESPONSE, "ValueError", USED),
+    (1.0, unreadable_response(), OutcomeStatus.INVALID_RESPONSE, "RuntimeError", None),
+    (20.5, replace(response(), usage=USED), OutcomeStatus.TIMEOUT, None, USED),
+    (30.0, ConnectionError(), OutcomeStatus.TIMEOUT, "ConnectionError", None),
 ], ids=["provider-error", "timeout-signal", "not-a-response", "another-cycle", "unreadable",
         "late-but-valid", "late-error"])
-def test_a_failure_is_tried_again_and_reported(seconds, answer, status, error_type):
+def test_a_failure_is_tried_again_and_reported(seconds, answer, status, error_type, usage):
     provider = Provider((seconds, answer), (seconds, answer))
     service = shadow(provider)
 
@@ -137,7 +141,8 @@ def test_a_failure_is_tried_again_and_reported(seconds, answer, status, error_ty
 
     assert (outcome.status, outcome.response) == (status, None)
     assert len(provider.calls) == 2
-    assert [(a.status, a.error_type) for a in outcome.record.attempts] == [(status, error_type)] * 2
+    assert [(a.status, a.error_type, a.usage) for a in outcome.record.attempts] == (
+        [(status, error_type, usage)] * 2)
     assert outcome.record.usage is None and service.records == (outcome.record,)
 
 
@@ -193,7 +198,7 @@ def test_reported_usage_is_recorded():
 
     outcome = shadow(Provider((1.0, replace(response(), usage=usage)))).observe(request())
 
-    assert outcome.record.usage == usage
+    assert outcome.record.usage == outcome.record.attempts[0].usage == usage
 
 
 def test_only_the_newest_records_are_kept():

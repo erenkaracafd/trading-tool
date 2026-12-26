@@ -54,6 +54,7 @@ class AIAttempt:
     latency_seconds: float
     status: OutcomeStatus
     error_type: str | None  # the class name only: an error's text can hold a key
+    usage: AIUsage | None  # what this attempt's answer reported, also when it does not count
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,15 @@ def _identity(provider: AIProvider, name: str) -> str | None:
     except Exception:
         return None  # unknown; the call goes on
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _reported_usage(answer: object) -> AIUsage | None:
+    if not isinstance(answer, AIResponse):
+        return None
+    try:
+        return AIResponse.from_dict(answer.to_dict()).usage
+    except Exception:
+        return None  # an answer that cannot be read
 
 
 class AIShadowService:
@@ -167,4 +177,6 @@ class AIShadowService:
             except Exception as exc:
                 status, error_type = OutcomeStatus.INVALID_RESPONSE, type(exc).__name__
         response = answer if status is OutcomeStatus.ACCEPTED else None
-        return AIAttempt(number, started_at, latency, status, error_type), response
+        attempt = AIAttempt(number, started_at, latency, status, error_type,
+                            _reported_usage(answer))
+        return attempt, response
