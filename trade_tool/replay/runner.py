@@ -7,7 +7,8 @@ step belongs to the run when its time lies in ``start <= time < end``.
 Signals, ranking, sizing, stops and exits are the app's own code. The replay
 adds no trading rule: it cuts the candles to what was known at the step, takes
 the cost of each trade from the cash the moment it closes and collects what a
-report needs.
+report needs. ``LimitOrders`` changes one thing, as V5 and V6 of DEC-1 ask for:
+entries are limit orders that are not always filled.
 """
 
 from __future__ import annotations
@@ -66,6 +67,21 @@ class ReplayTrade:
 
 
 @dataclass(frozen=True)
+class LimitOrders:
+    """Entries by limit order at the signal candle's close (V5 and V6 of DEC-1).
+
+    ``minutes`` maps a pair to the lowest low and highest high while its order
+    stands: a frame with the columns ``low`` and ``high``, indexed by the opening
+    time of the candle after the signal; a window without any candle has NaN in
+    both (``trade_tool.replay.entry_minutes``). ``cost_per_fill`` is the cost of
+    the entry fill; the exit pays the cost per fill of the run.
+    """
+
+    minutes: Mapping[str, pd.DataFrame]
+    cost_per_fill: float
+
+
+@dataclass(frozen=True)
 class ReplayResult:
     """What a run leaves behind for the report."""
 
@@ -76,6 +92,8 @@ class ReplayResult:
     final_cash: float  # free cash, after the costs of the closed trades
     settings: dict  # everything that shaped the run, ready for JSON
     fingerprint: str  # SHA-256 over the candles of the run
+    orders_placed: int = 0  # limit orders; both stay 0 without limit orders
+    orders_filled: int = 0
 
 
 def load_candles(
@@ -121,6 +139,7 @@ def run_replay(
     risk_config: Optional[RiskConfig] = None,
     cost_per_fill: float = COST_PER_FILL,
     initial_cash: Optional[float] = None,
+    limit_orders: Optional[LimitOrders] = None,
 ) -> ReplayResult:
     """The trades the app would have made from ``start`` up to ``end``.
 
@@ -129,6 +148,10 @@ def run_replay(
     indicators need; the regime pair is needed even when it is not traded.
     ``timeframe`` is the strategy's unless given. The account lives in memory:
     no file is written and nothing is printed.
+
+    With ``limit_orders``, the cycle plans each entry at the signal candle's close
+    instead of the opening price; an order that was not filled is taken back after
+    the step. A signal without a stored window raises ``HistoryDataError``.
     """
     if timeframe is not None:
         params = replace(params, timeframe=timeframe)
@@ -141,37 +164,21 @@ def run_replay(
     start, end = pd.Timestamp(start).tz_convert("UTC"), pd.Timestamp(end).tz_convert("UTC")
     symbols = list(dict.fromkeys(symbols))
 
-    # Only the candle columns of a poll, and nothing that opens at or after the end.
-    frames = {
-        symbol: candles[symbol].loc[candles[symbol].index < end, _CANDLE].astype(float)
-        for symbol in dict.fromkeys([*symbols, params.regime_symbol])
-    }
-    steps = pd.DatetimeIndex([], tz="UTC")
-    for symbol in symbols:
-        steps = steps.union(frames[symbol].index)
-    steps = steps[steps >= start]  # the frames already stop before the end
-
-    regime = _regime_of_the_steps(frames[params.regime_symbol], steps, params)
-    # copy() puts the columns of one type together again, which makes the
-    # slicing of every step several times faster.
-    signals = {
-        symbol: compute_trend_breakout_signals(frames[symbol], cfg, regime, params).copy()
-        for symbol in symbols
-    }
+    frames, steps, signals = signals_of_the_steps(candles, start, end, symbols, cfg, params)
     opening = {symbol: _as_it_opens(frame) for symbol, frame in signals.items()}
-    has_entry = {
-        symbol: (frame["long_entry"] | frame["short_entry"]).to_numpy(dtype=bool)
-        for symbol, frame in signals.items()
-    }
+    has_entry = {symbol: entry_signals(frame) for symbol, frame in signals.items()}
     # Row of each step's candle in each pair's frame; -1 when the pair has none.
     rows = {symbol: frame.index.get_indexer(steps) for symbol, frame in signals.items()}
 
     moment = start.to_pydatetime()  # the simulated time; every step moves it
-    executor = _ReplayExecutor(cfg, clock=lambda: moment, cost_per_fill=cost_per_fill)
+    entry_cost = None if limit_orders is None else limit_orders.cost_per_fill
+    executor = _ReplayExecutor(
+        cfg, clock=lambda: moment, cost_per_fill=cost_per_fill, entry_cost=entry_cost
+    )
     risk_engine = RiskEngine(risk_config)
     entries: dict[int, TradeRecord] = {}
     trades: list[ReplayTrade] = []
-    skipped = 0
+    skipped = placed = filled = 0
 
     # The executor prints every trade and every moved stop.
     with contextlib.redirect_stdout(io.StringIO()):
@@ -190,19 +197,42 @@ def run_replay(
                 continue
 
             moment = opened_at.to_pydatetime()
-            executed = evaluate_and_trade_all(
+            stopped: list[TradeRecord] = []
+            orders: dict[str, tuple[float, pd.Series]] = {}  # limit and window
+            if limit_orders is not None:
+                # The cycle's stop check runs first, to know which pairs are still
+                # held; its own call then finds nothing new. A pair that is not held
+                # and signalled on the closed candle may place an order: the limit,
+                # that candle's close, is its live price instead of the opening price.
+                stopped = executor.check_closed_candle_stops(
+                    data, atr_multiplier=params.trailing_atr_multiplier, timeframe=params.timeframe
+                )
+                for symbol, frame in data.items():
+                    signalled = has_entry[symbol][rows[symbol][step] - 1]
+                    if signalled and not executor.portfolio.is_holding(symbol):
+                        limit = float(frame["close"].iat[-2])
+                        orders[symbol] = limit, _window(limit_orders, symbol, opened_at)
+                        frame.iloc[-1, frame.columns.get_indexer(_PRICES)] = limit
+            executed = [*stopped, *evaluate_and_trade_all(
                 data,
                 executor,
                 risk_engine=risk_engine,
                 timeframe=params.timeframe,
                 freshness_by_symbol=dict.fromkeys(data, True),
                 trailing_stop=params,
-            )
+            )]
             for record in executed:
                 if record.side == "OPEN":
+                    if limit_orders is not None:
+                        placed += 1
+                        if not _filled(record.position_side, *orders[record.symbol]):
+                            _take_back(executor, record)
+                            continue
+                        filled += 1
                     entries[record.position_id] = record
                     continue
-                trades.append(_closed_trade(entries.pop(record.position_id), record, cost_per_fill))
+                entry = entries.pop(record.position_id)
+                trades.append(_closed_trade(entry, record, cost_per_fill, entry_cost))
             skipped += sum(
                 RiskReason.BLOCK_RISK_BELOW_MINIMUM.value in decision.record.reasons
                 for decision in executor.last_decision_plan.decisions
@@ -222,12 +252,76 @@ def run_replay(
             "window_candles": CRYPTO_DEFAULT_LIMIT,
             "initial_cash": cfg.initial_cash,
             "cost_per_fill": cost_per_fill,
+            **({} if entry_cost is None else {"limit_order_cost": entry_cost}),
             "strategy": cfg.to_dict(),
             "breakout": {**asdict(params), "entry_priority": list(params.entry_priority)},
             "risk": risk_config.to_dict(),
         },
         fingerprint=_fingerprint(frames),
+        orders_placed=placed,
+        orders_filled=filled,
     )
+
+
+def signals_of_the_steps(
+    candles: Mapping[str, pd.DataFrame],
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    symbols: Sequence[str],
+    cfg: StrategyConfig,
+    params: TrendBreakoutConfig,
+) -> tuple[dict[str, pd.DataFrame], pd.DatetimeIndex, dict[str, pd.DataFrame]]:
+    """The candles of a run, its steps and the signals of each pair.
+
+    The frames hold the candle columns of ``symbols`` and the regime pair up to
+    ``end``; the steps are the opening times of the pairs' candles from ``start`` on.
+    """
+    # Only the candle columns of a poll, and nothing that opens at or after the end.
+    frames = {
+        symbol: candles[symbol].loc[candles[symbol].index < end, _CANDLE].astype(float)
+        for symbol in dict.fromkeys([*symbols, params.regime_symbol])
+    }
+    steps = pd.DatetimeIndex([], tz="UTC")
+    for symbol in symbols:
+        steps = steps.union(frames[symbol].index)
+    steps = steps[steps >= start]  # the frames already stop before the end
+
+    regime = _regime_of_the_steps(frames[params.regime_symbol], steps, params)
+    # copy() puts the columns of one type together again, which makes the
+    # slicing of every step several times faster.
+    signals = {
+        symbol: compute_trend_breakout_signals(frames[symbol], cfg, regime, params).copy()
+        for symbol in symbols
+    }
+    return frames, steps, signals
+
+
+def entry_signals(signals: pd.DataFrame) -> np.ndarray:
+    """True on the candles that signal an entry, long or short."""
+    return (signals["long_entry"] | signals["short_entry"]).to_numpy(dtype=bool)
+
+
+def _window(orders: LimitOrders, symbol: str, opened_at: pd.Timestamp) -> pd.Series:
+    """The lowest low and highest high while the order of a signal stands."""
+    frame = orders.minutes.get(symbol)
+    if frame is None or opened_at not in frame.index:
+        raise HistoryDataError(
+            f"{symbol}: no minutes stored for the entry at {opened_at:%Y-%m-%d %H:%M} UTC; "
+            "download them with python -m trade_tool.replay.entry_minutes"
+        )
+    return frame.loc[opened_at]
+
+
+def _filled(side: str, limit: float, window: pd.Series) -> bool:
+    """Whether the price traded beyond the limit in the order's minutes (DEC-1)."""
+    return bool(window["low"] < limit if side == "LONG" else window["high"] > limit)
+
+
+def _take_back(executor: TradeExecutor, record: TradeRecord) -> None:
+    """Remove an order that was not filled, as if it had never been there."""
+    position = executor.portfolio.active_positions.pop(record.symbol)
+    executor.portfolio.cash += position.margin
+    executor.trade_log.remove(record)
 
 
 def _regime_of_the_steps(
@@ -261,9 +355,14 @@ def _as_it_opens(signals: pd.DataFrame) -> pd.DataFrame:
     return opening.copy()
 
 
-def _cost(exit_: TradeRecord, cost_per_fill: float) -> float:
-    """The cost of the entry and the exit fill of a closed trade."""
-    return cost_per_fill * exit_.amount * (exit_.entry_price + exit_.price)
+def _cost(exit_: TradeRecord, cost_per_fill: float, entry_cost: Optional[float] = None) -> float:
+    """The cost of the entry and the exit fill of a closed trade.
+
+    ``entry_cost`` is that of a limit order; without it both fills cost the same.
+    """
+    if entry_cost is None:
+        return cost_per_fill * exit_.amount * (exit_.entry_price + exit_.price)
+    return exit_.amount * (entry_cost * exit_.entry_price + cost_per_fill * exit_.price)
 
 
 class _ReplayExecutor(TradeExecutor):
@@ -275,18 +374,28 @@ class _ReplayExecutor(TradeExecutor):
     same cycle is sized from what is left.
     """
 
-    def __init__(self, cfg: StrategyConfig, *, clock: Callable[[], datetime], cost_per_fill: float):
+    def __init__(
+        self,
+        cfg: StrategyConfig,
+        *,
+        clock: Callable[[], datetime],
+        cost_per_fill: float,
+        entry_cost: Optional[float] = None,
+    ):
         super().__init__(cfg, storage_path=None, clock=clock)
         self._cost_per_fill = cost_per_fill
+        self._entry_cost = entry_cost
 
     def _close_position_locked(self, *args, **kwargs) -> Optional[TradeRecord]:
         trade = super()._close_position_locked(*args, **kwargs)
         if trade is not None:
-            self.portfolio.cash -= _cost(trade, self._cost_per_fill)
+            self.portfolio.cash -= _cost(trade, self._cost_per_fill, self._entry_cost)
         return trade
 
 
-def _closed_trade(entry: TradeRecord, exit_: TradeRecord, cost_per_fill: float) -> ReplayTrade:
+def _closed_trade(
+    entry: TradeRecord, exit_: TradeRecord, cost_per_fill: float, entry_cost: Optional[float]
+) -> ReplayTrade:
     return ReplayTrade(
         symbol=exit_.symbol,
         side=exit_.position_side,
@@ -296,7 +405,7 @@ def _closed_trade(entry: TradeRecord, exit_: TradeRecord, cost_per_fill: float) 
         first_stop=entry.stop_loss_price,
         exit_time=datetime.fromisoformat(exit_.timestamp),
         exit_price=exit_.price,
-        cost=_cost(exit_, cost_per_fill),
+        cost=_cost(exit_, cost_per_fill, entry_cost),
     )
 
 

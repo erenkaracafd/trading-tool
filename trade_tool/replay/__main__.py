@@ -1,16 +1,21 @@
-"""Replay the stored candles and report on the result (M1-7, M2-1).
+"""Replay the stored candles and report on the result (M1-7, M2-1, M2-3).
 
     python -m trade_tool.replay --from 2021-01-01 --to 2024-12-31
     python -m trade_tool.replay --evidence
     python -m trade_tool.replay --round-1
+    python -m trade_tool.replay --round-2
 
 Both dates are UTC days and the last one belongs to the run. ``--evidence`` runs
 the two periods of DEC-1, the later one up to the end of the last full month, and
 gives KEEP, CHANGE or RETIRE. ``--round-1`` carries out round 1 of the versions
 of DEC-1: V1 to V4 on the first period, then the best one, if it meets all KEEP
-limits there, once on the later period. The candles come from
-``storage/history/`` (see ``trade_tool.market_data.history``), and one Markdown
-and one JSON file go to ``storage/replay/``, both under the working directory.
+limits there, once on the later period. ``--round-2`` carries out round 2: V5 and
+V6, which enter with limit orders, on the first period, then each that meets all
+KEEP limits there once on the later period. The candles come from
+``storage/history/`` (see ``trade_tool.market_data.history``), the minutes of
+round 2 from the same folder (see ``trade_tool.replay.entry_minutes``), and one
+Markdown and one JSON file go to ``storage/replay/``, all under the working
+directory.
 """
 
 from __future__ import annotations
@@ -24,10 +29,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from trade_tool.market_data.history import HistoryDataError
+from trade_tool.market_data.history import HISTORY_DIR, HistoryDataError
 from trade_tool.replay import report
-from trade_tool.replay.runner import ReplayResult, ReplayTrade, load_candles, run_replay
-from trade_tool.replay.versions import VERSIONS
+from trade_tool.replay.entry_minutes import load_entry_minutes
+from trade_tool.replay.runner import LimitOrders, ReplayResult, ReplayTrade, load_candles, run_replay
+from trade_tool.replay.versions import ROUND_2, VERSIONS
 
 REPORT_DIR = Path("storage") / "replay"
 _CODE_DIR = Path(__file__).resolve().parents[1]  # trade_tool/, wherever the command is run from
@@ -49,13 +55,23 @@ def main(argv: Optional[list[str]] = None, *, today: Optional[date] = None) -> i
     official.add_argument(
         "--round-1", action="store_true", help="run round 1 of the versions of DEC-1"
     )
+    official.add_argument(
+        "--round-2", action="store_true", help="run round 2 of the versions of DEC-1"
+    )
     args = parser.parse_args(argv)
     days = (args.first_day, args.last_day)
-    if args.evidence or args.round_1:
+    chosen = [
+        option
+        for option, given in (
+            ("--evidence", args.evidence), ("--round-1", args.round_1), ("--round-2", args.round_2)
+        )
+        if given
+    ]
+    if chosen:
         if any(days):
-            parser.error(f"{'--evidence' if args.evidence else '--round-1'} takes no --from or --to")
+            parser.error(f"{chosen[0]} takes no --from or --to")
     elif not all(days):
-        parser.error("give --from and --to, --evidence or --round-1")
+        parser.error("give --from and --to, --evidence, --round-1 or --round-2")
     elif args.last_day < args.first_day:
         parser.error("--to is before --from")
 
@@ -63,6 +79,8 @@ def main(argv: Optional[list[str]] = None, *, today: Optional[date] = None) -> i
     last_full_month_end = today.replace(day=1) - timedelta(days=1)
     if args.round_1:
         return _round_1(last_full_month_end)
+    if args.round_2:
+        return _round_2(last_full_month_end)
     dec1 = {
         "first": report.FIRST_PERIOD,
         "later": (report.LATER_PERIOD_FIRST_DAY, last_full_month_end),
@@ -147,6 +165,65 @@ def _round_1(later_end: date) -> int:
     }
     last_day = first[1].isoformat() if later_run is None else later_run["to"]
     return _write(f"round1_{first[0]}_{last_day}", document)
+
+
+def _round_2(later_end: date) -> int:
+    """Round 2 of DEC-1: V5 and V6 on the first period, then each that passes once on the later."""
+    first = report.FIRST_PERIOD
+    later = (report.LATER_PERIOD_FIRST_DAY, later_end)
+    try:
+        # As above, every history and every window is read before the first run.
+        candles = {
+            (name, period): load_candles(*_bounds(*period), params=version.rules)
+            for period in (first, later)
+            for name, version in ROUND_2.items()
+        }
+        orders = {
+            name: LimitOrders(
+                load_entry_minutes(HISTORY_DIR, version.rules.max_entry_delay_minutes),
+                version.limit_order_cost,
+            )
+            for name, version in ROUND_2.items()
+        }
+    except HistoryDataError as exc:
+        print(f"FAILED: {exc}", file=sys.stderr)
+        return 1
+
+    commit = _commit()
+
+    def replay(name: str, period: str, days: tuple[date, date]) -> dict:
+        print(f"Replaying {name}, {days[0]} to {days[1]} ...", flush=True)
+        version = ROUND_2[name]
+        result = run_replay(
+            candles[name, days], *_bounds(*days), params=version.rules, risk_config=version.risk,
+            limit_orders=orders[name],
+        )
+        return _run(result, period, *days)
+
+    try:
+        versions = {name: replay(name, "first", first) for name in ROUND_2}
+        later_runs = {
+            name: replay(name, "later", later)
+            for name, run in versions.items()
+            if all(run["keep_limits_met"].values())
+        }
+    except HistoryDataError as exc:  # a signal without its window
+        print(f"FAILED: {exc}", file=sys.stderr)
+        return 1
+    best = report.best_of_round_2(
+        {name: run["summary"] for name, run in versions.items()},
+        {name: run["summary"] for name, run in later_runs.items()},
+    )
+    document = {
+        **commit,
+        "outcome": "NOT KEEP" if best is None else "KEEP",
+        "best": best,
+        "next": "RETIRE" if best is None else "ADOPT",
+        "versions": versions,
+        "later": later_runs,
+    }
+    last_day = later_end if later_runs else first[1]
+    return _write(f"round2_{first[0]}_{last_day}", document)
 
 
 def _write(stem: str, document: dict) -> int:

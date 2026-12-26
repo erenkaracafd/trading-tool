@@ -1,8 +1,9 @@
 """Paged download of closed candles through ccxt (public data, no key).
 
 ``DataFetcher`` returns only the newest candles. This adapter walks forward from a
-start time, ``PAGE_LIMIT`` candles per request, and returns only candles that had
-closed at the given time, so a forming candle never enters the history.
+start time, up to ``PAGE_LIMIT`` candles per request and no more than the range
+holds, and returns only candles that had closed at the given time, so a forming
+candle never enters the history.
 """
 
 from __future__ import annotations
@@ -61,10 +62,11 @@ class CcxtHistorySource:
         candles: list[list] = []
         since = start_ms
         while since + step_ms <= end_ms:
+            limit = min(PAGE_LIMIT, (end_ms - since) // step_ms)
             page = self._request(
                 symbol,
                 lambda: self._exchange.fetch_ohlcv(
-                    symbol, timeframe=timeframe, since=since, limit=PAGE_LIMIT
+                    symbol, timeframe=timeframe, since=since, limit=limit
                 ),
             )
             if not page:
