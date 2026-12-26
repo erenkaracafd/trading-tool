@@ -153,10 +153,11 @@ app does not use it.
   earlier or later. The entry signals equal the live scan's on all 12,653 candles of the eight
   pairs in 2021-2024 that can carry an entry (a breakout in the direction of the regime), and
   signals and regime are equal at 3,188 sampled candle times (25,480 pair-hours).
-- A run of 2021-2024 with the eight pairs took 17 minutes on 2026-12-26, on a computer that
-  was slow at the time. With the regime of the whole history it took 14 minutes right after,
-  and 2 minutes earlier that day. Most of the time is the app's own cycle: its daily-loss check
-  reads the whole trade log at every step, so a long run slows down as trades add up.
+- At the computer's normal speed one year with the eight pairs takes about half a minute, and
+  2021-2024 on one account a few minutes. On 2026-12-26 that four-year run took 17 minutes
+  while the computer ran about six times slower than usual. Most of the time is the app's own
+  cycle: its daily-loss check reads the whole trade log at every step, so a long run slows down
+  as trades add up.
 - Candles of 2025 or later have not been run; that period is used once, in M1-8.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
