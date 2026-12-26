@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `650085a` (PR #180, merged 2026-12-26; the replay cost
-correction of #179).
-**Evidence used:** current code and tests, merged history through PR #180, the open GitHub
-issues on 2026-12-26, and the official replay run of #162.
+**Dated:** 2026-12-27
+**Reviewed merged base:** `main` at `355f344` (PR #188, merged 2026-12-27; M3-1, the state
+folder), merged into the branch of #183.
+**Evidence used:** current code and tests, merged history through PR #188, GitHub issue #183 and
+the GitHub run of `main` at `355f344`.
 
 | Area | State |
 |------|-------|
@@ -12,13 +12,13 @@ issues on 2026-12-26, and the official replay run of #162.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M3-1 and M3-4 delivered (#184, #185) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 delivered (#183: versions V1 to V4 as data, round 1 not run yet); M3-1 and M3-4 delivered (#184, #185) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M2-1 (the replay takes the versions V1 to V6 by name), which starts when the
-maintainer approves it.
+**Next step:** M2-2 (#187), round 1: the official run of V1 to V4 with
+`python -m trade_tool.replay --round-1`.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -26,9 +26,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `650085a`, the code base of #162
-  ([GitHub run 52003886278](https://github.com/erenkaracafd/trading-tool/actions/runs/52003886278)):
-  **2,634 passed**. The full-suite evidence for #162 is the run on its pull request's head
+- Full suite on `main` at `355f344` (PR #188), the code base of #183
+  ([GitHub run 52016449030](https://github.com/erenkaracafd/trading-tool/actions/runs/52016449030)):
+  **2,643 passed**. The full-suite evidence for #183 is the run on its pull request's head
   commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -199,6 +199,24 @@ The first official replay run of the current rules, made on `650085a`.
   method are in [docs/CRYPTO_1H_REPLAY_EVIDENCE.md](docs/CRYPTO_1H_REPLAY_EVIDENCE.md).
 - From this run on, no limit of DEC-1 changes. CHANGE means that the versions V1 to V6 are tried
   (M2).
+
+## M2-1: versions as data (#183)
+
+Groundwork for round 1 of DEC-1. No version has run on real candles.
+
+- `TrendBreakoutConfig` has two optional entry conditions, off by default and not set by the app:
+  `min_volume_ratio` (the signal candle's volume is above this many times its 20-candle average)
+  and `min_atr_pct` (ATR14 is at least this percentage of the signal candle's close). They count
+  for LONG and SHORT, and a missing value gives no entry.
+- `trade_tool/replay/versions.py` holds V1 to V4 as data. What their rows in DEC-1 do not name
+  comes from the app's own settings. V5 and V6 come with round 2 (M2-3).
+- `load_candles` needs 1,000 candles before the start, or five times the longest EMA of the rules
+  when that is less: 500 for V1 and V4.
+- `python -m trade_tool.replay --round-1` carries out round 1: V1 to V4 on 2021 to 2024, then the
+  best one once on the later period, only if it meets all KEEP limits of the first. The outcome is
+  KEEP or NOT KEEP, followed by ADOPT, ROUND 2 or RETIRE. It reads the 1H and the 4H history.
+- Every report now says how many first stops lie on the lower and on the upper limit of their
+  distance (0.5% and 8% of the entry price), as information only.
 
 ## M3-1: state folder (#184)
 
