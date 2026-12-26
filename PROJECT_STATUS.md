@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `e3bd100` (PR #165, the simulated clock of #155,
-merged 2026-12-26).
-**Evidence used:** current code and tests, merged history through PR #165, the open
+**Reviewed merged base:** `main` at `0cf9825` (PR #166, merged 2026-12-26; documentation
+only since PR #165, the simulated clock of #155).
+**Evidence used:** current code and tests, merged history through PR #166, the open
 GitHub issues on 2026-12-26, and the pull request for #156.
 
 | Area | State |
@@ -25,8 +25,8 @@ one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `e3bd100`, the base of #156
-  ([GitHub run 51940409436](https://github.com/erenkaracafd/trading-tool/actions/runs/51940409436)):
+- Full suite on `main` at `0cf9825`, the base of #156
+  ([GitHub run 51940791229](https://github.com/erenkaracafd/trading-tool/actions/runs/51940791229)):
   **2,512 passed**. The full-suite evidence for #156 is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -62,11 +62,13 @@ The candles the replay (M1) judges the strategy on. The app does not use them.
   per pair and timeframe. A later run adds only the candles that are missing before or after
   the stored ones.
 - `providers/ccxt_history.py` asks for 1,000 candles at a time, cuts at the exchange's server
-  time and retries network errors 4 times. A pair that still fails keeps its file as it was;
+  time and retries `ccxt.OperationFailed` (network errors and "try again" answers) 4 times;
+  other exchange errors are not retried. A pair that still fails keeps its file as it was;
   the others continue and the command exits with 1.
 - `load_history(symbol, timeframe, start, end)` returns `start <= open time < end` with the
   columns and UTC index of `DataFetcher.fetch_ohlcv`. It refuses a file that does not match
-  its manifest, candles out of order, impossible prices and a range that was not downloaded.
+  its manifest, candles out of order, impossible prices and a range that is not inside the
+  download.
   Nothing is repaired; gaps are recorded, not filled.
 - Downloaded on 2026-12-26 from 2020-10-01: 54,639 1H and 13,664 4H candles per pair. The 1H
   files lack 20 candles in 10 gaps between 2020-11-30 and 2023-03-24, the same for all eight

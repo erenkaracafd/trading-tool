@@ -190,7 +190,8 @@ def update_history(
     """Add the missing closed candles from *start* on; return the manifest and how many.
 
     A damaged file is refused and not overwritten. If a request still fails after its
-    retries, this file stays as it was and the next run asks for the same candles.
+    retries, this file stays as it was and the next run asks for the same candles. The
+    same holds when the answer for older candles does not reach the first stored one.
     """
     step_ms = _step_ms(timeframe)
     label = f"{symbol} {timeframe}"
@@ -205,10 +206,16 @@ def update_history(
         if manifest["source"] != source.source_id:
             raise HistoryDataError(f"{label}: stored from {manifest['source']}, not {source.source_id}")
         requested_ms = _from_iso(manifest["requested_from"])
-        older = (
-            source.fetch_closed(symbol, timeframe, start_ms, rows[0][0])
-            if start_ms < requested_ms else []
-        )
+        older = []
+        if start_ms < requested_ms:
+            # Ask up to the first stored candle: an empty or short answer must not move
+            # requested_from back, or the missing candles would never be asked for again.
+            older = source.fetch_closed(symbol, timeframe, start_ms, rows[0][0] + step_ms)
+            if not older or older[-1][0] != rows[0][0]:
+                raise HistoryDataError(
+                    f"{label}: the older candles do not reach {_iso(rows[0][0])}; nothing was changed"
+                )
+            older = older[:-1]
         newer = source.fetch_closed(symbol, timeframe, rows[-1][0] + step_ms, now_ms)
     combined = _checked([*older, *rows, *newer], step_ms, label)
     if not combined:
@@ -230,21 +237,22 @@ def load_history(
 ) -> pd.DataFrame:
     """Stored candles with ``start <= open time < end``, shaped like ``DataFetcher.fetch_ohlcv``.
 
-    ``None`` means from the first or up to the last stored candle. A range that was
-    not downloaded is refused instead of being returned short.
+    ``None`` means from the first or up to the last stored candle. A range that is not
+    inside the download (also an empty or reversed one) is refused instead of being
+    returned short.
     """
     stored = _read(directory, symbol, timeframe)
     if stored is None:
         raise HistoryDataError(f"{symbol} {timeframe}: no history in {directory}; download it first")
     rows, manifest = stored
-    if start is not None and _to_ms(start) < _from_iso(manifest["requested_from"]):
-        raise HistoryDataError(
-            f"{symbol} {timeframe}: history was downloaded from {manifest['requested_from']} only"
-        )
+    requested_ms = _from_iso(manifest["requested_from"])
     covered_until_ms = rows[-1][0] + _step_ms(timeframe)
-    if end is not None and _to_ms(end) > covered_until_ms:
+    start_ms = requested_ms if start is None else _to_ms(start)
+    end_ms = covered_until_ms if end is None else _to_ms(end)
+    if not requested_ms <= start_ms < end_ms <= covered_until_ms:
         raise HistoryDataError(
-            f"{symbol} {timeframe}: history ends at {_iso(covered_until_ms)}; download newer candles"
+            f"{symbol} {timeframe}: the range is not inside the download, which runs from "
+            f"{manifest['requested_from']} up to {_iso(covered_until_ms)}"
         )
     frame = pd.DataFrame(rows, columns=_COLUMNS)
     frame["timestamp"] = pd.to_datetime(frame["timestamp"], unit="ms", utc=True)

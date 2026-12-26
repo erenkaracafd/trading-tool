@@ -16,7 +16,7 @@ import pytest
 from trade_tool.config import WATCHLIST
 from trade_tool.market_data import DataFetcher, history
 from trade_tool.market_data.history import HistoryDataError, load_history, update_history
-from trade_tool.market_data.provider import NetworkError
+from trade_tool.market_data.provider import NetworkError, ProviderUnavailableError
 from trade_tool.market_data.providers.ccxt_history import MAX_RETRIES, CcxtHistorySource
 
 START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -46,6 +46,7 @@ class FakeExchange:
         self.now_ms = now_ms
         self.requests = []
         self.failures = 0
+        self.error = ccxt.RequestTimeout
 
     def fetch_time(self):
         return self.now_ms
@@ -54,7 +55,7 @@ class FakeExchange:
         self.requests.append(since)
         if self.failures:
             self.failures -= 1
-            raise ccxt.RequestTimeout("timed out")
+            raise self.error("try again")
         opened = [list(candle) for candle in self.candles if candle[0] <= self.now_ms]
         if since is None:
             return opened[-limit:]
@@ -130,9 +131,10 @@ def test_earlier_start_adds_only_the_older_candles(tmp_path):
     assert contents(tmp_path / "resumed") == contents(tmp_path / "at_once")
 
 
-def test_network_errors_are_retried_a_fixed_number_of_times(tmp_path):
+@pytest.mark.parametrize("error", [ccxt.RequestTimeout, ccxt.OperationFailed])
+def test_temporary_errors_are_retried_a_fixed_number_of_times(tmp_path, error):
     exchange = FakeExchange(make_candles(10), hours(10))
-    exchange.failures = MAX_RETRIES
+    exchange.error, exchange.failures = error, MAX_RETRIES
     sleeps = []
     manifest, _ = download(exchange, tmp_path, sleeps=sleeps)
     assert manifest["count"] == 10
@@ -148,6 +150,28 @@ def test_network_errors_are_retried_a_fixed_number_of_times(tmp_path):
     assert contents(tmp_path) == before
 
 
+def test_other_exchange_errors_are_not_retried(tmp_path):
+    exchange = FakeExchange(make_candles(10), hours(10))
+    exchange.error, exchange.failures = ccxt.BaseError, 1
+    sleeps = []
+    with pytest.raises(ProviderUnavailableError):
+        download(exchange, tmp_path, sleeps=sleeps)
+    assert sleeps == []
+    assert len(exchange.requests) == 1
+
+
+@pytest.mark.parametrize("answered", [0, 10])  # nothing, or only a part
+def test_short_answer_for_older_candles_is_refused(tmp_path, answered):
+    exchange = FakeExchange(make_candles(48), hours(48))
+    download(exchange, tmp_path, start=START + timedelta(days=1))
+    before = contents(tmp_path)
+    exchange.candles = make_candles(answered)
+
+    with pytest.raises(HistoryDataError, match="do not reach"):
+        download(exchange, tmp_path)
+    assert contents(tmp_path) == before
+
+
 def test_gap_is_recorded_and_not_filled(tmp_path):
     exchange = FakeExchange(make_candles(1100, missing={1000, 1001, 1002}), hours(1100))
 
@@ -158,6 +182,8 @@ def test_gap_is_recorded_and_not_filled(tmp_path):
         {"after": "2024-02-11T15:00:00Z", "before": "2024-02-11T19:00:00Z", "missing": 3}
     ]
     assert len(load(tmp_path)) == 1097
+    in_the_gap = load(tmp_path, START + timedelta(hours=1000), START + timedelta(hours=1003))
+    assert in_the_gap.empty
 
 
 def change_a_price(lines):
@@ -223,11 +249,20 @@ def test_impossible_candle_from_the_exchange_is_not_stored(tmp_path):
 
 def test_range_that_was_not_downloaded_is_refused(tmp_path):
     download(FakeExchange(make_candles(10), hours(10)), tmp_path)
+    ranges = [
+        (None, 11),  # ends after the download
+        (-1, None),  # starts before it
+        (11, None),  # lies after it
+        (None, -1),  # lies before it
+        (5, 3),  # reversed
+    ]
 
-    with pytest.raises(HistoryDataError, match="history ends"):
-        load(tmp_path, end=START + timedelta(hours=11))
-    with pytest.raises(HistoryDataError, match="downloaded from"):
-        load(tmp_path, start=START - timedelta(hours=1))
+    def at(hour):
+        return None if hour is None else START + timedelta(hours=hour)
+
+    for start, end in ranges:
+        with pytest.raises(HistoryDataError, match="not inside the download"):
+            load(tmp_path, at(start), at(end))
 
 
 def test_command_stores_every_pair_and_reports_a_failed_one(tmp_path, capsys):

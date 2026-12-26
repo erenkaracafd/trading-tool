@@ -28,7 +28,8 @@ except ImportError:
     sys.exit(1)
 
 PAGE_LIMIT = 1000
-# Retries after the first attempt, for network errors only; the wait doubles from 1 s.
+# Retries after the first attempt, only for ccxt.OperationFailed (network errors and the
+# exchange's "busy, try again" answers); the wait doubles from 1 s.
 MAX_RETRIES = 4
 
 
@@ -78,11 +79,11 @@ class CcxtHistorySource:
         for attempt in range(MAX_RETRIES + 1):
             try:
                 return call()
-            except ccxt.NetworkError as exc:
+            except ccxt.OperationFailed as exc:  # the parent of ccxt.NetworkError
                 if attempt == MAX_RETRIES:
                     raise NetworkError(f"{what}: gave up after {attempt + 1} attempts: {exc}") from exc
                 self._sleep(2 ** attempt)
             except ccxt.BadSymbol as exc:
                 raise InstrumentNotFoundError(f"{what}: unknown trading pair: {exc}") from exc
-            except ccxt.ExchangeError as exc:
+            except ccxt.BaseError as exc:
                 raise ProviderUnavailableError(f"{what}: exchange error: {exc}") from exc
