@@ -1,25 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `839ba49` (PR #194, merged 2026-12-27; the plan brought up
-to round 1, M3-1, M3-4 and M3-6).
-**Evidence used:** current code and tests, merged history through PR #194, GitHub issues #192 and
-#196 and the GitHub run of `main` at `839ba49`.
+**Reviewed merged base:** `main` at `e0502b3` (PR #197, merged 2026-12-27; M2-3, limit orders
+and the command of round 2).
+**Evidence used:** current code and tests, merged history through PR #197, GitHub issue #196, the
+GitHub run of `main` at `e0502b3` and the official round-2 run of #196.
 
 | Area | State |
 |------|-------|
 | Phase 2D risk engine | Final-closed (#114 / PR #115) |
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
-| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); round 1 of the versions NOT KEEP (M2-2, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); round 2 next, its code delivered (#192) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); the first part of M2-3 delivered (#192: limit orders and the command of round 2); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); the app keeps the 1H rules until M2-4 |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the official run of round 2 (the second part of M2-3, #196): V5 and V6 on the best
-version of round 1 (V4), which DEC-1 allows because V4 has a profit factor of at least 1.15 before
-costs in 2021 to 2024.
+**Next step:** M2-4. No version of either round passed, so under the plan the application opens no
+new crypto positions.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -27,9 +26,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `839ba49` (PR #194), merged into the branch of #192
-  ([GitHub run 52022240236](https://github.com/erenkaracafd/trading-tool/actions/runs/52022240236)):
-  **2,720 passed**. The full-suite evidence for #192 is the run on its pull request's head
+- Full suite on `main` at `e0502b3` (PR #197), the code base of #196
+  ([GitHub run 52023865296](https://github.com/erenkaracafd/trading-tool/actions/runs/52023865296)):
+  **2,750 passed**. The full-suite evidence for #196 is the run on its pull request's head
   commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -233,7 +232,8 @@ The official run of round 1 of DEC-1 (V1 to V4), made on `dfb453c`.
 
 ## M2-3: limit orders and round 2 (#192)
 
-The code for the official run of round 2. V5 and V6 have not run on real candles.
+The code for the official run of round 2 (next section), merged before V5 and V6 ran on real
+candles.
 
 - `python -m trade_tool.replay.entry_minutes` takes every signal candle of V4 in both periods of
   DEC-1 (the later one up to the last full month) from the stored 4H candles and downloads the 15
@@ -256,6 +256,20 @@ The code for the official run of round 2. V5 and V6 have not run on real candles
   (SHA-256, windows, windows without a candle), which the candle fingerprint does not cover. The
   summary of every run now has `orders`, empty without limit orders, so the JSON of round 1 gets
   the key `"orders": null`.
+
+## M2-3: round 2 (#196)
+
+The official run of round 2 of DEC-1 (V5 and V6), made on `e0502b3`.
+
+- Outcome: **NOT KEEP**. Both versions meet all KEEP limits in 2021-2024 (V5: profit factor 1.316
+  after costs, average R +0.180, maximum drawdown 12.20%; V6: 1.297, +0.180 and 17.85%). In the
+  later period (2025-01-01 to 2026-11-30) both miss the profit factor (V5 0.911, V6 0.893) and the
+  average R (-0.030).
+- Of the limit orders, 760 of 805 were filled in 2021-2024 and 334 of 362 in the later period.
+- DEC-1 retires the strategy: no version of either round reaches KEEP, and none is added after a
+  result is known. The application is not changed yet; that is M2-4.
+- The figures, the commands that repeat the run and the limits of the method are in the part
+  "Round 2" of [docs/CRYPTO_STRATEGY_ROUNDS.md](docs/CRYPTO_STRATEGY_ROUNDS.md).
 
 ## M3-1: state folder (#184)
 
