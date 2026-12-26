@@ -611,6 +611,7 @@ def evaluate_and_trade_all(
         starting_day_equity=starting_baseline,
         net_external_cashflow_today=net_external_cashflow_today,
         realized_pnl_today=realized_pnl_today,
+        now=executor.utc_now(),
     )
 
     # Replay Snapshot capturing exact inputs at the planning boundary
