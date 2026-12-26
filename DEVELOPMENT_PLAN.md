@@ -133,16 +133,16 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Done ([PR #175](https://github.com/erenkaracafd/trading-tool/pull/175), corrected in [PR #180](https://github.com/erenkaracafd/trading-tool/pull/180)) |
 | 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Done ([PR #177](https://github.com/erenkaracafd/trading-tool/pull/177)) |
 | 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Done ([PR #181](https://github.com/erenkaracafd/trading-tool/pull/181)) |
-| 11 | M2-1 | Versions as data | M | medium | M1-8 | Outline |
-| 12 | M2-2 | Round 1: V1 to V4 | S | medium | M2-1 | Outline |
-| 13 | M2-3 | Round 2: V5 and V6 | M | medium | M2-2 | Outline |
+| 11 | M2-1 | Versions as data ([#183](https://github.com/erenkaracafd/trading-tool/issues/183)) | M | medium | M1-8 | Done ([PR #189](https://github.com/erenkaracafd/trading-tool/pull/189)) |
+| 12 | M2-2 | Round 1: V1 to V4 ([#187](https://github.com/erenkaracafd/trading-tool/issues/187)) | S | medium | M2-1 | Done ([PR #190](https://github.com/erenkaracafd/trading-tool/pull/190)) |
+| 13 | M2-3 | Round 2: V5 and V6 ([#192](https://github.com/erenkaracafd/trading-tool/issues/192)) | M | medium | M2-2 | Ready |
 | 14 | M2-4 | Adopt the passing version, or switch entries off | M | high | M2-2 or M2-3 | Outline |
-| 15 | M3-1 | State folder | S | high | M0-2 | Ready |
+| 15 | M3-1 | State folder ([#184](https://github.com/erenkaracafd/trading-tool/issues/184)) | S | high | M0-2 | Done ([PR #188](https://github.com/erenkaracafd/trading-tool/pull/188)) |
 | 16 | M3-2 | Run file with fixed rules | M | high | M3-1 | Ready |
 | 17 | M3-3 | Dashboard observer mode | M | high | M3-2 | Ready |
-| 18 | M3-4 | Ledger safety | S | high | M0-2 | Ready |
+| 18 | M3-4 | Ledger safety ([#185](https://github.com/erenkaracafd/trading-tool/issues/185)) | S | high | M0-2 | Done ([PR #191](https://github.com/erenkaracafd/trading-tool/pull/191)) |
 | 19 | M3-5 | Coverage report | S | medium | M3-2 | Ready |
-| 20 | M3-6 | Give up quickly when Binance does not answer | S | medium | M0-2 | Ready |
+| 20 | M3-6 | Give up quickly when Binance does not answer ([#186](https://github.com/erenkaracafd/trading-tool/issues/186)) | S | medium | M0-2 | Done ([PR #193](https://github.com/erenkaracafd/trading-tool/pull/193)) |
 | 21 | M3-7 | Paper run criteria | S | medium | M3-2 | Ready |
 | 22 | M3-8 | Paper run guide | S | low | M3-3, M3-4, M3-5, M3-7 | Ready |
 | 23 | M3-9 | Compare a paper run with its replay | M | medium | M1-7, M3-8, 7 days of trial run | Ready |
@@ -968,9 +968,9 @@ only carries them out.
 
 | ID | Issue | Content |
 |----|-------|---------|
-| M2-1 | Versions as data | The replay takes V1 to V6 by name. V1, V2 and V4 only change existing settings. V3 needs two new entry conditions, optional and off by default. The app itself does not change |
-| M2-2 | Round 1 | V1 to V4 on 2021 to 2024, then the best one on the later period once, if it meets all limits so far. All results go into `docs/CRYPTO_STRATEGY_ROUNDS.md`, bad ones too |
-| M2-3 | Round 2 | Only if DEC-1 allows it. Needs 1-minute candles of the first 10 or 15 minutes after each signal, to see whether the limit order was filled. V6 is calculated for information |
+| M2-1 | Versions as data | The replay knows V1 to V4 as data, and `--round-1` carries out round 1 without any further choice. V1, V2 and V4 only change existing settings. V3 needs two new entry conditions, optional and off by default. The app itself does not change |
+| M2-2 | Round 1 | V1 to V4 on 2021 to 2024, then the best one on the later period once, if it meets all limits so far. All results go into `docs/CRYPTO_STRATEGY_ROUNDS.md`, bad ones too. Outcome on 2026-12-27: NOT KEEP. V4 meets all limits in 2021 to 2024 and misses two in the later period; round 2 follows |
+| M2-3 | Round 2 | Two issues: limit orders and the command ([#192](https://github.com/erenkaracafd/trading-tool/issues/192)), then the official run. Only if DEC-1 allows it. Needs 1-minute candles of the first 10 or 15 minutes after each signal, to see whether the limit order was filled. V6 is calculated for information |
 | M2-4 | Adopt or switch off | A version with KEEP becomes the app's rule set: settings, timeframe, 15 minutes for 4H entries, texts and documents. If none passes, the app opens no new crypto positions. The change may need two issues |
 
 - The first stop stays between 0.5% and 8% of the price. With 4H candles the upper limit will
