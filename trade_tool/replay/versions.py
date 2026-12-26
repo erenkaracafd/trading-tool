@@ -1,13 +1,14 @@
-"""The versions of the crypto rules that round 1 of DEC-1 compares (M2-1).
+"""The versions of the crypto rules that the rounds of DEC-1 compare (M2-1, M2-3).
 
 Each version is data: the app's own rules and risk settings, changed only where
-its row in the table of DEC-1 says so. No version is added after a result is
-known.
+its row in the table of DEC-1 says so. ``VERSIONS`` are those of round 1,
+``ROUND_2`` those of round 2. No version is added after a result is known.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Optional
 
 from trade_tool.config import MIN_PLANNED_RISK_SHARE, TREND_BREAKOUT, TrendBreakoutConfig
 from trade_tool.risk import RiskConfig
@@ -17,6 +18,7 @@ from trade_tool.risk import RiskConfig
 class Version:
     rules: TrendBreakoutConfig
     risk: RiskConfig
+    limit_order_cost: Optional[float] = None  # set: the entry is a limit order at this cost
 
 
 _APP_RISK = RiskConfig(min_planned_risk_share=MIN_PLANNED_RISK_SHARE)
@@ -39,4 +41,12 @@ VERSIONS: dict[str, Version] = {
     ),
     "V3": Version(replace(TREND_BREAKOUT, min_volume_ratio=1.2, min_atr_pct=1.2), _APP_RISK),
     "V4": Version(replace(_FOUR_HOURS, trailing_atr_multiplier=3.5), _WIDER_FIRST_STOP),
+}
+
+# Round 2: V4, the best of round 1, with limit orders for the entry at 0.03%.
+_V5 = replace(VERSIONS["V4"], limit_order_cost=0.0003)
+
+ROUND_2: dict[str, Version] = {
+    "V5": _V5,
+    "V6": replace(_V5, risk=replace(_V5.risk, max_risk_per_trade_pct=0.75)),
 }

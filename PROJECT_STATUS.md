@@ -1,24 +1,25 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `dfb453c` (PR #189, merged 2026-12-27; M2-1, the versions as
-data).
-**Evidence used:** current code and tests, merged history through PR #189, GitHub issue #187, the
-GitHub run of `main` at `dfb453c` and the official round-1 run of #187.
+**Reviewed merged base:** `main` at `839ba49` (PR #194, merged 2026-12-27; the plan brought up
+to round 1, M3-1, M3-4 and M3-6).
+**Evidence used:** current code and tests, merged history through PR #194, GitHub issues #192 and
+#196 and the GitHub run of `main` at `839ba49`.
 
 | Area | State |
 |------|-------|
 | Phase 2D risk engine | Final-closed (#114 / PR #115) |
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
-| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); round 1 of the versions NOT KEEP, round 2 next (M2-2, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); round 1 of the versions NOT KEEP (M2-2, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); round 2 next, its code delivered (#192) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); the first part of M2-3 delivered (#192: limit orders and the command of round 2); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M2-3, round 2 (V5 and V6 on the best version of round 1, V4), which DEC-1 allows
-because V4 has a profit factor of at least 1.15 before costs in 2021 to 2024.
+**Next step:** the official run of round 2 (the second part of M2-3, #196): V5 and V6 on the best
+version of round 1 (V4), which DEC-1 allows because V4 has a profit factor of at least 1.15 before
+costs in 2021 to 2024.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -26,9 +27,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `dfb453c` (PR #189), the code base of #187
-  ([GitHub run 52017297817](https://github.com/erenkaracafd/trading-tool/actions/runs/52017297817)):
-  **2,700 passed**. The full-suite evidence for #187 is the run on its pull request's head
+- Full suite on `main` at `839ba49` (PR #194), merged into the branch of #192
+  ([GitHub run 52022240236](https://github.com/erenkaracafd/trading-tool/actions/runs/52022240236)):
+  **2,720 passed**. The full-suite evidence for #192 is the run on its pull request's head
   commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -63,8 +64,8 @@ The candles the replay (M1) judges the strategy on. The app does not use them.
   working directory): one CSV and one manifest (first and last candle, count, gaps, SHA-256)
   per pair and timeframe. A later run adds only the candles that are missing before or after
   the stored ones.
-- `providers/ccxt_history.py` asks for 1,000 candles at a time, cuts at the exchange's server
-  time and retries `ccxt.OperationFailed` (network errors and "try again" answers) 4 times;
+- `providers/ccxt_history.py` asks for up to 1,000 candles at a time (no more than the range
+  holds, since #192), cuts at the exchange's server time and retries `ccxt.OperationFailed` (network errors and "try again" answers) 4 times;
   other exchange errors are not retried. A pair that still fails keeps its file as it was;
   the others continue and the command exits with 1.
 - `load_history(symbol, timeframe, start, end)` returns `start <= open time < end` with the
@@ -209,7 +210,7 @@ Groundwork for round 1 of DEC-1. No version has run on real candles.
   and `min_atr_pct` (ATR14 is at least this percentage of the signal candle's close). They count
   for LONG and SHORT, and a missing value gives no entry.
 - `trade_tool/replay/versions.py` holds V1 to V4 as data. What their rows in DEC-1 do not name
-  comes from the app's own settings. V5 and V6 come with round 2 (M2-3).
+  comes from the app's own settings. V5 and V6 are those of round 2 (M2-3).
 - `load_candles` needs 1,000 candles before the start, or five times the longest EMA of the rules
   when that is less: 500 for V1 and V4.
 - `python -m trade_tool.replay --round-1` carries out round 1: V1 to V4 on 2021 to 2024, then the
@@ -229,6 +230,32 @@ The official run of round 1 of DEC-1 (V1 to V4), made on `dfb453c`.
 - DEC-1 leads to round 2 (M2-3): V4 has a profit factor of 1.426 before costs in 2021-2024.
 - The figures of all four versions, the commands that repeat the run and the limits of the method
   are in [docs/CRYPTO_STRATEGY_ROUNDS.md](docs/CRYPTO_STRATEGY_ROUNDS.md).
+
+## M2-3: limit orders and round 2 (#192)
+
+The code for the official run of round 2. V5 and V6 have not run on real candles.
+
+- `python -m trade_tool.replay.entry_minutes` takes every signal candle of V4 in both periods of
+  DEC-1 (the later one up to the last full month) from the stored 4H candles and downloads the 15
+  one-minute candles after its close. One row for each window (pair, opening time, number of
+  candles, lowest low, highest high) goes to `storage/history/entry_minutes_15m.csv`, with a
+  manifest and its SHA-256. A later run downloads only the missing windows; a window without any
+  candle is kept as such. A changed file is refused.
+- `run_replay` takes limit orders, off by default. An order stands at the signal candle's close
+  for the minutes of its window and is filled only when the price trades beyond it. The app's own
+  cycle plans it with the limit as the pair's live price, so ranking, size, first stop (from the
+  limit) and risk limits are the app's. An order that is not filled keeps its place, its cash and
+  its share of the risk until the step is over, then it leaves no trace. The entry pays the cost
+  of the limit order, the exit the usual one. Without limit orders the runs are as before.
+- V5 is V4 with limit orders at 0.03% for the entry, V6 is V5 with 0.75% risk per trade.
+- `python -m trade_tool.replay --round-2` runs V5 and V6 on 2021 to 2024, then each that meets
+  all KEEP limits there once on the later period, and writes its reports to
+  `storage/replay/round2_...`. The outcome is KEEP with V5 when it meets all limits in both
+  periods, otherwise with V6 when it does, otherwise NOT KEEP, followed by ADOPT or RETIRE.
+- Its reports show both costs and the orders placed and filled, and name the file of the minutes
+  (SHA-256, windows, windows without a candle), which the candle fingerprint does not cover. The
+  summary of every run now has `orders`, empty without limit orders, so the JSON of round 1 gets
+  the key `"orders": null`.
 
 ## M3-1: state folder (#184)
 

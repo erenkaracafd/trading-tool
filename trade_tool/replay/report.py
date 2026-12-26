@@ -1,11 +1,11 @@
 """Turn a replay into a report a person can judge (M1-7).
 
 ``summarize`` gives the figures of one run, ``keep_limits_met`` and ``decide``
-hold them against the limits of DEC-1, ``best_of_round_1`` and ``after_round_1``
-apply its rules for the versions, and ``markdown`` writes it all out. A trade
-belongs to the year and quarter of its exit. Its R is its result divided by the
-amount times the distance from entry to first stop. Figures are after costs
-unless their name says otherwise.
+hold them against the limits of DEC-1, ``best_of_round_1``, ``after_round_1`` and
+``best_of_round_2`` apply its rules for the versions, and ``markdown`` writes it
+all out. A trade belongs to the year and quarter of its exit. Its R is its
+result divided by the amount times the distance from entry to first stop. Figures
+are after costs unless their name says otherwise.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from datetime import date, datetime
 from typing import Optional
 
 from trade_tool.replay.runner import ReplayResult
+from trade_tool.replay.versions import ROUND_2
 
 # DEC-1: the two periods, UTC days, both ends included. The later one runs up to
 # the end of the last full month.
@@ -92,6 +93,10 @@ def summarize(result: ReplayResult) -> dict:
         "trades_per_month": len(trades) / (period.total_seconds() / 86400.0 / DAYS_PER_MONTH),
         "open_positions": len(result.open_positions),
         "skipped_below_minimum": int(result.skipped_below_minimum),
+        "orders": (
+            {"placed": result.orders_placed, "filled": result.orders_filled}
+            if "limit_order_cost" in settings else None
+        ),
         "by_year": _groups([str(t.exit_time.year) for t in trades], results, risks),
         "by_quarter": _groups(
             [f"{t.exit_time.year}-Q{(t.exit_time.month + 2) // 3}" for t in trades], results, risks
@@ -195,8 +200,25 @@ def after_round_1(outcome: str, best: Optional[dict]) -> str:
     return "RETIRE"
 
 
+def best_of_round_2(first: dict[str, dict], later: dict[str, dict]) -> Optional[str]:
+    """The version of round 2 to adopt, or None.
+
+    DEC-1: V5 when it meets all KEEP limits in both periods, otherwise V6 when it
+    does. ``first`` and ``later`` map a version to its summary, V5 before V6;
+    ``later`` holds only the versions that ran on the later period.
+    """
+    return next(
+        (
+            name
+            for name, summary in first.items()
+            if name in later and decide(summary, later[name]) == "KEEP"
+        ),
+        None,
+    )
+
+
 def markdown(document: dict, *, full: bool = True) -> str:
-    """One run, the evidence of both periods, or round 1, as Markdown in plain ASCII.
+    """One run, the evidence of both periods, or a round, as Markdown in plain ASCII.
 
     ``document`` is what the command writes as JSON. ``full=False`` stops after
     the figures of DEC-1, which is what the terminal shows.
@@ -205,8 +227,16 @@ def markdown(document: dict, *, full: bool = True) -> str:
     if document["code_modified"]:
         commit += " (files under trade_tool/ differ from this commit)"
     if "versions" in document:
-        lines = [f"# Round 1 of the versions: {document['outcome']}", "", commit]
-        return "\n".join(lines + _round_1_lines(document, full)) + "\n"
+        second = set(document["versions"]) <= set(ROUND_2)
+        lines = [f"# Round {2 if second else 1} of the versions: {document['outcome']}", "", commit]
+        if second:
+            minutes = document["entry_minutes"]
+            lines.append(
+                f"Entry minutes: SHA-256 {minutes['sha256']}, {minutes['windows']} windows, "
+                f"{minutes['empty_windows']} of them without a candle"
+            )
+        body = _round_2_lines if second else _round_1_lines
+        return "\n".join(lines + body(document, full)) + "\n"
 
     evidence = "outcome" in document
     title = f"Replay evidence: {document['outcome']}" if evidence else (
@@ -271,6 +301,67 @@ def _round_1_lines(document: dict, full: bool) -> list[str]:
         for name, run in reports:
             lines += ["", f"## Report of {name}: {run['from']} to {run['to']}"] + _run_lines(run, full)
     return lines
+
+
+def _round_2_lines(document: dict, full: bool) -> list[str]:
+    versions, later, best = document["versions"], document["later"], document["best"]
+    first = next(iter(versions.values()))
+    follows = (
+        f"{best} becomes the app's rule set (M2-4)."
+        if best
+        else "the strategy is retired, because no version meets all KEEP limits of both periods."
+    )
+    lines = [
+        "",
+        f"Result: {document['outcome']}",
+        f"Version to adopt: {best or 'none'}",
+        f"Next: {document['next']}",
+        "",
+        f"Reason: {_round_2_reason(document)}",
+        f"What follows: {follows}",
+        "",
+        f"## The versions on {first['from']} to {first['to']}",
+        "",
+        *_versions_table(versions, "first"),
+    ]
+    for name, run in later.items():
+        together = versions[name]["summary"]["trades"] + run["summary"]["trades"]
+        needed = ENOUGH_TRADES[run["summary"]["settings"]["timeframe"]]["both"]
+        enough = enough_trades_together(versions[name]["summary"], run["summary"])
+        lines += [
+            "",
+            f"## {name} on {run['from']} to {run['to']}",
+            "",
+            *_versions_table({name: run}, "later"),
+            "",
+            f"Closed trades of the two periods together: {together}. "
+            f"KEEP needs at least {needed}: {_mark(enough)}.",
+        ]
+    if full:
+        for name, run in [*versions.items(), *later.items()]:
+            lines += ["", f"## Report of {name}: {run['from']} to {run['to']}"] + _run_lines(run, full)
+    return lines
+
+
+def _round_2_reason(document: dict) -> str:
+    """One sentence for each version: where it stands against the KEEP limits."""
+    sentences = []
+    for name, run in document["versions"].items():
+        later = document["later"].get(name)
+        limits = (later or run)["keep_limits_met"]  # of the last period it ran on
+        missed = [_LIMIT_NAMES[key] for key, met in limits.items() if not met]
+        if later is None:
+            sentences.append(
+                f"{name} misses these limits in the first period: {', '.join(missed)}, "
+                "so it does not run on the later period."
+            )
+        elif missed:
+            sentences.append(f"{name} misses these limits in the later period: {', '.join(missed)}.")
+        elif not enough_trades_together(run["summary"], later["summary"]):
+            sentences.append(f"{name} has too few closed trades in the two periods together.")
+        else:
+            sentences.append(f"{name} meets all KEEP limits in both periods.")
+    return " ".join(sentences)
 
 
 def _versions_table(runs: dict[str, dict], period: str) -> list[str]:
@@ -358,6 +449,9 @@ def _run_lines(run: dict, full: bool) -> list[str]:
         f"- Candles: SHA-256 {summary['fingerprint']}",
     ]
     lines += [f"- Setting {key}: {json.dumps(value)}" for key, value in summary["settings"].items()]
+    orders = summary.get("orders")
+    if orders:
+        lines.append(f"- Limit orders: {orders['placed']} placed, {orders['filled']} filled")
     if "trades" in met:
         needed = ENOUGH_TRADES[summary["settings"]["timeframe"]][run["period"]]
         trades_limit = [f"at least {needed}", _mark(met["trades"])]
