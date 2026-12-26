@@ -1,23 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `e540b94` (PR #177, merged 2026-12-26; the replay report of
-#161).
-**Evidence used:** current code and tests, merged history through PR #178 (plan text only after
-#177), the open GitHub issues on 2026-12-26, and the pull request for #179.
+**Reviewed merged base:** `main` at `650085a` (PR #180, merged 2026-12-26; the replay cost
+correction of #179).
+**Evidence used:** current code and tests, merged history through PR #180, the open GitHub
+issues on 2026-12-26, and the official replay run of #162.
 
 | Area | State |
 |------|-------|
 | Phase 2D risk engine | Final-closed (#114 / PR #115) |
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
-| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-7 delivered (#155, #156, #157, #158, #159, #160, #161) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179 ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M1-8 (#162, the first official replay run).
+**Next step:** M2-1 (the replay takes the versions V1 to V6 by name), which starts when the
+maintainer approves it.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -25,10 +26,10 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `e540b94`, the code base of #179
-  ([GitHub run 52000000230](https://github.com/erenkaracafd/trading-tool/actions/runs/52000000230)):
-  **2,632 passed**. PR #178 after it changed only the plan text. The full-suite evidence for #179
-  is the run on its pull request's head commit.
+- Full suite on `main` at `650085a`, the code base of #162
+  ([GitHub run 52003886278](https://github.com/erenkaracafd/trading-tool/actions/runs/52003886278)):
+  **2,634 passed**. The full-suite evidence for #162 is the run on its pull request's head
+  commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -162,7 +163,7 @@ app does not use it.
   while the computer ran about six times slower than usual. Most of the time is the app's own
   cycle: its daily-loss check reads the whole trade log at every step, so a long run slows down
   as trades add up.
-- Candles of 2025 or later have not been run; that period is used once, in M1-8.
+- DEC-1 uses the period from 2025 on once: the replay first ran it in M1-8 (#162).
 
 ## M1-7: replay report (#161)
 
@@ -185,7 +186,19 @@ One command that turns a replay into a report a person can judge. The app does n
   history ends it with the loader's message and exit code 1, and no file is written.
 - The header names the commit, the settings, the period and the candle fingerprint, and says when
   files under `trade_tool/` differ from the commit.
-- No official run has been made, and no candle of 2025 or later has been run.
+- The official run is M1-8 (#162), below.
+
+## M1-8: evidence report (#162)
+
+The first official replay run of the current rules, made on `650085a`.
+
+- Outcome under DEC-1: **CHANGE**. After costs, both periods miss the KEEP limits for the profit
+  factor (0.995 in 2021-2024 and 0.923 from 2025), the average R (+0.009 and -0.024) and the
+  maximum drawdown (46.14% and 48.89%). Before costs the profit factor is 1.155 and 1.106.
+- The figures, the commands that repeat the run, the check of the tool and the limits of the
+  method are in [docs/CRYPTO_1H_REPLAY_EVIDENCE.md](docs/CRYPTO_1H_REPLAY_EVIDENCE.md).
+- From this run on, no limit of DEC-1 changes. CHANGE means that the versions V1 to V6 are tried
+  (M2).
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
