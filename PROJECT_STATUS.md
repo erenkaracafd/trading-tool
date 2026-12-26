@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `f6c85c5` (PR #164, merged 2026-12-25; only the
-requirements files, the test workflow and documentation since PR #152).
-**Evidence used:** current code and tests, merged history through PR #164, the open
-GitHub issues on 2026-12-26, and the pull request for #155.
+**Reviewed merged base:** `main` at `0cf9825` (PR #166, merged 2026-12-26; documentation
+only since PR #165, the simulated clock of #155).
+**Evidence used:** current code and tests, merged history through PR #166, the open
+GitHub issues on 2026-12-26, and the pull request for #156.
 
 | Area | State |
 |------|-------|
@@ -12,12 +12,12 @@ GitHub issues on 2026-12-26, and the pull request for #155.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 delivered (#155) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 and M1-2 delivered (#155, #156) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M1-2 (#156, candle history store). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+**Next step:** M1-3 (#157, entry at the live price). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
 the order of work, the maintainer's decisions and the issue list; the implementation chat takes
 one issue at a time.
 
@@ -25,9 +25,9 @@ one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `f6c85c5`, the base of #155
-  ([GitHub run 51853222294](https://github.com/erenkaracafd/trading-tool/actions/runs/51853222294)):
-  **2,509 passed**. The full-suite evidence for #155 is the run on its pull request's head commit.
+- Full suite on `main` at `0cf9825`, the base of #156
+  ([GitHub run 51940791229](https://github.com/erenkaracafd/trading-tool/actions/runs/51940791229)):
+  **2,512 passed**. The full-suite evidence for #156 is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -51,6 +51,28 @@ the disk. The app passes neither argument below, so it behaves as before.
   file is read or written.
 - The clock does not cut the market data: the caller has to pass only candles known at the
   simulated time (the replay runner, M1-6).
+
+## M1-2: candle history store (#156)
+
+The candles the replay (M1) judges the strategy on. The app does not use them.
+
+- `python -m trade_tool.market_data.history --from 2020-10-01 --timeframe 1h` (or `4h`) stores
+  closed candles of the eight pairs under `storage/history/` (gitignored, relative to the
+  working directory): one CSV and one manifest (first and last candle, count, gaps, SHA-256)
+  per pair and timeframe. A later run adds only the candles that are missing before or after
+  the stored ones.
+- `providers/ccxt_history.py` asks for 1,000 candles at a time, cuts at the exchange's server
+  time and retries `ccxt.OperationFailed` (network errors and "try again" answers) 4 times;
+  other exchange errors are not retried. A pair that still fails keeps its file as it was;
+  the others continue and the command exits with 1.
+- `load_history(symbol, timeframe, start, end)` returns `start <= open time < end` with the
+  columns and UTC index of `DataFetcher.fetch_ohlcv`. It refuses a file that does not match
+  its manifest, candles out of order, impossible prices and a range that is not inside the
+  download.
+  Nothing is repaired; gaps are recorded, not filled.
+- Downloaded on 2026-12-26 from 2020-10-01: 54,639 1H and 13,664 4H candles per pair. The 1H
+  files lack 20 candles in 10 gaps between 2020-11-30 and 2023-03-24, the same for all eight
+  pairs; the 4H files have no gap. The data is not in the repository.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
