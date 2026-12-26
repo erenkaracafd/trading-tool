@@ -161,6 +161,16 @@ def test_the_next_position_is_sized_from_what_the_costs_left(prepared):
     assert amounts[0.01] == pytest.approx(1.2499)
 
 
+def test_the_given_cost_per_fill_is_reported_and_leaves_the_cash(prepared):
+    result = run_replay(_a_long_then_a_short(), _at(8), _at(18), symbols=[BTC], cost_per_fill=0.01)
+
+    long_trade, short_trade = result.trades
+    assert long_trade.cost == pytest.approx(0.01 * 1.25 * (100 + 102))  # 2.525
+    assert short_trade.cost == pytest.approx(0.01 * 1.2499 * (100 + 95))  # 2.437305
+    # Before costs the LONG made 2.5 and the SHORT 5 x 1.2499.
+    assert result.final_cash == pytest.approx(1000 + 2.5 + 5 * 1.2499 - 2.525 - 2.437305)
+
+
 def _a_full_account_that_turns_over() -> dict:
     """BTC and ETH use up the cash at 10:00. At 11:00 the closed candle has reached
     BTC's stop and SOL signals. At 13:00 the opening price is beyond SOL's stop. XRP
