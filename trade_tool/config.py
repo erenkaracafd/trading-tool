@@ -192,6 +192,11 @@ class TrendBreakoutConfig:
     An entry is booked at the live price of the cycle that opens it, and only
     until ``max_entry_delay_minutes`` after its signal candle closed; after
     that the signal is cancelled and the next closed candle counts.
+    Two further entry conditions are off (``None``) unless set; the app sets
+    neither. ``min_volume_ratio``: the signal candle's volume is above this many
+    times its SMA20 volume. ``min_atr_pct``: ATR14 is at least this percentage
+    of the signal candle's close. Both count for LONG and SHORT, and a missing
+    value fails them.
     """
     timeframe: str = "1h"
     breakout_lookback: int = 20
@@ -204,6 +209,8 @@ class TrendBreakoutConfig:
     trailing_atr_multiplier: float = 2.5
     entry_priority: tuple[str, ...] = ("BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "LINK")
     max_entry_delay_minutes: int = 10
+    min_volume_ratio: Optional[float] = None
+    min_atr_pct: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in ("breakout_lookback", "trend_ema_period", "adx_period",
@@ -215,7 +222,9 @@ class TrendBreakoutConfig:
             raise ValueError(
                 f"regime_fast_ema ({self.regime_fast_ema}) must be < regime_slow_ema ({self.regime_slow_ema})"
             )
-        for name in ("adx_threshold", "trailing_atr_multiplier"):
+        optional = [name for name in ("min_volume_ratio", "min_atr_pct")
+                    if getattr(self, name) is not None]
+        for name in ("adx_threshold", "trailing_atr_multiplier", *optional):
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
                 raise ValueError(f"{name} must be a positive finite number, got {val!r}")

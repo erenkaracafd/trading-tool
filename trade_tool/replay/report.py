@@ -1,7 +1,8 @@
 """Turn a replay into a report a person can judge (M1-7).
 
 ``summarize`` gives the figures of one run, ``keep_limits_met`` and ``decide``
-hold them against the limits of DEC-1, and ``markdown`` writes them out. A trade
+hold them against the limits of DEC-1, ``best_of_round_1`` and ``after_round_1``
+apply its rules for the versions, and ``markdown`` writes it all out. A trade
 belongs to the year and quarter of its exit. Its R is its result divided by the
 amount times the distance from entry to first stop. Figures are after costs
 unless their name says otherwise.
@@ -28,6 +29,8 @@ KEEP_AVERAGE_R = 0.07
 KEEP_MAX_DRAWDOWN_PCT = 25.0
 CHANGE_PROFIT_FACTOR_BEFORE_COSTS = 1.05
 CHANGE_PROFIT_FACTOR = 0.90
+# DEC-1: without KEEP, round 2 needs the best version of round 1 to reach this.
+ROUND_2_PROFIT_FACTOR_BEFORE_COSTS = 1.15
 ENOUGH_TRADES = {  # closed trades KEEP needs, by the timeframe of the rules
     "1h": {"first": 400, "later": 200, "both": 1000},
     "4h": {"first": 300, "later": 150, "both": 500},
@@ -40,6 +43,12 @@ WINDOW_MAX_LOSSES_IN_A_ROW = 20
 FUNDING_PER_DAY = 0.00025  # of the position's value at entry, information only (DEC-1)
 DAYS_PER_MONTH = 365.25 / 12
 _ROUNDING = 1e-9  # a figure exactly on its limit meets it, despite float rounding
+_LIMIT_NAMES = {  # the keys of keep_limits_met, as text
+    "profit_factor": "profit factor",
+    "average_r": "average R",
+    "max_drawdown_pct": "maximum drawdown",
+    "trades": "closed trades",
+}
 
 
 def summarize(result: ReplayResult) -> dict:
@@ -96,6 +105,7 @@ def summarize(result: ReplayResult) -> dict:
             "average_r": _mean([value / risk for value, risk in zip(funding, risks)]),
         },
         "windows": _windows(results, initial_cash),
+        "first_stops": _first_stops(trades, settings["risk"]),
         "initial_cash": initial_cash,
         "final_cash": float(result.final_cash),
         "settings": settings,
@@ -148,19 +158,60 @@ def decide(first: dict, later: dict) -> str:
     return "RETIRE"
 
 
+def best_of_round_1(summaries: dict[str, dict]) -> tuple[Optional[str], bool]:
+    """The best version of round 1 in the first period, and whether it meets all limits.
+
+    Best is the highest profit factor after costs among the versions that meet every
+    KEEP limit there (DEC-1); if none does, among those with enough closed trades.
+    Without any such version the answer is ``(None, False)``. Of two equal factors
+    the first one wins.
+    """
+    met = {name: keep_limits_met(summary, "first") for name, summary in summaries.items()}
+    meeting = [name for name in summaries if all(met[name].values())]
+    candidates = meeting or [name for name in summaries if met[name]["trades"]]
+    if not candidates:
+        return None, False
+
+    def factor(name: str) -> float:
+        # Without a losing trade there is no factor: it ranks above every number.
+        value = summaries[name]["profit_factor"]
+        return math.inf if value is None else value
+
+    return max(candidates, key=factor), bool(meeting)
+
+
+def after_round_1(outcome: str, best: Optional[dict]) -> str:
+    """What follows round 1 under DEC-1: "ADOPT", "ROUND 2" or "RETIRE".
+
+    ``outcome`` is "KEEP" or "NOT KEEP", ``best`` the summary of the best version
+    in the first period, or ``None``.
+    """
+    if outcome == "KEEP":
+        return "ADOPT"
+    if best is not None and _factor_reaches(
+        best["profit_factor_before_costs"], best["trades"], ROUND_2_PROFIT_FACTOR_BEFORE_COSTS
+    ):
+        return "ROUND 2"
+    return "RETIRE"
+
+
 def markdown(document: dict, *, full: bool = True) -> str:
-    """One run, or the evidence of both periods, as Markdown in plain ASCII.
+    """One run, the evidence of both periods, or round 1, as Markdown in plain ASCII.
 
     ``document`` is what the command writes as JSON. ``full=False`` stops after
     the figures of DEC-1, which is what the terminal shows.
     """
+    commit = f"Commit: {document['commit']}"
+    if document["code_modified"]:
+        commit += " (files under trade_tool/ differ from this commit)"
+    if "versions" in document:
+        lines = [f"# Round 1 of the versions: {document['outcome']}", "", commit]
+        return "\n".join(lines + _round_1_lines(document, full)) + "\n"
+
     evidence = "outcome" in document
     title = f"Replay evidence: {document['outcome']}" if evidence else (
         f"Replay report: {document['from']} to {document['to']}"
     )
-    commit = f"Commit: {document['commit']}"
-    if document["code_modified"]:
-        commit += " (files under trade_tool/ differ from this commit)"
     lines = [f"# {title}", "", commit]
     if not evidence:
         return "\n".join(lines + _run_lines(document, full)) + "\n"
@@ -182,6 +233,120 @@ def markdown(document: dict, *, full: bool = True) -> str:
     for run in (first, later):
         lines += ["", f"## {run['from']} to {run['to']}"] + _run_lines(run, full)
     return "\n".join(lines) + "\n"
+
+
+def _round_1_lines(document: dict, full: bool) -> list[str]:
+    versions, later, best = document["versions"], document["later"], document["best"]
+    first = next(iter(versions.values()))
+    lines = [
+        "",
+        f"Result: {document['outcome']}",
+        f"Best version: {best or 'none'}",
+        f"Next: {document['next']}",
+        "",
+        f"Reason: {_round_1_reason(document)}",
+        f"What follows: {_what_follows(document)}",
+        "",
+        f"## The versions on {first['from']} to {first['to']}",
+        "",
+        *_versions_table(versions, "first"),
+    ]
+    if later is not None:
+        together = versions[best]["summary"]["trades"] + later["summary"]["trades"]
+        needed = ENOUGH_TRADES[later["summary"]["settings"]["timeframe"]]["both"]
+        enough = enough_trades_together(versions[best]["summary"], later["summary"])
+        lines += [
+            "",
+            f"## {best} on {later['from']} to {later['to']}",
+            "",
+            *_versions_table({best: later}, "later"),
+            "",
+            f"Closed trades of the two periods together: {together}. "
+            f"KEEP needs at least {needed}: {_mark(enough)}.",
+        ]
+    if full:
+        reports = list(versions.items())
+        if later is not None:
+            reports.append((best, later))
+        for name, run in reports:
+            lines += ["", f"## Report of {name}: {run['from']} to {run['to']}"] + _run_lines(run, full)
+    return lines
+
+
+def _versions_table(runs: dict[str, dict], period: str) -> list[str]:
+    """The figures of DEC-1 for each run, one row each, under a row with the limits."""
+    rows = [[
+        "KEEP limit",
+        "-",
+        f"at least {ENOUGH_TRADES['1h'][period]} (1h), {ENOUGH_TRADES['4h'][period]} (4h)",
+        "-",
+        f"at least {KEEP_PROFIT_FACTOR:.2f}",
+        "-",
+        f"at least {KEEP_AVERAGE_R:+.2f}",
+        f"at most {KEEP_MAX_DRAWDOWN_PCT:g}%",
+        "-",
+    ]]
+    for name, run in runs.items():
+        summary, met = run["summary"], run["keep_limits_met"]
+        trades = summary["trades"]
+        rows.append([
+            name,
+            summary["settings"]["timeframe"],
+            f"{trades} ({_mark(met['trades'])})",
+            _factor(summary["profit_factor_before_costs"], trades),
+            f"{_factor(summary['profit_factor'], trades)} ({_mark(met['profit_factor'])})",
+            _r(summary["average_r_before_costs"]),
+            f"{_r(summary['average_r'])} ({_mark(met['average_r'])})",
+            f"{summary['max_drawdown_pct']:.2f}% ({_mark(met['max_drawdown_pct'])})",
+            _mark(all(met.values())),
+        ])
+    return _table(
+        ["Version", "Candles", "Closed trades", "Profit factor before costs", "Profit factor",
+         "Average R before costs", "Average R", "Maximum drawdown", "All limits"],
+        rows,
+    )
+
+
+def _round_1_reason(document: dict) -> str:
+    best, later = document["best"], document["later"]
+    if best is None:
+        return (
+            "No version has enough closed trades in the first period, so there is no best "
+            "version and the later period stays unused."
+        )
+    if later is None:
+        return (
+            "No version meets all KEEP limits in the first period, so the later period stays "
+            f"unused. {best} has the highest profit factor after costs among the versions with "
+            "enough closed trades."
+        )
+    chosen = (
+        f"{best} has the highest profit factor after costs among the versions that meet all "
+        "KEEP limits in the first period."
+    )
+    if document["outcome"] == "KEEP":
+        return f"{chosen} It meets all of them in the later period too."
+    sentences = [chosen]
+    missed = [_LIMIT_NAMES[key] for key, met in later["keep_limits_met"].items() if not met]
+    if missed:
+        sentences.append(f"In the later period it misses these limits: {', '.join(missed)}.")
+    if not enough_trades_together(document["versions"][best]["summary"], later["summary"]):
+        sentences.append("The two periods together have too few closed trades.")
+    return " ".join(sentences)
+
+
+def _what_follows(document: dict) -> str:
+    best = document["best"]
+    if document["next"] == "ADOPT":
+        return f"{best} becomes the app's rule set (M2-4)."
+    limit = f"{ROUND_2_PROFIT_FACTOR_BEFORE_COSTS:.2f} before costs in the first period"
+    if document["next"] == "ROUND 2":
+        return f"round 2 (M2-3), because {best} has a profit factor of at least {limit}."
+    why = (
+        "there is no best version" if best is None
+        else f"{best} has a profit factor below {limit}"
+    )
+    return f"the strategy is retired, because {why}."
 
 
 def _run_lines(run: dict, full: bool) -> list[str]:
@@ -234,6 +399,7 @@ def _information_lines(summary: dict) -> list[str]:
     error = summary["standard_error_r"]
     funding = summary["funding"]
     windows = summary["windows"]
+    risk = summary["settings"]["risk"]
     lines = ["", "Information only, without effect on the result. All after costs.", ""]
     lines += _table(
         ["Figure", "Value"],
@@ -243,6 +409,13 @@ def _information_lines(summary: dict) -> list[str]:
             ["Trades per month", f"{summary['trades_per_month']:.1f}"],
             ["Positions open at the end", str(summary["open_positions"])],
             ["Entries skipped by the minimum risk (DEC-4)", str(summary["skipped_below_minimum"])],
+            *(
+                [
+                    f"First stops at the {side} limit ({risk[key]:g}% of the price)",
+                    str(summary["first_stops"][f"at_{side}_limit"]),
+                ]
+                for side, key in (("lower", "min_stop_distance_pct"), ("upper", "max_stop_distance_pct"))
+            ),
             ["Funding estimate, sum in dollars", f"{funding['dollars']:.2f}"],
             ["Funding estimate, average R", _r(funding["average_r"])],
             ["Starting cash", f"{summary['initial_cash']:.2f}"],
@@ -314,6 +487,18 @@ def _r(value: Optional[float]) -> str:
 def _factor_reaches(factor: Optional[float], trades: int, limit: float) -> bool:
     """A profit factor without a losing trade meets every limit once there is a trade."""
     return trades > 0 and (factor is None or factor >= limit - _ROUNDING)
+
+
+def _first_stops(trades: list, risk: dict) -> dict[str, int]:
+    """How many first stops lie on a limit of their distance, a share of the entry price."""
+    distances = [abs(t.entry_price - t.first_stop) / t.entry_price * 100.0 for t in trades]
+    return {
+        name: sum(math.isclose(distance, risk[key], rel_tol=_ROUNDING) for distance in distances)
+        for name, key in (
+            ("at_lower_limit", "min_stop_distance_pct"),
+            ("at_upper_limit", "max_stop_distance_pct"),
+        )
+    }
 
 
 def _mean(values: list[float]) -> Optional[float]:

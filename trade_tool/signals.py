@@ -172,6 +172,8 @@ REGIME_WARMUP = "WARMUP"                # not enough closed BTC candles yet
 REGIME_UNAVAILABLE = "UNAVAILABLE"      # no closed BTC candle for this time (or BTC fetch failed)
 REGIME_TIMEFRAME_OFF = "TIMEFRAME_OFF"  # strategy is defined for one timeframe only
 
+_ROUNDING = 1e-9  # a value exactly on an entry limit counts as on it, despite float rounding
+
 
 def compute_btc_regime(btc_df: pd.DataFrame,
                        params: TrendBreakoutConfig = TREND_BREAKOUT) -> pd.Series:
@@ -233,12 +235,19 @@ class TrendBreakoutSignalGenerator:
 
         ready = pd.Series(np.arange(1, len(out) + 1) >= p.min_history_bars, index=out.index)
         trending = out["adx"] > p.adx_threshold
+        # The optional conditions, for both directions. A comparison with NaN is False.
+        wanted = pd.Series(True, index=out.index)
+        if p.min_volume_ratio is not None:
+            wanted &= out["volume"] > p.min_volume_ratio * out["vol_sma20"] * (1 + _ROUNDING)
+        if p.min_atr_pct is not None:
+            wanted &= out["atr"] >= p.min_atr_pct / 100.0 * out["close"] * (1 - _ROUNDING)
         out["long_entry"] = (
             (aligned == REGIME_BULL)
             & (out["close"] > out["breakout_high"])
             & (out["close"] > out["ema_trend"])
             & trending
             & ready
+            & wanted
         )
         out["short_entry"] = (
             (aligned == REGIME_BEAR)
@@ -246,6 +255,7 @@ class TrendBreakoutSignalGenerator:
             & (out["close"] < out["ema_trend"])
             & trending
             & ready
+            & wanted
         )
         out["long_exit"] = False
         out["short_exit"] = False
