@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `517b90c` (PR #175, merged 2026-12-26; the replay runner of
-#160).
-**Evidence used:** current code and tests, merged history through PR #176 (plan text only after
-#175), the open GitHub issues on 2026-12-26, and the pull request for #161.
+**Reviewed merged base:** `main` at `e540b94` (PR #177, merged 2026-12-26; the replay report of
+#161).
+**Evidence used:** current code and tests, merged history through PR #178 (plan text only after
+#177), the open GitHub issues on 2026-12-26, and the pull request for #179.
 
 | Area | State |
 |------|-------|
@@ -25,9 +25,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `517b90c`, the code base of #161
-  ([GitHub run 51985696804](https://github.com/erenkaracafd/trading-tool/actions/runs/51985696804)):
-  **2,588 passed**. PR #176 after it changed only the plan text. The full-suite evidence for #161
+- Full suite on `main` at `e540b94`, the code base of #179
+  ([GitHub run 52000000230](https://github.com/erenkaracafd/trading-tool/actions/runs/52000000230)):
+  **2,632 passed**. PR #178 after it changed only the plan text. The full-suite evidence for #179
   is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -145,9 +145,12 @@ app does not use it.
 - One step per candle, at the opening of the next one, whose opening price is the live price.
   A pair's frame holds its last 1,000 candles, of the unfinished one only the opening price; a
   pair without a candle at a step is left out.
-- The costs of both fills (0.08% each by default) come off the cash after the cycle in which
-  the trade closed. The result also holds the open positions, the number of entries that the
-  minimum risk of M1-5 skipped, the settings and a SHA-256 of the candles.
+- The costs of both fills (0.08% each by default) come off the cash the moment a trade closes:
+  an executor of the replay, which extends `TradeExecutor`, takes them before anything else opens
+  in that cycle. Until #179 they came off after the cycle, so a position opened in the same cycle
+  could spend that money first, leave the free cash below zero and stop the run. The result also
+  holds the open positions, the number of entries that the minimum risk of M1-5 skipped, the
+  settings and a SHA-256 of the candles.
 - Indicators and signals are calculated once over the whole history, not once per step, except
   the BTC regime: each step takes it from its last 1,000 candles, as the live scan does. Its
   EMA400 does not settle within them, so over the whole history the label changes some hours
