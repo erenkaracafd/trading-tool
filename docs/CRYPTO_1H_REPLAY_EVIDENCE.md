@@ -103,11 +103,12 @@ The second comparison, 2025-01-01 to 2026-12-25, was made after the official run
 
 | 2025-01-01 to 2026-12-25, 1% risk, no smallest position | Trades | Profit factor before costs | After costs | Worst drawdown |
 | --- | --- | --- | --- | --- |
-| Estimate as published | not given | 1.007 | 0.852 | 73% |
-| **TO BE ADDED: the estimate's script on one account without the entries at half past** | **TO BE ADDED** | **TO BE ADDED** | **TO BE ADDED** | **TO BE ADDED** |
+| Estimate as published: quarters, each with a new account, joined by calculation | 1256 | 1.007 | 0.852 | 73% |
+| The estimate's script on one account that pays the costs | 1260 | 1.013 | 0.856 | 70.4% |
+| The same without the entries at half past | 1232 | 1.061 | 0.894 | 65.8% |
 | The tool | 1236 | 1.056 | 0.890 | 65.5% |
 
-**TO BE ADDED before this document is published:** the second row, the estimate's script on one account without the entries at half past. Here the tool differs from the published estimate by less than 0.05 in the profit factor (0.049 before and 0.038 after costs), in the same direction as in 2024. The difference was not examined further.
+The cause is the same as in 2024. The script made 39 entries at half past in this period; without them, the script and the tool differ by 0.005 or less in the profit factor. The script's candles end with 2026-12-24, one day before the end of the tool's run.
 
 ## 5. Limits of the method
 
