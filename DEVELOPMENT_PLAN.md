@@ -2,8 +2,8 @@
 
 **Dated:** 2026-12-25
 **Base:** `main` at `f1f17c1`
-**Status:** in force once it is on `main`. DEC-1 to DEC-4 are decided; DEC-5 to DEC-13 wait until
-they are needed ([section 4](#4-decisions-the-maintainer-makes))
+**Status:** in force since 2026-12-25 (PR #152). DEC-1 to DEC-4 are decided; DEC-5 to DEC-13
+wait until they are needed ([section 4](#4-decisions-the-maintainer-makes))
 
 This file puts the work after 2026-12-25 in order and cuts it into issues that one
 implementation chat can finish one at a time. It replaces the order of the older plans, not
@@ -117,13 +117,13 @@ Sizes: **S** is up to about 150 changed lines of production code, **M** up to ab
 Nothing larger is planned; larger work is split.
 
 States: **Ready** is fully described and needs no decision. **Decision** waits for section 4.
-**Outline** becomes a full issue when its milestone comes up.
+**Outline** becomes a full issue when its milestone comes up. **Done** is merged into `main`.
 
 | Order | ID | Issue | Size | Risk | Needs | State |
 |-------|----|-------|------|------|-------|-------|
-| 1 | M0-1 | Runtime requirements file ([#153](https://github.com/erenkaracafd/trading-tool/issues/153)) | S | low | - | Ready |
-| 2 | M0-2 | Tests on every pull request ([#154](https://github.com/erenkaracafd/trading-tool/issues/154)) | S | low | M0-1 | Ready |
-| 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Ready |
+| 1 | M0-1 | Runtime requirements file ([#153](https://github.com/erenkaracafd/trading-tool/issues/153)) | S | low | - | Done ([PR #163](https://github.com/erenkaracafd/trading-tool/pull/163)) |
+| 2 | M0-2 | Tests on every pull request ([#154](https://github.com/erenkaracafd/trading-tool/issues/154)) | S | low | M0-1 | Done ([PR #164](https://github.com/erenkaracafd/trading-tool/pull/164)) |
+| 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Done ([PR #165](https://github.com/erenkaracafd/trading-tool/pull/165)) |
 | 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Ready |
 | 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Ready |
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Ready |
@@ -625,6 +625,9 @@ the versions of DEC-1.
 **Hint.** Each step only needs the symbols that are held or have an entry on the closed candle.
 The others would only get their candle marker advanced. A held symbol must be part of every step,
 because M1-4 reads its last processed candle.
+
+The clock has to return aware UTC times. The executor does not refuse others, and a naive
+time can put the daily baseline and today's realized result on different days.
 
 ### M1-7 Replay report
 
