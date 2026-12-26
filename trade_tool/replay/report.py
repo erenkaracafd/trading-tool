@@ -171,6 +171,11 @@ def markdown(document: dict, *, full: bool = True) -> str:
         "",
         f"Result: {document['outcome']}",
         "",
+        "KEEP needs every limit in both periods. Without KEEP, the result is CHANGE when at "
+        "least one period has a profit factor of at least "
+        f"{CHANGE_PROFIT_FACTOR_BEFORE_COSTS:.2f} before costs or {CHANGE_PROFIT_FACTOR:.2f} "
+        "after costs, and RETIRE when none has.",
+        "",
         f"Closed trades of both periods together: {document['trades_together']}. "
         f"KEEP needs at least {needed}: {_mark(document['enough_trades_together'])}.",
     ]

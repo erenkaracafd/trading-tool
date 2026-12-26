@@ -132,6 +132,11 @@ def test_every_figure_of_a_small_list_of_trades():
     assert json.loads(json.dumps(summary, allow_nan=False)) == summary
 
 
+def test_the_maximum_drawdown_is_the_deepest_fall_not_the_last_one():
+    # From 1,000 down to 900 and back up to 950.
+    assert _of_net_results([-100.0, 50.0])["max_drawdown_pct"] == pytest.approx(10.0)
+
+
 def test_a_run_without_trades_has_no_figures_and_meets_no_limit_that_needs_one():
     summary = report.summarize(_result([]))
 
@@ -352,7 +357,12 @@ def test_evidence_runs_both_periods_gives_the_result_and_writes_one_pair_of_file
     assert text.startswith("# Replay evidence: KEEP\n")
     for output in (text, capsys.readouterr().out):
         assert "# Replay evidence: KEEP\n" in output
-        assert "Result: KEEP" in output
+        lines = output.splitlines()
+        assert lines[lines.index("Result: KEEP") + 2] == (
+            "KEEP needs every limit in both periods. Without KEEP, the result is CHANGE when at "
+            "least one period has a profit factor of at least 1.05 before costs or 0.90 after "
+            "costs, and RETIRE when none has."
+        )
         assert "Closed trades of both periods together: 1000. KEEP needs at least 1000: met." in output
         assert "## 2021-01-01 to 2024-12-31" in output and "## 2025-01-01 to 2026-11-30" in output
 
