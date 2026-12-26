@@ -125,7 +125,7 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 2 | M0-2 | Tests on every pull request ([#154](https://github.com/erenkaracafd/trading-tool/issues/154)) | S | low | M0-1 | Done ([PR #164](https://github.com/erenkaracafd/trading-tool/pull/164)) |
 | 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Done ([PR #165](https://github.com/erenkaracafd/trading-tool/pull/165)) |
 | 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Done ([PR #167](https://github.com/erenkaracafd/trading-tool/pull/167)) |
-| 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Ready |
+| 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Done ([PR #169](https://github.com/erenkaracafd/trading-tool/pull/169)) |
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Ready |
 | 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Ready |
 | 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Ready |
@@ -504,13 +504,21 @@ from all candles together, instead of candle by candle.
 **Do.**
 
 - At the start of a cycle, go through the closed candles after the pair's last processed candle,
-  oldest first. Opened beyond the stop: close at the opening price. Reached the stop: close at
-  the stop price. Otherwise move the trailing stop with this candle and take the next one.
-- The candle in which a position was opened counts as a whole, as it does in the replay.
-- Date the exit to the end of that candle. `close_position` gets an optional time for this.
+  oldest first. Opened beyond the stop: close at the opening price. Reached the stop: close at the
+  stop price. Otherwise move the trailing stop with this candle and take the next one. Exits of
+  several pairs are booked in the order of time, because the scorecard counts trades in the order
+  of booking.
+- The candle in which a position was opened counts as a whole, as it does in the replay. Its
+  opening price is older than the position, so a stop reached in this candle closes at the stop
+  price.
+- Date the exit to the last second of that candle, so that a stop reached in the 23:00 candle
+  counts for that day. `close_position` gets an optional time for this.
 - Check every candle exactly once. Save the moved stop and the last processed candle of a held
   pair together, under the ledger lock. Otherwise, after a crash, a candle could be compared with
   a stop that it moved itself.
+- With the strategy settings, only this check moves the last processed candle of a held pair.
+  Today every cycle moves it, and a cycle on another timeframe (the dashboard offers four) or with
+  older data sets it back.
 - A signal on the last closed candle can still open a trade in the same cycle, as it can today
   after a stop inside that candle.
 - Run it only with the strategy settings and on their timeframe, like the trailing stop today.
@@ -521,7 +529,8 @@ from all candles together, instead of candle by candle.
   print a warning.
 
 **Files.** `trade_tool/execution.py`, `trade_tool/stops.py`, `trade_tool/pipeline.py`,
-`tests/test_closed_candle_stops.py` (new), `PROJECT_STATUS.md`.
+`tests/test_closed_candle_stops.py` (new), `tests/test_simulated_clock.py` (one candle),
+`PROJECT_STATUS.md`.
 
 **Not in this issue.** Take-profit prices (off by default), positions with percentage stops,
 other timeframes.
@@ -529,11 +538,15 @@ other timeframes.
 **Done when.**
 
 - For LONG and SHORT, a touch, a gap and a miss give the results calculated by hand.
-- A break of several hours gives the same exit price, exit time and stop as a run without a break.
-  In a draft, price and stop were the same for 400 of 400 random positions.
+- A break of several hours gives the same exit price and stop as a run without a break, and the
+  same exit time for a stop reached inside a candle. A draft gave the calculated result for 150 of
+  150 random positions.
+- A cycle on another timeframe, or with older data, changes nothing in between.
 - A stop reached yesterday does not count for today's loss limit.
 - A second cycle on the same candles changes nothing.
-- All existing tests pass unchanged. The draft passed the 917 tests of the affected modules.
+- All other existing tests pass unchanged. One M1-1 test in `tests/test_simulated_clock.py` adds a
+  closed candle that lies below the trailed stop. That candle gets prices above the stop. A draft
+  passed the other 2,538 tests on 2026-12-26.
 
 ### M1-5 Position size
 
