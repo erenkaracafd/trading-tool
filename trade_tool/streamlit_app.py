@@ -315,10 +315,14 @@ def run_streamlit_app() -> None:
 
     if st.sidebar.button("🗑️ Reset Simulated Portfolio", width="stretch"):
         reset_executor = TradeExecutor(cfg, storage_path=STORAGE_PATH, live=False)
-        reset_executor.reset()
-        st.session_state.pop("executor", None)
-        st.sidebar.success("Portfolio reset. Reloading...")
-        st.rerun()
+        try:
+            reset_executor.reset()
+        except OSError as exc:
+            st.sidebar.error(f"Portfolio was not reset: {exc}")
+        else:
+            st.session_state.pop("executor", None)
+            st.sidebar.success("Portfolio reset. Reloading...")
+            st.rerun()
 
 
     st.title("📡 Trade Tool — Multi-Asset Long/Short Radar & Portfolio Manager")

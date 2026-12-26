@@ -1,9 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `e79f8c2` (PR #190, merged 2026-12-27; M2-2, round 1).
-**Evidence used:** current code and tests, merged history through PR #190, GitHub issue #192 and the
-GitHub run of `main` at `e79f8c2`.
+**Reviewed merged base:** `main` at `839ba49` (PR #194, merged 2026-12-27; the plan brought up
+to round 1, M3-1, M3-4 and M3-6).
+**Evidence used:** current code and tests, merged history through PR #194, GitHub issues #192 and
+#196 and the GitHub run of `main` at `839ba49`.
 
 | Area | State |
 |------|-------|
@@ -11,14 +12,14 @@ GitHub run of `main` at `e79f8c2`.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); round 1 of the versions NOT KEEP (M2-2, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); round 2 next, its code delivered (#192) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); the first part of M2-3 delivered (#192: limit orders and the command of round 2); M3-1 delivered (#184) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); the first part of M2-3 delivered (#192: limit orders and the command of round 2); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the official run of round 2 (the second part of M2-3, in its own issue): V5 and V6
-on the best version of round 1 (V4), which DEC-1 allows because V4 has a profit factor of at least
-1.15 before costs in 2021 to 2024.
+**Next step:** the official run of round 2 (the second part of M2-3, #196): V5 and V6 on the best
+version of round 1 (V4), which DEC-1 allows because V4 has a profit factor of at least 1.15 before
+costs in 2021 to 2024.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -26,9 +27,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `e79f8c2` (PR #190), the code base of #192
-  ([GitHub run 52020054375](https://github.com/erenkaracafd/trading-tool/actions/runs/52020054375)):
-  **2,700 passed**. The full-suite evidence for #192 is the run on its pull request's head
+- Full suite on `main` at `839ba49` (PR #194), merged into the branch of #192
+  ([GitHub run 52022240236](https://github.com/erenkaracafd/trading-tool/actions/runs/52022240236)):
+  **2,720 passed**. The full-suite evidence for #192 is the run on its pull request's head
   commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -275,6 +276,38 @@ being developed.
   starts. The test suite removes it before it imports the app.
 - Not moved: `watchlist.json`, the candle history and the replay reports under `storage/`. The
   tracked `trades.json` is unchanged.
+
+## M3-4: ledger safety (#185)
+
+A reset or a blocked file should never lose a trade record.
+
+- A reset (the dashboard button and `app.py --reset`) first copies an existing ledger to
+  `trades.<UTC time>.archive.json` next to it; the name follows the ledger's. If the copy or the
+  new ledger cannot be written, nothing is reset: the CLI ends with exit code 2 and the
+  dashboard shows an error. The app does not delete archives; they are gitignored.
+- A save whose replace is blocked (on Windows while another program has the ledger open) is tried
+  again for about one second. Then the warning of before is printed and the change stays in
+  memory until the next save.
+- The pipeline records the last processed candle through `TradeExecutor.mark_processed`: under
+  the ledger lock, after the file has been read again. A cycle no longer overwrites a trade of a
+  second process on the same ledger.
+- A ledger that cannot be read is not taken for a corrupt one: the app warns and writes nothing
+  over it until it has read it. A process that starts in that time shows an empty portfolio.
+- Limit: a change whose save was given up exists only in that process. It is lost if the process
+  ends before its next save, or if another process writes the ledger in between.
+- Unchanged: the ledger format. The replay and other in-memory runs read and write no file.
+
+## M3-6: give up quickly when Binance does not answer (#186)
+
+- In the crypto scan through `MarketDataService`, after two `NetworkError` failures in a row the
+  exchange is not asked again in that scan. Each remaining pair gets an error text that says so,
+  and so does the BTC regime pair when it would be fetched on its own (new entries are then
+  blocked, exits are not).
+- The next scan starts a new count, so stops of pairs that were not fetched are checked then. A
+  success or an error of another kind also starts the count again; one failure changes nothing.
+- With a Binance address that does not answer, the scan of the 8 watchlist pairs took 14.5 s
+  instead of 57.3 s.
+- Unchanged: the `DataFetcher` path and the multi-market analysis scan.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 

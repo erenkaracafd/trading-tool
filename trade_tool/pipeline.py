@@ -36,7 +36,7 @@ from trade_tool.decision import (
 )
 from trade_tool.market_data import DataFetcher
 
-from trade_tool.market_data.provider import MarketDataError
+from trade_tool.market_data.provider import MarketDataError, NetworkError
 from trade_tool.market_data.service import MarketDataService
 from trade_tool.models import EntryAttemptResult, Portfolio, TradeRecord
 
@@ -229,6 +229,15 @@ def bound_scan_universe(
     return combined, 0
 
 
+# After this many network errors in a row the exchange counts as unreachable:
+# the scan does not call it again, and the next scan starts a new count.
+NETWORK_ERRORS_TO_GIVE_UP = 2
+_NOT_FETCHED = (
+    f"Not fetched: {NETWORK_ERRORS_TO_GIVE_UP} network errors in a row, "
+    "so the exchange was not asked again in this scan"
+)
+
+
 def _run_scan_via_service(
     symbols: list[str],
     timeframe_str: str,
@@ -239,26 +248,39 @@ def _run_scan_via_service(
 ):
     """Internal path: fetch through ``MarketDataService`` and return
     compatibility-format data and errors dicts.
+
+    After ``NETWORK_ERRORS_TO_GIVE_UP`` network errors in a row no further
+    pair is fetched, the regime pair included; each gets an error text.
     """
     tf = Timeframe(timeframe_str)
     instruments = [_symbol_to_instrument(s) for s in symbols]
 
     raw_data: dict[str, pd.DataFrame] = {}
     errors: dict[str, str] = {}
+    network_errors = 0  # in a row, in the order of the loop
 
     for inst in instruments:
+        key = _instrument_to_compat_symbol(inst)
+        if network_errors >= NETWORK_ERRORS_TO_GIVE_UP:
+            errors[key] = _NOT_FETCHED
+            continue
         try:
-            result = service.fetch_ohlcv(inst, tf, limit)
-            key = _instrument_to_compat_symbol(inst)
-            raw_data[key] = result.candles
+            raw_data[key] = service.fetch_ohlcv(inst, tf, limit).candles
+            network_errors = 0
+        except NetworkError as e:
+            network_errors += 1
+            errors[key] = str(e)
         except MarketDataError as e:
-            key = _instrument_to_compat_symbol(inst)
+            network_errors = 0  # the exchange answered
             errors[key] = str(e)
 
+    def fetch_regime_frame(symbol: str) -> pd.DataFrame:
+        if network_errors >= NETWORK_ERRORS_TO_GIVE_UP:
+            raise NetworkError(_NOT_FETCHED)
+        return service.fetch_ohlcv(_symbol_to_instrument(symbol), tf, limit).candles
+
     regime, regime_error = _scan_regime(
-        symbols, raw_data, timeframe_str, limit,
-        lambda sym: service.fetch_ohlcv(_symbol_to_instrument(sym), tf, limit).candles,
-        params,
+        symbols, raw_data, timeframe_str, limit, fetch_regime_frame, params,
     )
     if regime_error is not None:
         errors[params.regime_symbol] = regime_error
@@ -474,8 +496,7 @@ def evaluate_and_trade_symbol(
     if sl_tp_trade is not None:
         # SL/TP consumed this candle: mark it before returning so the same
         # confirmed candle cannot immediately re-open the symbol.
-        executor.last_processed_ts[symbol] = confirmed_ts
-        executor._save()
+        executor.mark_processed(symbol, confirmed_ts)
         return sl_tp_trade
 
     if confirmed_ts == executor.last_processed_ts.get(symbol):
@@ -523,8 +544,7 @@ def evaluate_and_trade_symbol(
         # persist nothing (open_position/close_position only saved on success).
         return None
 
-    executor.last_processed_ts[symbol] = confirmed_ts
-    executor._save()
+    executor.mark_processed(symbol, confirmed_ts)
     return executed
 
 
@@ -671,8 +691,7 @@ def evaluate_and_trade_all(
                 symbol, cand.signal_price, live_row
             )
             if sl_tp_trade is not None:
-                executor.last_processed_ts[symbol] = confirmed_ts
-                executor._save()
+                executor.mark_processed(symbol, confirmed_ts)
                 executed.append(sl_tp_trade)
                 live_prices[symbol] = float(get_live_row(df)["close"])
                 reconciled_rec = DecisionRecord(
@@ -731,8 +750,7 @@ def evaluate_and_trade_all(
                 sentiment_score=cand.sentiment_score,
             )
             if trade is not None:
-                executor.last_processed_ts[symbol] = confirmed_ts
-                executor._save()
+                executor.mark_processed(symbol, confirmed_ts)
                 executed.append(trade)
                 live_prices[symbol] = float(get_live_row(df)["close"])
                 reconciled_rec = DecisionRecord(
@@ -761,8 +779,7 @@ def evaluate_and_trade_all(
                     )
                 )
             else:
-                executor.last_processed_ts[symbol] = confirmed_ts
-                executor._save()
+                executor.mark_processed(symbol, confirmed_ts)
                 reconciled_rec = DecisionRecord(
                     decision_id=decision.record.decision_id,
                     timestamp=decision.record.timestamp,
@@ -807,8 +824,7 @@ def evaluate_and_trade_all(
                 )
 
                 if trade is not None:
-                    executor.last_processed_ts[symbol] = confirmed_ts
-                    executor._save()
+                    executor.mark_processed(symbol, confirmed_ts)
                     executed.append(trade)
                     live_prices[symbol] = float(get_live_row(df)["close"])
                     runtime_risk_res = (
@@ -883,8 +899,7 @@ def evaluate_and_trade_all(
                         _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol)
                         or held_under_stop_check(symbol)
                     ):
-                        executor.last_processed_ts[symbol] = confirmed_ts
-                        executor._save()
+                        executor.mark_processed(symbol, confirmed_ts)
             else:
                 reconciled_decisions.append(decision)
                 is_retry = is_decision_attempt_retryable(decision.record.reasons)
@@ -902,8 +917,7 @@ def evaluate_and_trade_all(
                     _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol)
                     or held_under_stop_check(symbol)
                 ):
-                    executor.last_processed_ts[symbol] = confirmed_ts
-                    executor._save()
+                    executor.mark_processed(symbol, confirmed_ts)
 
 
     # 4. Advance confirmed candles for neutral/hold symbols without actionable candidates
@@ -928,8 +942,7 @@ def evaluate_and_trade_all(
             enable_sentiment_filter=executor.cfg.enable_sentiment_filter,
         )
         if not _is_retryable(status, None, symbol=symbol):
-            executor.last_processed_ts[symbol] = confirmed_ts
-            executor._save()
+            executor.mark_processed(symbol, confirmed_ts)
 
     # 5. Build final reconciled immutable DecisionPlan
     final_plan = DecisionPlan(

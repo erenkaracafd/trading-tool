@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -84,6 +85,35 @@ def _generate_corrupt_backup_path(storage_path: str) -> str:
         counter += 1
 
 
+def _generate_archive_path(storage_path: str, now: datetime) -> str:
+    """A name next to the ledger that no file has yet: ``trades.<UTC time>.archive.json``."""
+    root = os.path.splitext(storage_path)[0]
+    stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = f"{root}.{stamp}.archive.json"
+    counter = 1
+    while os.path.exists(path):
+        path = f"{root}.{stamp}_{counter}.archive.json"
+        counter += 1
+    return path
+
+
+# Replacing the ledger is blocked on Windows while another program has the file
+# open. The save then waits and tries again, for about one second in all.
+SAVE_RETRIES = 20
+SAVE_RETRY_DELAY_SECONDS = 0.05
+
+
+def _replace_when_free(source: str, target: str) -> None:
+    """``os.replace``, tried again for a short time while it is blocked."""
+    for _ in range(SAVE_RETRIES):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(SAVE_RETRY_DELAY_SECONDS)
+    os.replace(source, target)
+
+
 class TradeExecutor:
     """Executes trades against a persisted, simulated, multi-asset,
     long-and-short margin portfolio.
@@ -131,6 +161,7 @@ class TradeExecutor:
 
         self._last_mtime: Optional[float] = None
         self._last_size: Optional[int] = None
+        self._unread = False  # the ledger is there but could not be read
 
         self._load()
 
@@ -166,6 +197,7 @@ class TradeExecutor:
     def _load(self) -> None:
         if self.storage_path is None:
             return
+        self._unread = False
         # Proactively clean up any stale .tmp file left by an interrupted prior save.
         tmp_path = f"{self.storage_path}.tmp"
         if os.path.exists(tmp_path):
@@ -205,7 +237,13 @@ class TradeExecutor:
                 self._last_size = st.st_size
             except OSError:
                 pass
-        except (json.JSONDecodeError, TypeError, KeyError, OSError, ValueError, AttributeError) as e:
+        except OSError as e:
+            # Unreadable is not corrupt: the ledger may be whole, so nothing is
+            # written over it before it has been read.
+            self._unread = True
+            print(f"WARNING: could not read '{self.storage_path}' ({e}). "
+                  "It is not written over until it can be read.")
+        except (json.JSONDecodeError, TypeError, KeyError, ValueError, AttributeError) as e:
             backup_path = _generate_corrupt_backup_path(self.storage_path)
             try:
                 shutil.copy(self.storage_path, backup_path)
@@ -230,9 +268,17 @@ class TradeExecutor:
         minimum = (max(existing_ids) + 1) if existing_ids else 1
         return max(value, minimum)
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
+        """Write the state to the ledger; False when the file did not take it.
+
+        The state then stays in memory and goes to disk with the next save,
+        unless the file is read again because someone else has written it.
+        """
         if self.storage_path is None:
-            return
+            return True
+        if self._unread:
+            print(f"WARNING: failed to persist trade state to '{self.storage_path}': it could not be read")
+            return False
         state = {
             "portfolio": self.portfolio.to_dict(),
             "trade_log": [t.to_dict() for t in self.trade_log],
@@ -246,7 +292,7 @@ class TradeExecutor:
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(state, f, indent=2, default=str)
-            os.replace(tmp_path, self.storage_path)  # atomic on POSIX & Windows
+            _replace_when_free(tmp_path, self.storage_path)  # atomic on POSIX & Windows
             try:
                 st = os.stat(self.storage_path)
                 self._last_mtime = st.st_mtime
@@ -255,10 +301,19 @@ class TradeExecutor:
                 pass
         except OSError as e:
             print(f"WARNING: failed to persist trade state to '{self.storage_path}': {e}")
+            return False
+        return True
 
     def reset(self) -> None:
-        """Wipe the simulated portfolio, risk runtime, and trade history back to a fresh start."""
+        """Wipe the simulated portfolio, risk runtime, and trade history back to a fresh start.
+
+        An existing ledger is copied to an archive next to it first. Raises
+        OSError, and resets nothing, when the copy or the new ledger cannot be
+        written.
+        """
         with self._state_lock():
+            self._sync_disk_state_if_modified()
+            self._archive_ledger()
             self.portfolio = Portfolio(cash=self.cfg.initial_cash)
             self.trade_log = []
             self.next_trade_id = 1
@@ -266,6 +321,33 @@ class TradeExecutor:
             self.last_processed_ts = {}
             self.risk_runtime = RiskRuntimeState()
             self.last_entry_attempt = None
+            if not self._save():
+                self._last_mtime = None  # the file is still the old ledger: read it again
+                self._sync_disk_state_if_modified()
+                raise OSError(f"could not write the new ledger to '{self.storage_path}'")
+
+    def _archive_ledger(self) -> None:
+        """Copy an existing ledger file to ``<name>.<UTC time>.archive.json``."""
+        if self.storage_path is None or not os.path.exists(self.storage_path):
+            return
+        archive_path = _generate_archive_path(self.storage_path, self.utc_now())
+        try:
+            shutil.copy(self.storage_path, archive_path)
+        except OSError:
+            # A half-written copy must not pass for an archive.
+            with contextlib.suppress(OSError):
+                os.remove(archive_path)
+            raise
+
+    def mark_processed(self, symbol: str, confirmed_ts: str) -> None:
+        """Remember the closed candle *symbol* was decided on, and save.
+
+        Like every other change: under the ledger lock, on the state as the
+        file has it now.
+        """
+        with self._state_lock():
+            self._sync_disk_state_if_modified()
+            self.last_processed_ts[symbol] = confirmed_ts
             self._save()
 
     def ensure_daily_risk_baseline(
