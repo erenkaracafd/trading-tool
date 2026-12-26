@@ -124,7 +124,7 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 1 | M0-1 | Runtime requirements file ([#153](https://github.com/erenkaracafd/trading-tool/issues/153)) | S | low | - | Done ([PR #163](https://github.com/erenkaracafd/trading-tool/pull/163)) |
 | 2 | M0-2 | Tests on every pull request ([#154](https://github.com/erenkaracafd/trading-tool/issues/154)) | S | low | M0-1 | Done ([PR #164](https://github.com/erenkaracafd/trading-tool/pull/164)) |
 | 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Done ([PR #165](https://github.com/erenkaracafd/trading-tool/pull/165)) |
-| 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Ready |
+| 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Done ([PR #167](https://github.com/erenkaracafd/trading-tool/pull/167)) |
 | 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Ready |
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Ready |
 | 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Ready |
@@ -477,7 +477,8 @@ late like this.
 - Without these settings there is no time limit, as today, because existing tests use old dates.
 
 **Files.** `trade_tool/config.py`, `trade_tool/decision/engine.py`, `trade_tool/pipeline.py`,
-`tests/test_entry_window.py` (new), `BUGS.md` (D3), `PROJECT_STATUS.md`.
+`tests/test_entry_window.py` (new), `tests/test_simulated_clock.py` (two entry times),
+`BUGS.md` (D3), `PROJECT_STATUS.md`.
 
 **Not in this issue.** `evaluate_and_trade_symbol`, which the app does not call. Exits. The
 15 minutes for 4H candles (M2-4).
@@ -488,8 +489,9 @@ late like this.
   live price of their cycle, with the first stop two ATR14 away from it.
 - After eleven minutes the entry is refused, the audit shows the reason, and the next candle can
   open a trade again.
-- All existing tests pass unchanged. A draft passed the 917 tests of the affected modules on
-  2026-12-25.
+- All other existing tests pass unchanged. Two M1-1 tests in `tests/test_simulated_clock.py` open
+  their entry 30 minutes after the signal candle closed. They open it after five minutes instead
+  and keep every check. A draft passed the other 2,526 tests on 2026-12-26.
 
 ### M1-4 Stops on closed candles
 
