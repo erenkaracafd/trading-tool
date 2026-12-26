@@ -186,6 +186,9 @@ class TrendBreakoutConfig:
     When entries on one candle compete for capacity, the freshest breakout
     (fewest ATR14 past the broken level) goes first, then the higher
     volume / SMA20 volume, then the ``entry_priority`` liquidity order.
+    An entry is booked at the live price of the cycle that opens it, and only
+    until ``max_entry_delay_minutes`` after its signal candle closed; after
+    that the signal is cancelled and the next closed candle counts.
     """
     timeframe: str = "1h"
     breakout_lookback: int = 20
@@ -197,10 +200,11 @@ class TrendBreakoutConfig:
     regime_slow_ema: int = 400
     trailing_atr_multiplier: float = 2.5
     entry_priority: tuple[str, ...] = ("BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "LINK")
+    max_entry_delay_minutes: int = 10
 
     def __post_init__(self) -> None:
         for name in ("breakout_lookback", "trend_ema_period", "adx_period",
-                     "regime_fast_ema", "regime_slow_ema"):
+                     "regime_fast_ema", "regime_slow_ema", "max_entry_delay_minutes"):
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, int) or val < 1:
                 raise ValueError(f"{name} must be a positive integer, got {val!r}")

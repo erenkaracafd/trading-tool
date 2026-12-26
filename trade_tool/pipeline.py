@@ -556,7 +556,10 @@ def evaluate_and_trade_all(
 
     When *trailing_stop* is given, open positions' stops are first ratcheted
     to its ATR trailing level (closed candles of *timeframe* only), so this
-    cycle's stop checks already use the trailed stops.
+    cycle's stop checks already use the trailed stops. Its
+    ``max_entry_delay_minutes`` also limits entries: one whose signal candle
+    closed longer ago than that, by the executor's clock, is refused. Entries
+    are booked at the live price of this cycle.
     """
     if not data:
         return []
@@ -565,6 +568,9 @@ def evaluate_and_trade_all(
         executor.update_trailing_stops(
             data, atr_multiplier=trailing_stop.trailing_atr_multiplier, timeframe=timeframe
         )
+
+    # One clock reading per cycle: the entry window and the plan use the same moment.
+    now = executor.utc_now()
 
     # 1. Candidate Extraction (pure, non-mutating)
     candidates = DecisionEngine.extract_candidates(
@@ -577,6 +583,11 @@ def evaluate_and_trade_all(
         scanner_scores=scanner_scores,
         sentiment_reject_threshold=executor.cfg.sentiment_reject_threshold,
         enable_sentiment_filter=executor.cfg.enable_sentiment_filter,
+        timeframe=timeframe,
+        now=now,
+        max_entry_delay_minutes=(
+            trailing_stop.max_entry_delay_minutes if trailing_stop is not None else None
+        ),
     )
 
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
@@ -611,7 +622,7 @@ def evaluate_and_trade_all(
         starting_day_equity=starting_baseline,
         net_external_cashflow_today=net_external_cashflow_today,
         realized_pnl_today=realized_pnl_today,
-        now=executor.utc_now(),
+        now=now,
     )
 
     # Replay Snapshot capturing exact inputs at the planning boundary

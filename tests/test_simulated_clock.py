@@ -66,7 +66,7 @@ def _run_cycle(executor: TradeExecutor, df: pd.DataFrame):
 
 
 def test_injected_clock_dates_trades_daily_baseline_and_plan():
-    clock = _Clock(_utc(5, 10, 30))
+    clock = _Clock(_utc(5, 10, 5))
     executor = TradeExecutor(StrategyConfig(), storage_path=None, clock=clock)
 
     [opened] = _run_cycle(executor, _entry_frame())
@@ -94,7 +94,7 @@ def test_injected_clock_dates_trades_daily_baseline_and_plan():
 
 
 def test_in_memory_cycle_trails_from_a_simulated_entry_and_creates_no_file(tmp_path):
-    clock = _Clock(_utc(5, 10, 30))
+    clock = _Clock(_utc(5, 10, 5))
     executor = TradeExecutor(StrategyConfig(), storage_path=None, clock=clock)
     _run_cycle(executor, _entry_frame())
 
