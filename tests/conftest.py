@@ -20,6 +20,10 @@ import pytest
 # Ensure the project root is on sys.path so tests can import from app.py.
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+# Tests must never open the ledger of a real paper run: drop its state folder
+# before anything imports the configuration, which reads it once.
+os.environ.pop("TRADE_TOOL_STATE_DIR", None)
+
 from app import (  # noqa: E402
     DEFAULT_LIMIT,
     STORAGE_PATH,

@@ -18,6 +18,7 @@ from trade_tool.config import (
     TREND_BREAKOUT,
     WATCHLIST,
     StrategyConfig,
+    state_dir_error,
 )
 from trade_tool.display import (
     print_decision_plan_summary,
@@ -536,6 +537,17 @@ def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Name
         print("\nNo candidates met ranking criteria.")
 
 
+def _require_state_dir(parser: argparse.ArgumentParser) -> None:
+    """Exit with code 2 when the state folder is set but missing.
+
+    Every mode that opens the ledger calls this first, before it opens it or
+    uses the network.
+    """
+    error = state_dir_error()
+    if error:
+        parser.error(error)
+
+
 def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Print current mark-to-market portfolio risk metrics and position stop levels."""
     from trade_tool.risk.models import OpenPositionRiskInput
@@ -733,6 +745,7 @@ def run_cli() -> None:
     args = parser.parse_args()
 
     if args.risk_status:
+        _require_state_dir(parser)
         _run_risk_status(parser, args)
         return
 
@@ -764,6 +777,7 @@ def run_cli() -> None:
         _run_equity_watchlist_scan(parser, args)
         return
 
+    _require_state_dir(parser)  # every mode from here on opens the ledger
     cfg = StrategyConfig()
     if args.no_sentiment:
         cfg.enable_sentiment_filter = False

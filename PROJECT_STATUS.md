@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `2283289` (PR #181, merged 2026-12-26; the evidence report
-of #162). PR #182 after it changed only the text of the development plan.
-**Evidence used:** current code and tests, merged history through PR #182, GitHub issue #183 and
-the GitHub run of `main` at `2283289`.
+**Reviewed merged base:** `main` at `355f344` (PR #188, merged 2026-12-27; M3-1, the state
+folder), merged into the branch of #183.
+**Evidence used:** current code and tests, merged history through PR #188, GitHub issue #183 and
+the GitHub run of `main` at `355f344`.
 
 | Area | State |
 |------|-------|
@@ -12,12 +12,12 @@ the GitHub run of `main` at `2283289`.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 delivered (#183: versions V1 to V4 as data, round 1 not run yet) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 delivered (#183: versions V1 to V4 as data, round 1 not run yet); M3-1 delivered (#184) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M2-2, round 1: the official run of V1 to V4 with
+**Next step:** M2-2 (#187), round 1: the official run of V1 to V4 with
 `python -m trade_tool.replay --round-1`.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
@@ -26,9 +26,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `2283289` (PR #181), the code base of #183
-  ([GitHub run 52009022141](https://github.com/erenkaracafd/trading-tool/actions/runs/52009022141)):
-  **2,634 passed**. The full-suite evidence for #183 is the run on its pull request's head
+- Full suite on `main` at `355f344` (PR #188), the code base of #183
+  ([GitHub run 52016449030](https://github.com/erenkaracafd/trading-tool/actions/runs/52016449030)):
+  **2,643 passed**. The full-suite evidence for #183 is the run on its pull request's head
   commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -217,6 +217,26 @@ Groundwork for round 1 of DEC-1. No version has run on real candles.
   KEEP or NOT KEEP, followed by ADOPT, ROUND 2 or RETIRE. It reads the 1H and the 4H history.
 - Every report now says how many first stops lie on the lower and on the upper limit of their
   distance (0.5% and 8% of the entry price), as information only.
+
+## M3-1: state folder (#184)
+
+A paper run can keep its ledger outside the code folder, so that it goes on while the code is
+being developed.
+
+- With `TRADE_TOOL_STATE_DIR` set, the CLI and the dashboard keep `trades.json`, its lock file
+  and the decision audit (`decision_audit.jsonl` and its own lock file) in that folder. Not set
+  or empty, everything stays as before: `trades.json` in the working directory and the audit
+  under `storage/`.
+- A folder without a ledger starts a new one. To carry on a run, copy its `trades.json` into
+  the folder first.
+- A folder that does not exist, or a path that is a file, stops the CLI with exit code 2 and the
+  dashboard with an error on the page, before the ledger is opened and before anything is
+  fetched. The app does not create the folder, so a typing error cannot start an empty ledger.
+  CLI modes that open no ledger (the equity modes and the unified daily scan) do not check it.
+- `config.py` reads the variable once, when it is imported, so it has to be set before the app
+  starts. The test suite removes it before it imports the app.
+- Not moved: `watchlist.json`, the candle history and the replay reports under `storage/`. The
+  tracked `trades.json` is unchanged.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
