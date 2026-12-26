@@ -1,0 +1,262 @@
+"""Replay the app's crypto path over stored candles (M1-6).
+
+There is one step per candle, right after it closed: the clock shows the opening
+time of the next candle, and that candle's opening price is the live price. A
+step belongs to the run when its time lies in ``start <= time < end``.
+
+Signals, ranking, sizing, stops and exits are the app's own code. The replay
+adds no trading rule: it cuts the candles to what was known at the step, books
+the cost of each closed trade and collects what a report needs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Mapping, Optional, Sequence
+
+import numpy as np
+import pandas as pd
+
+from trade_tool.config import (
+    CRYPTO_DEFAULT_LIMIT,
+    MIN_PLANNED_RISK_SHARE,
+    TREND_BREAKOUT,
+    WATCHLIST,
+    StrategyConfig,
+    TrendBreakoutConfig,
+)
+from trade_tool.execution import TradeExecutor
+from trade_tool.market_data.history import HISTORY_DIR, HistoryDataError, load_history
+from trade_tool.models import PositionRecord, TradeRecord
+from trade_tool.pipeline import compute_trend_breakout_signals, evaluate_and_trade_all
+from trade_tool.risk import RiskConfig, RiskEngine
+from trade_tool.risk.models import RiskReason
+from trade_tool.signals import compute_btc_regime
+
+# The cost of one fill as a share of its value (DEC-1: 0.08%).
+COST_PER_FILL = 0.0008
+
+_PRICES = ("open", "high", "low", "close")
+_CANDLE = [*_PRICES, "volume"]
+
+
+@dataclass(frozen=True)
+class ReplayTrade:
+    """A closed trade. ``cost`` covers both fills; the times are aware UTC."""
+
+    symbol: str
+    side: str
+    amount: float
+    entry_time: datetime
+    entry_price: float
+    first_stop: float
+    exit_time: datetime
+    exit_price: float
+    cost: float
+
+
+@dataclass(frozen=True)
+class ReplayResult:
+    """What a run leaves behind for the report."""
+
+    trades: list[ReplayTrade]  # in the order in which they closed
+    open_positions: list[PositionRecord]
+    skipped_below_minimum: int  # entries below the minimum share of the planned risk
+    initial_cash: float
+    final_cash: float  # free cash, after the costs of the closed trades
+    settings: dict  # everything that shaped the run, ready for JSON
+    fingerprint: str  # SHA-256 over the candles of the run
+
+
+def load_candles(
+    start: datetime,
+    end: datetime,
+    *,
+    symbols: Sequence[str] = WATCHLIST,
+    params: TrendBreakoutConfig = TREND_BREAKOUT,
+    timeframe: Optional[str] = None,
+    directory: Path = HISTORY_DIR,
+) -> dict[str, pd.DataFrame]:
+    """The stored candles that ``run_replay`` needs from ``start`` up to ``end``.
+
+    Each pair of ``symbols`` and the regime pair, from its first stored candle on.
+    A pair with fewer than 1,000 candles before ``start`` is refused.
+    """
+    timeframe = timeframe or params.timeframe
+    frames = {}
+    for symbol in dict.fromkeys([*symbols, params.regime_symbol]):
+        frame = load_history(symbol, timeframe, end=end, directory=directory)
+        before = int((frame.index < start).sum())
+        if before < CRYPTO_DEFAULT_LIMIT:
+            raise HistoryDataError(
+                f"{symbol} {timeframe}: {before} candles before {start:%Y-%m-%d}, but "
+                f"{CRYPTO_DEFAULT_LIMIT} are needed; download the history from an earlier date"
+            )
+        frames[symbol] = frame
+    return frames
+
+
+def run_replay(
+    candles: Mapping[str, pd.DataFrame],
+    start: datetime,
+    end: datetime,
+    *,
+    symbols: Sequence[str] = WATCHLIST,
+    timeframe: Optional[str] = None,
+    cfg: Optional[StrategyConfig] = None,
+    params: TrendBreakoutConfig = TREND_BREAKOUT,
+    risk_config: Optional[RiskConfig] = None,
+    cost_per_fill: float = COST_PER_FILL,
+    initial_cash: Optional[float] = None,
+) -> ReplayResult:
+    """The trades the app would have made from ``start`` up to ``end``.
+
+    ``candles`` maps each pair to its raw candle frame, shaped as
+    ``load_history`` returns it, including the candles before ``start`` that the
+    indicators need; the regime pair is needed even when it is not traded.
+    ``timeframe`` is the strategy's unless given. The account lives in memory:
+    no file is written and nothing is printed.
+    """
+    if timeframe is not None:
+        params = replace(params, timeframe=timeframe)
+    cfg = cfg if cfg is not None else StrategyConfig()
+    if initial_cash is not None:
+        cfg = replace(cfg, initial_cash=initial_cash)
+    if risk_config is None:
+        risk_config = RiskConfig(min_planned_risk_share=MIN_PLANNED_RISK_SHARE)
+    # tz_convert raises for a time without a zone.
+    start, end = pd.Timestamp(start).tz_convert("UTC"), pd.Timestamp(end).tz_convert("UTC")
+    symbols = list(dict.fromkeys(symbols))
+
+    # Only the candle columns of a poll, and nothing that opens at or after the end.
+    frames = {
+        symbol: candles[symbol].loc[candles[symbol].index < end, _CANDLE].astype(float)
+        for symbol in dict.fromkeys([*symbols, params.regime_symbol])
+    }
+    regime = compute_btc_regime(frames[params.regime_symbol], params)
+    # copy() puts the columns of one type together again, which makes the
+    # slicing of every step several times faster.
+    signals = {
+        symbol: compute_trend_breakout_signals(frames[symbol], cfg, regime, params).copy()
+        for symbol in symbols
+    }
+    opening = {symbol: _as_it_opens(frame) for symbol, frame in signals.items()}
+    has_entry = {
+        symbol: (frame["long_entry"] | frame["short_entry"]).to_numpy(dtype=bool)
+        for symbol, frame in signals.items()
+    }
+
+    steps = pd.DatetimeIndex([], tz="UTC")
+    for frame in signals.values():
+        steps = steps.union(frame.index)
+    steps = steps[steps >= start]  # the frames already stop before the end
+    # Row of each step's candle in each pair's frame; -1 when the pair has none.
+    rows = {symbol: frame.index.get_indexer(steps) for symbol, frame in signals.items()}
+
+    moment = start.to_pydatetime()  # the simulated time; every step moves it
+    executor = TradeExecutor(cfg, storage_path=None, clock=lambda: moment)
+    risk_engine = RiskEngine(risk_config)
+    entries: dict[int, TradeRecord] = {}
+    trades: list[ReplayTrade] = []
+    skipped = 0
+
+    # The executor prints every trade and every moved stop.
+    with contextlib.redirect_stdout(io.StringIO()):
+        for step, opened_at in enumerate(steps):
+            # Only a held pair or one with an entry on the closed candle can act;
+            # for every other pair the cycle would just advance its candle marker.
+            data = {}
+            for symbol in symbols:
+                row = rows[symbol][step]
+                if row > 0 and (executor.portfolio.is_holding(symbol) or has_entry[symbol][row - 1]):
+                    data[symbol] = pd.concat([
+                        signals[symbol].iloc[max(0, row - CRYPTO_DEFAULT_LIMIT + 1):row],
+                        opening[symbol].iloc[row:row + 1],
+                    ])
+            if not data:
+                continue
+
+            moment = opened_at.to_pydatetime()
+            executed = evaluate_and_trade_all(
+                data,
+                executor,
+                risk_engine=risk_engine,
+                timeframe=params.timeframe,
+                freshness_by_symbol=dict.fromkeys(data, True),
+                trailing_stop=params,
+            )
+            for record in executed:
+                if record.side == "OPEN":
+                    entries[record.position_id] = record
+                    continue
+                trade = _closed_trade(entries.pop(record.position_id), record, cost_per_fill)
+                executor.portfolio.cash -= trade.cost
+                trades.append(trade)
+            skipped += sum(
+                RiskReason.BLOCK_RISK_BELOW_MINIMUM.value in decision.record.reasons
+                for decision in executor.last_decision_plan.decisions
+            )
+
+    return ReplayResult(
+        trades=sorted(trades, key=lambda trade: trade.exit_time),
+        open_positions=list(executor.portfolio.active_positions.values()),
+        skipped_below_minimum=skipped,
+        initial_cash=cfg.initial_cash,
+        final_cash=executor.portfolio.cash,
+        settings={
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "symbols": symbols,
+            "timeframe": params.timeframe,
+            "window_candles": CRYPTO_DEFAULT_LIMIT,
+            "initial_cash": cfg.initial_cash,
+            "cost_per_fill": cost_per_fill,
+            "strategy": cfg.to_dict(),
+            "breakout": {**asdict(params), "entry_priority": list(params.entry_priority)},
+            "risk": risk_config.to_dict(),
+        },
+        fingerprint=_fingerprint(frames),
+    )
+
+
+def _as_it_opens(signals: pd.DataFrame) -> pd.DataFrame:
+    """Each candle as a poll sees it the moment it opens: its opening price only."""
+    opening = signals.copy()
+    for name in opening.columns:
+        if name in _PRICES:
+            opening[name] = signals["open"]
+        elif opening[name].dtype == bool:
+            opening[name] = False
+        else:
+            opening[name] = np.nan
+    return opening.copy()
+
+
+def _closed_trade(entry: TradeRecord, exit_: TradeRecord, cost_per_fill: float) -> ReplayTrade:
+    return ReplayTrade(
+        symbol=exit_.symbol,
+        side=exit_.position_side,
+        amount=exit_.amount,
+        entry_time=datetime.fromisoformat(entry.timestamp),
+        entry_price=entry.price,
+        first_stop=entry.stop_loss_price,
+        exit_time=datetime.fromisoformat(exit_.timestamp),
+        exit_price=exit_.price,
+        cost=cost_per_fill * exit_.amount * (entry.price + exit_.price),
+    )
+
+
+def _fingerprint(frames: Mapping[str, pd.DataFrame]) -> str:
+    """SHA-256 over the candles of the run, pair by pair in the order of their names."""
+    digest = hashlib.sha256()
+    for symbol in sorted(frames):
+        frame = frames[symbol]
+        digest.update(f"{symbol}\n{len(frame)}\n".encode("ascii"))
+        digest.update(frame.index.as_unit("ms").asi8.astype("<i8").tobytes())
+        digest.update(frame.to_numpy(dtype="<f8").tobytes())
+    return digest.hexdigest()
