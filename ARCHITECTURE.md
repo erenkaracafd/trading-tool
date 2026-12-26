@@ -576,9 +576,11 @@ trading-tool/
 │   │   ├── bootstrap.py          # build_application_market_data_service (2A8B)
 │   │   ├── validation.py         # strict daily OHLCV validation (Gate A)
 │   │   ├── freshness.py, diagnostics.py  # candle freshness and provider health
+│   │   ├── history.py            # local candle history for the replay (CSV + manifest)
 │   │   ├── smoke_test_twelve_data.py, smoke_test_yahoo_finance.py  # live checks
 │   │   └── providers/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
+│   │       ├── ccxt_history.py   # paged download of closed candles for history.py
 │   │       ├── twelve_data.py    # TwelveDataProvider (daily equity)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A1: offline schemas, provider contract, mock
