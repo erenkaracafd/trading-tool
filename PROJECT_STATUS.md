@@ -1,24 +1,24 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `355f344` (PR #188, merged 2026-12-27; M3-1, the state
-folder), merged into the branch of #183.
-**Evidence used:** current code and tests, merged history through PR #188, GitHub issue #183 and
-the GitHub run of `main` at `355f344`.
+**Reviewed merged base:** `main` at `dfb453c` (PR #189, merged 2026-12-27; M2-1, the versions as
+data).
+**Evidence used:** current code and tests, merged history through PR #189, GitHub issue #187, the
+GitHub run of `main` at `dfb453c` and the official round-1 run of #187.
 
 | Area | State |
 |------|-------|
 | Phase 2D risk engine | Final-closed (#114 / PR #115) |
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
-| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 delivered (#183: versions V1 to V4 as data, round 1 not run yet); M3-1 and M3-4 delivered (#184, #185) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); round 1 of the versions NOT KEEP, round 2 next (M2-2, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M3-1 and M3-4 delivered (#184, #185) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M2-2 (#187), round 1: the official run of V1 to V4 with
-`python -m trade_tool.replay --round-1`.
+**Next step:** M2-3, round 2 (V5 and V6 on the best version of round 1, V4), which DEC-1 allows
+because V4 has a profit factor of at least 1.15 before costs in 2021 to 2024.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -26,9 +26,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `355f344` (PR #188), the code base of #183
-  ([GitHub run 52016449030](https://github.com/erenkaracafd/trading-tool/actions/runs/52016449030)):
-  **2,643 passed**. The full-suite evidence for #183 is the run on its pull request's head
+- Full suite on `main` at `dfb453c` (PR #189), the code base of #187
+  ([GitHub run 52017297817](https://github.com/erenkaracafd/trading-tool/actions/runs/52017297817)):
+  **2,700 passed**. The full-suite evidence for #187 is the run on its pull request's head
   commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
@@ -217,6 +217,18 @@ Groundwork for round 1 of DEC-1. No version has run on real candles.
   KEEP or NOT KEEP, followed by ADOPT, ROUND 2 or RETIRE. It reads the 1H and the 4H history.
 - Every report now says how many first stops lie on the lower and on the upper limit of their
   distance (0.5% and 8% of the entry price), as information only.
+
+## M2-2: round 1 (#187)
+
+The official run of round 1 of DEC-1 (V1 to V4), made on `dfb453c`.
+
+- Outcome: **NOT KEEP**. The best version is V4 (4H candles with wider stops), the only one that
+  meets all KEEP limits in 2021-2024: profit factor 1.353 after costs, average R +0.194, maximum
+  drawdown 12.52%. In the later period (2025-01-01 to 2026-11-30), used once for V4, it misses the
+  profit factor (0.902) and the average R (-0.034).
+- DEC-1 leads to round 2 (M2-3): V4 has a profit factor of 1.426 before costs in 2021-2024.
+- The figures of all four versions, the commands that repeat the run and the limits of the method
+  are in [docs/CRYPTO_STRATEGY_ROUNDS.md](docs/CRYPTO_STRATEGY_ROUNDS.md).
 
 ## M3-1: state folder (#184)
 
