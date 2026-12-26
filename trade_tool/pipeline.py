@@ -474,8 +474,7 @@ def evaluate_and_trade_symbol(
     if sl_tp_trade is not None:
         # SL/TP consumed this candle: mark it before returning so the same
         # confirmed candle cannot immediately re-open the symbol.
-        executor.last_processed_ts[symbol] = confirmed_ts
-        executor._save()
+        executor.mark_processed(symbol, confirmed_ts)
         return sl_tp_trade
 
     if confirmed_ts == executor.last_processed_ts.get(symbol):
@@ -523,8 +522,7 @@ def evaluate_and_trade_symbol(
         # persist nothing (open_position/close_position only saved on success).
         return None
 
-    executor.last_processed_ts[symbol] = confirmed_ts
-    executor._save()
+    executor.mark_processed(symbol, confirmed_ts)
     return executed
 
 
@@ -671,8 +669,7 @@ def evaluate_and_trade_all(
                 symbol, cand.signal_price, live_row
             )
             if sl_tp_trade is not None:
-                executor.last_processed_ts[symbol] = confirmed_ts
-                executor._save()
+                executor.mark_processed(symbol, confirmed_ts)
                 executed.append(sl_tp_trade)
                 live_prices[symbol] = float(get_live_row(df)["close"])
                 reconciled_rec = DecisionRecord(
@@ -731,8 +728,7 @@ def evaluate_and_trade_all(
                 sentiment_score=cand.sentiment_score,
             )
             if trade is not None:
-                executor.last_processed_ts[symbol] = confirmed_ts
-                executor._save()
+                executor.mark_processed(symbol, confirmed_ts)
                 executed.append(trade)
                 live_prices[symbol] = float(get_live_row(df)["close"])
                 reconciled_rec = DecisionRecord(
@@ -761,8 +757,7 @@ def evaluate_and_trade_all(
                     )
                 )
             else:
-                executor.last_processed_ts[symbol] = confirmed_ts
-                executor._save()
+                executor.mark_processed(symbol, confirmed_ts)
                 reconciled_rec = DecisionRecord(
                     decision_id=decision.record.decision_id,
                     timestamp=decision.record.timestamp,
@@ -807,8 +802,7 @@ def evaluate_and_trade_all(
                 )
 
                 if trade is not None:
-                    executor.last_processed_ts[symbol] = confirmed_ts
-                    executor._save()
+                    executor.mark_processed(symbol, confirmed_ts)
                     executed.append(trade)
                     live_prices[symbol] = float(get_live_row(df)["close"])
                     runtime_risk_res = (
@@ -883,8 +877,7 @@ def evaluate_and_trade_all(
                         _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol)
                         or held_under_stop_check(symbol)
                     ):
-                        executor.last_processed_ts[symbol] = confirmed_ts
-                        executor._save()
+                        executor.mark_processed(symbol, confirmed_ts)
             else:
                 reconciled_decisions.append(decision)
                 is_retry = is_decision_attempt_retryable(decision.record.reasons)
@@ -902,8 +895,7 @@ def evaluate_and_trade_all(
                     _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol)
                     or held_under_stop_check(symbol)
                 ):
-                    executor.last_processed_ts[symbol] = confirmed_ts
-                    executor._save()
+                    executor.mark_processed(symbol, confirmed_ts)
 
 
     # 4. Advance confirmed candles for neutral/hold symbols without actionable candidates
@@ -928,8 +920,7 @@ def evaluate_and_trade_all(
             enable_sentiment_filter=executor.cfg.enable_sentiment_filter,
         )
         if not _is_retryable(status, None, symbol=symbol):
-            executor.last_processed_ts[symbol] = confirmed_ts
-            executor._save()
+            executor.mark_processed(symbol, confirmed_ts)
 
     # 5. Build final reconciled immutable DecisionPlan
     final_plan = DecisionPlan(
