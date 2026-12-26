@@ -5,8 +5,9 @@ time of the next candle, and that candle's opening price is the live price. A
 step belongs to the run when its time lies in ``start <= time < end``.
 
 Signals, ranking, sizing, stops and exits are the app's own code. The replay
-adds no trading rule: it cuts the candles to what was known at the step, books
-the cost of each closed trade and collects what a report needs.
+adds no trading rule: it cuts the candles to what was known at the step, takes
+the cost of each trade from the cash the moment it closes and collects what a
+report needs.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import io
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -159,7 +160,7 @@ def run_replay(
     rows = {symbol: frame.index.get_indexer(steps) for symbol, frame in signals.items()}
 
     moment = start.to_pydatetime()  # the simulated time; every step moves it
-    executor = TradeExecutor(cfg, storage_path=None, clock=lambda: moment)
+    executor = _ReplayExecutor(cfg, clock=lambda: moment, cost_per_fill=cost_per_fill)
     risk_engine = RiskEngine(risk_config)
     entries: dict[int, TradeRecord] = {}
     trades: list[ReplayTrade] = []
@@ -194,9 +195,7 @@ def run_replay(
                 if record.side == "OPEN":
                     entries[record.position_id] = record
                     continue
-                trade = _closed_trade(entries.pop(record.position_id), record, cost_per_fill)
-                executor.portfolio.cash -= trade.cost
-                trades.append(trade)
+                trades.append(_closed_trade(entries.pop(record.position_id), record, cost_per_fill))
             skipped += sum(
                 RiskReason.BLOCK_RISK_BELOW_MINIMUM.value in decision.record.reasons
                 for decision in executor.last_decision_plan.decisions
@@ -255,6 +254,31 @@ def _as_it_opens(signals: pd.DataFrame) -> pd.DataFrame:
     return opening.copy()
 
 
+def _cost(exit_: TradeRecord, cost_per_fill: float) -> float:
+    """The cost of the entry and the exit fill of a closed trade."""
+    return cost_per_fill * exit_.amount * (exit_.entry_price + exit_.price)
+
+
+class _ReplayExecutor(TradeExecutor):
+    """The app's executor, in memory, that pays the cost of a trade as it closes.
+
+    Every close goes through ``_close_position_locked``, be it a stop that a
+    closed candle reached or one at the live price. The cost comes off right
+    after the exit released the money, so a position that opens later in the
+    same cycle is sized from what is left.
+    """
+
+    def __init__(self, cfg: StrategyConfig, *, clock: Callable[[], datetime], cost_per_fill: float):
+        super().__init__(cfg, storage_path=None, clock=clock)
+        self._cost_per_fill = cost_per_fill
+
+    def _close_position_locked(self, *args, **kwargs) -> Optional[TradeRecord]:
+        trade = super()._close_position_locked(*args, **kwargs)
+        if trade is not None:
+            self.portfolio.cash -= _cost(trade, self._cost_per_fill)
+        return trade
+
+
 def _closed_trade(entry: TradeRecord, exit_: TradeRecord, cost_per_fill: float) -> ReplayTrade:
     return ReplayTrade(
         symbol=exit_.symbol,
@@ -265,7 +289,7 @@ def _closed_trade(entry: TradeRecord, exit_: TradeRecord, cost_per_fill: float) 
         first_stop=entry.stop_loss_price,
         exit_time=datetime.fromisoformat(exit_.timestamp),
         exit_price=exit_.price,
-        cost=cost_per_fill * exit_.amount * (entry.price + exit_.price),
+        cost=_cost(exit_, cost_per_fill),
     )
 
 

@@ -27,7 +27,7 @@ from trade_tool.replay.runner import load_candles, run_replay
 from trade_tool.risk import RiskConfig
 from trade_tool.signals import TREND_BREAKOUT_STRATEGY_ID, compute_btc_regime
 
-BTC, ETH, SOL = "BTC/USDT", "ETH/USDT", "SOL/USDT"
+BTC, ETH, SOL, XRP = "BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT"
 PRICES = ["open", "high", "low", "close"]
 
 # In the prepared frame the volume of a candle says which signal it carries.
@@ -159,6 +159,38 @@ def test_the_next_position_is_sized_from_what_the_costs_left(prepared):
     # The LONG made 2.5; its costs at 1% are 2.525, which leaves 999.975 and not 1,002.5.
     assert amounts[0.0] == pytest.approx(1.2531)
     assert amounts[0.01] == pytest.approx(1.2499)
+
+
+def _a_full_account_that_turns_over() -> dict:
+    """BTC and ETH use up the cash at 10:00. At 11:00 the closed candle has reached
+    BTC's stop and SOL signals. At 13:00 the opening price is beyond SOL's stop. XRP
+    signals for 12:00 and for 13:00. Every stop is 4 under the entry at 800."""
+    long = (800.0,) * 4 + (LONG,)
+    return {
+        BTC: _candles({9: long, 10: (800.0, 800.0, 796.0, 800.0)}, last=13, price=800.0),
+        ETH: _candles({9: long}, last=13, price=800.0),
+        SOL: _candles({10: long, 13: (790.0,) * 4}, last=13, price=800.0),
+        XRP: _candles({11: long, 12: long}, last=13, price=800.0),
+    }
+
+
+def test_the_costs_leave_the_cash_before_the_same_step_opens_a_position(prepared):
+    # At leverage 1.5 the 1.25 BTC take two thirds of the 1,000 and 0.625 ETH the rest.
+    result = run_replay(_a_full_account_that_turns_over(), _at(10), _at(14), symbols=[BTC, ETH, SOL, XRP])
+
+    btc, sol = result.trades
+    assert (btc.symbol, btc.exit_time, btc.exit_price) == (BTC, _at(10, 59, 59), 796.0)
+    assert btc.cost == pytest.approx(0.0008 * 1.25 * (800 + 796))  # 1.596
+    # SOL gets what is left in that step: 666.67 - 5 - 1.596 = 660.07, which buys
+    # 660.07 x 1.5 / 800 = 1.2376. Without the costs it would be 1.2406.
+    assert (sol.symbol, sol.amount) == (SOL, pytest.approx(1.2376))
+    assert (sol.exit_time, sol.exit_price) == (_at(13), 790.0)  # closed at the live price
+    assert sol.cost == pytest.approx(0.0008 * 1.2376 * (800 + 790))  # 1.574
+    assert result.skipped_below_minimum == 1  # XRP at 12:00: 0.017 of cash is left
+    # XRP opens at 13:00 with 0.017 + 660.053 - 12.376 - 1.574 = 646.12.
+    assert [position.symbol for position in result.open_positions] == [ETH, XRP]
+    assert result.open_positions[1].amount == pytest.approx(1.2114)
+    assert result.final_cash == pytest.approx(646.1204 - 1.2114 * 800 / 1.5, abs=1e-4)
 
 
 def test_only_the_opening_price_of_the_unfinished_candle_reaches_the_cycle(monkeypatch):
