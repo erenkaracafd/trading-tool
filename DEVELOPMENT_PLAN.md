@@ -47,7 +47,7 @@ from entry to the first stop.
 | How many trades? | 1,945 closed, about 54 a month |
 | How long do 60 closed trades take? | 22 to 51 days when the app runs all the time |
 | Does the strategy earn money? | Profit factor 1.09 before costs, 0.92 after costs. DEC-1 asks for 1.15 after costs |
-| And on one account without restarts, as DEC-1 measures it? | 2024: 1.053 before and 0.897 after costs, worst drawdown 50%. 2025 to now: 1.007, 0.852 and 73%. The drawdowns belong to 1% risk; DEC-1 now sets 0.5% |
+| And with the quarters joined into one account by calculation? | 2024: 1.053 before and 0.897 after costs, worst drawdown 50%. 2025 to now: 1.007, 0.852 and 73%. The drawdowns belong to 1% risk; DEC-1 now sets 0.5% |
 | What does one trade bring on average? | +0.05 R before costs, -0.03 R after. Costs take 0.08 R |
 | Is it stable? | Net profit factor per quarter from 0.46 to 1.42, above 1.0 in 5 of 12 quarters |
 | What would the old 60-trade test have said? | Of all 60-trade windows, 27% end in PASS, 7% in NOT PASSED and 66% in EMERGENCY STOP |
@@ -56,15 +56,17 @@ from entry to the first stop.
 A second script that shares no code with the app (own indicators, no shared cash limit) gave
 2,829 trades and a net profit factor of 0.98.
 
-These are planning estimates. The scripts are not reviewed and not in the repository. Unless
-the table says otherwise, the account starts again with $1,000 every quarter. Stops fill exactly
-at the stop price, and short positions pay no funding. M1 replaces the estimate with a tested
-tool.
+These are planning estimates. The scripts are not reviewed and not in the repository. Unless the
+table says otherwise, the account starts again with $1,000 every quarter. Stops fill exactly at
+the stop price, and short positions pay no funding. The script also entered at half past the hour,
+which DEC-2 has ruled out since; most of the difference to the tested tool comes from this. M1 has
+replaced the estimate: [the evidence report](docs/CRYPTO_1H_REPLAY_EVIDENCE.md) holds the figures
+that count.
 
 What follows:
 
-1. **History first.** The current rules show no edge after costs. A tested replay (M1) has to
-   confirm or correct this before more is built on the strategy.
+1. **History first.** The estimate showed no edge after costs. The tested replay (M1) confirmed
+   this on 2026-12-26: the outcome under DEC-1 is CHANGE, so the versions of M2 come next.
 2. **The strategy question comes before the paper-run tools.** They are only worth building for
    a strategy that has passed DEC-1, so the strategy rounds (M2) come before the paper run (M3).
 3. **The paper run gets a different job.** Sixty trades cannot tell a good strategy from a
@@ -128,9 +130,9 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Done ([PR #169](https://github.com/erenkaracafd/trading-tool/pull/169)) |
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Done ([PR #171](https://github.com/erenkaracafd/trading-tool/pull/171)) |
 | 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Done ([PR #173](https://github.com/erenkaracafd/trading-tool/pull/173)) |
-| 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Done ([PR #175](https://github.com/erenkaracafd/trading-tool/pull/175)) |
+| 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Done ([PR #175](https://github.com/erenkaracafd/trading-tool/pull/175), corrected in [PR #180](https://github.com/erenkaracafd/trading-tool/pull/180)) |
 | 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Done ([PR #177](https://github.com/erenkaracafd/trading-tool/pull/177)) |
-| 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Ready |
+| 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Done ([PR #181](https://github.com/erenkaracafd/trading-tool/pull/181)) |
 | 11 | M2-1 | Versions as data | M | medium | M1-8 | Outline |
 | 12 | M2-2 | Round 1: V1 to V4 | S | medium | M2-1 | Outline |
 | 13 | M2-3 | Round 2: V5 and V6 | M | medium | M2-2 | Outline |
@@ -626,10 +628,10 @@ changes 9 of 63.
 - Inputs: period, pairs, timeframe, strategy and risk settings, cost per fill, starting cash. The
   defaults are the app's own values. They include the 35% rule of DEC-4, which a plain
   `RiskConfig` leaves off.
-- One continuous account from start to end. Take both costs of a trade from the account right
-  after the cycle in which it closed, so that later positions are sized from the money that is
-  left. Taking the entry cost at once can push the free cash below zero, which the risk engine
-  refuses.
+- One continuous account from start to end. Take both costs of a trade from the account the moment
+  it closes, before anything else is opened, so that the next positions are sized from the money
+  that is left. Taken with the entry, or only after the cycle, they can push the free cash below
+  zero, which the risk engine refuses.
 - Return everything the report needs, because M1-7 does not change the runner: each closed trade
   with pair, side, amount, times and prices of entry and exit, first stop and cost; the positions
   still open at the end; how many entries DEC-4 skipped; the cash at the start and at the end; the
@@ -719,10 +721,11 @@ to now, the same trades have a profit factor of 0.85 in dollars and 0.92 in R. D
 - The stored candles have to start on 2020-10-01 and reach the end of the last full month. The
   fingerprint covers every candle that a run gets, also those before the period.
 - First check the tool against the estimate in section 1, on one account: call the runner of M1-6
-  for 2024 with the old settings, 1% risk and no smallest position. Small differences are
-  expected, because entries now use the live price, a stop that the opening price has jumped over
-  fills there, and the BTC regime comes from the last 1,000 candles. Explain a profit factor that
-  differs by more than 0.05 before the next step.
+  for 2024 with the old settings, 1% risk and no smallest position. Differences are expected,
+  because an entry is now refused later than ten minutes after the close, entries use the live
+  price, a stop that the opening price has jumped over fills there, the BTC regime comes from the
+  last 1,000 candles, and the costs leave the account when a trade closes. Explain a profit factor
+  that differs by more than 0.05 before the next step.
 - Run `--evidence` with the app's own rules, including M1-3 to M1-5. From this first run on, no
   limit in DEC-1 changes any more.
 - Write `docs/CRYPTO_1H_REPLAY_EVIDENCE.md`: command, commit, fingerprint, both results, the check
