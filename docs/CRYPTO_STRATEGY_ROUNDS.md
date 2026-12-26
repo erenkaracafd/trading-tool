@@ -37,6 +37,15 @@ V1's average R after costs is +0.06993: it shows as +0.070 and is below the limi
 
 The row of the present rules comes from [the evidence report](CRYPTO_1H_REPLAY_EVIDENCE.md), which ran them on the same 1-hour candles.
 
+**The best version in the later period**, 2025-01-01 to 2026-11-30:
+
+| Version | Candles | Closed trades | Profit factor before costs | Profit factor | Average R before costs | Average R | Maximum drawdown | All limits |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| KEEP limit | - | at least 200 (1h), 150 (4h) | - | at least 1.15 | - | at least +0.07 | at most 25% | - |
+| V4, later period | 4h | 338 (met) | 0.964 | 0.902 (missed) | -0.000 | -0.034 (missed) | 16.87% (met) | missed |
+
+Closed trades of the two periods together: 1104. KEEP needs at least 500: met.
+
 What the figures mean:
 
 - **Profit factor:** all gains added up, divided by all losses added up. Above 1 the run made money.
