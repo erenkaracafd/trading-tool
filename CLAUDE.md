@@ -53,6 +53,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## Secrets and environment
 
 - `TWELVE_DATA_API_KEY`: needed for the app's equity features; Yahoo is selected only explicitly (by its smoke test). `CRYPTOPANIC_API_TOKEN`: optional news headlines.
+- `TRADE_TOOL_STATE_DIR` (optional, not a secret): the folder of a paper run, where the CLI and the dashboard keep `trades.json`, its lock file and `decision_audit.jsonl`. The folder has to exist, the app does not create it; not set or empty, these stay where they were before.
 - Code reads process environment variables only; nothing loads `.env`. Never commit secrets (`.env`, `.streamlit/secrets.toml` are gitignored).
 
 ## Critical files

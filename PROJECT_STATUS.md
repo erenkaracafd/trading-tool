@@ -12,7 +12,7 @@ issues on 2026-12-26, and the official replay run of #162.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)) |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179 ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M3-1 delivered (#184) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
@@ -199,6 +199,24 @@ The first official replay run of the current rules, made on `650085a`.
   method are in [docs/CRYPTO_1H_REPLAY_EVIDENCE.md](docs/CRYPTO_1H_REPLAY_EVIDENCE.md).
 - From this run on, no limit of DEC-1 changes. CHANGE means that the versions V1 to V6 are tried
   (M2).
+
+## M3-1: state folder (#184)
+
+A paper run can keep its ledger outside the code folder, so that it goes on while the code is
+being developed.
+
+- With `TRADE_TOOL_STATE_DIR` set, the CLI and the dashboard keep `trades.json`, its lock file
+  and the decision audit (`decision_audit.jsonl` and its own lock file) in that folder. Not set
+  or empty, everything stays as before: `trades.json` in the working directory and the audit
+  under `storage/`.
+- A folder that does not exist, or a path that is a file, stops the CLI with exit code 2 and the
+  dashboard with an error on the page, before the ledger is opened and before anything is
+  fetched. The app does not create the folder, so a typing error cannot start an empty ledger.
+  CLI modes that open no ledger (the equity modes and the unified daily scan) do not check it.
+- `config.py` reads the variable once, when it is imported, so it has to be set before the app
+  starts. The test suite removes it before it imports the app.
+- Not moved: `watchlist.json`, the candle history and the replay reports under `storage/`. The
+  tracked `trades.json` is unchanged.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
