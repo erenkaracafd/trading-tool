@@ -129,7 +129,7 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Done ([PR #171](https://github.com/erenkaracafd/trading-tool/pull/171)) |
 | 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Done ([PR #173](https://github.com/erenkaracafd/trading-tool/pull/173)) |
 | 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Done ([PR #175](https://github.com/erenkaracafd/trading-tool/pull/175)) |
-| 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Ready |
+| 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Done ([PR #177](https://github.com/erenkaracafd/trading-tool/pull/177)) |
 | 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Ready |
 | 11 | M2-1 | Versions as data | M | medium | M1-8 | Outline |
 | 12 | M2-2 | Round 1: V1 to V4 | S | medium | M2-1 | Outline |
@@ -716,13 +716,23 @@ to now, the same trades have a profit factor of 0.85 in dollars and 0.92 in R. D
 
 **Do.**
 
+- The stored candles have to start on 2020-10-01 and reach the end of the last full month. The
+  fingerprint covers every candle that a run gets, also those before the period.
+- First check the tool against the estimate in section 1, on one account: call the runner of M1-6
+  for 2024 with the old settings, 1% risk and no smallest position. Small differences are
+  expected, because entries now use the live price, a stop that the opening price has jumped over
+  fills there, and the BTC regime comes from the last 1,000 candles. Explain a profit factor that
+  differs by more than 0.05 before the next step.
 - Run `--evidence` with the app's own rules, including M1-3 to M1-5. From this first run on, no
   limit in DEC-1 changes any more.
-- Write `docs/CRYPTO_1H_REPLAY_EVIDENCE.md`: command, commit, fingerprint, both results, the
-  limits of the method, and the outcome under DEC-1.
-- Check the tool against the estimate in section 1: call the runner of M1-6 once for 2024 to today
-  with the old settings, 1% risk and no smallest position. Explain a large difference before
-  publishing.
+- Write `docs/CRYPTO_1H_REPLAY_EVIDENCE.md`: command, commit, fingerprint, both results, the check
+  of the tool, the limits of the method, the outcome under DEC-1 and what follows from it. The
+  limits of the method include: the way of the price inside a candle is unknown, there is no
+  slippage beyond the cost, funding is only estimated, the app is taken to run all the time, the
+  eight pairs are those of today, and the limits of DEC-1 were set after the estimate for 2024 to
+  2026 was known.
+- After the official run, repeat the check of the tool for 2025-01-01 to 2026-12-25, the later
+  part of the estimate.
 
 **Files.** `docs/CRYPTO_1H_REPLAY_EVIDENCE.md` (new), `PROJECT_STATUS.md`.
 
