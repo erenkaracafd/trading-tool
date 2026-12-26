@@ -178,6 +178,11 @@ def test_other_timeframes_older_data_and_repeated_cycles_change_nothing():
     four_hours = _frame((100.0, 101.0, 90.0, 100.0), lead=2, live=104.0, timeframe="4h")
     _cycle(executor, _utc(12, 2), four_hours, timeframe="4h")
     assert state() == checked
+    # A 15m chart: its closed candles after 11:00, newer than the processed one, lie under
+    # the stop, the 11:45 one far under it.
+    quarters = _frame((100.0, 101.0, 90.0, 100.0), lead=47, live=104.0, timeframe="15min")
+    _cycle(executor, _utc(12, 2), quarters, timeframe="15m")
+    assert state() == checked
     _cycle(executor, _utc(12, 3), _frame(ENTRY_CANDLE, live=104.0))  # data that ends an hour earlier
     assert state() == checked
     _cycle(executor, _utc(12, 4), frame)
