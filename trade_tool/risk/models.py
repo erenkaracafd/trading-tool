@@ -49,6 +49,7 @@ class RiskReason(str, Enum):
     BLOCK_INVALID_STEP_SIZE = "BLOCK_INVALID_STEP_SIZE"
     BLOCK_INVALID_MIN_NOTIONAL = "BLOCK_INVALID_MIN_NOTIONAL"
     BLOCK_INVALID_MAX_ALLOCATION = "BLOCK_INVALID_MAX_ALLOCATION"
+    BLOCK_RISK_BELOW_MINIMUM = "BLOCK_RISK_BELOW_MINIMUM"
 
 
 def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) -> bool:
@@ -61,6 +62,8 @@ def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) ->
     Terminal conditions (invalid price, invalid ATR, invalid side, R:R too low,
     stop out of bounds, lot size 0, min notional, unsupported asset class, invalid overrides)
     cannot change on the same closed candle and fail closed as non-retryable.
+    An entry left too small (below the minimum share of the planned risk) is
+    skipped for good on that candle, although cash may free up later.
     """
     terminal_reasons = {
         RiskReason.BLOCK_INVALID_PRICE.value,
@@ -76,6 +79,7 @@ def is_risk_reason_retryable(reasons: tuple[str, ...] | list[str] | set[str]) ->
         RiskReason.BLOCK_INVALID_STEP_SIZE.value,
         RiskReason.BLOCK_INVALID_MIN_NOTIONAL.value,
         RiskReason.BLOCK_INVALID_MAX_ALLOCATION.value,
+        RiskReason.BLOCK_RISK_BELOW_MINIMUM.value,
     }
     dynamic_reasons = {
         RiskReason.BLOCK_INSUFFICIENT_CASH.value,

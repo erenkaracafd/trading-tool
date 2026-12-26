@@ -34,7 +34,7 @@ def _validate_non_negative_finite(name: str, val: object) -> None:
 class RiskConfig:
     """Immutable, strictly validated configuration for deterministic risk budgeting and position sizing."""
     # Trade-level risk parameters
-    max_risk_per_trade_pct: float = 1.0       # Max portfolio equity risked on a single trade (%)
+    max_risk_per_trade_pct: float = 0.5       # Max portfolio equity risked on a single trade (%)
     atr_stop_multiplier: float = 2.0          # Multiplier on ATR to set stop-loss distance
     # Take-profit distance = stop_distance * multiplier. None = no fixed
     # take-profit (Phase 1 default: positions exit by stop / trailing stop).
@@ -55,6 +55,11 @@ class RiskConfig:
     min_notional_equity: float = 1.0          # Minimum notional order value for equity ($)
     default_crypto_step_size: float = 0.0001  # Default quantity precision step size for crypto
     default_equity_step_size: float = 1.0     # Default integer share step size for equity
+
+    # Smallest share of max_risk_per_trade_pct an entry may still risk after
+    # cash and the portfolio limits reduced it; a smaller one is blocked.
+    # None = off. Written to a record only when set, so older records load as off.
+    min_planned_risk_share: Optional[float] = None
 
     def __post_init__(self) -> None:
         _validate_positive_finite("max_risk_per_trade_pct", self.max_risk_per_trade_pct)
@@ -85,6 +90,11 @@ class RiskConfig:
         _validate_positive_finite("default_crypto_step_size", self.default_crypto_step_size)
         _validate_positive_finite("default_equity_step_size", self.default_equity_step_size)
 
+        if self.min_planned_risk_share is not None:
+            _validate_positive_finite("min_planned_risk_share", self.min_planned_risk_share)
+            if self.min_planned_risk_share > 1.0:
+                raise ValueError(f"min_planned_risk_share must be at most 1.0, got {self.min_planned_risk_share!r}")
+
     @property
     def margin_leverage(self) -> float:
         """Isolated-margin leverage for new crypto positions: ``margin = notional / leverage``.
@@ -114,6 +124,11 @@ class RiskConfig:
             "min_notional_equity": self.min_notional_equity,
             "default_crypto_step_size": self.default_crypto_step_size,
             "default_equity_step_size": self.default_equity_step_size,
+            **(
+                {"min_planned_risk_share": self.min_planned_risk_share}
+                if self.min_planned_risk_share is not None
+                else {}
+            ),
         }
 
     @classmethod
@@ -121,7 +136,8 @@ class RiskConfig:
         """Strictly deserialize and validate risk configuration from a dictionary.
 
         Rejects missing keys, unknown keys, bool numeric coercion, non-finite floats,
-        and invalid bounds. Never silently inserts defaults.
+        and invalid bounds. Never silently inserts defaults; the one optional key,
+        ``min_planned_risk_share``, is read as off when a record does not have it.
         """
         if not isinstance(data, (dict, Mapping)):
             raise ValueError(f"Expected mapping for RiskConfig, got {type(data).__name__}")
@@ -144,7 +160,7 @@ class RiskConfig:
             "default_equity_step_size",
         })
 
-        extra_keys = set(data.keys()) - schema_keys
+        extra_keys = set(data.keys()) - schema_keys - {"min_planned_risk_share"}
         if extra_keys:
             raise ValueError(f"Unknown keys in RiskConfig payload: {sorted(extra_keys)}")
 
@@ -182,4 +198,9 @@ class RiskConfig:
             min_notional_equity=_get_float("min_notional_equity"),
             default_crypto_step_size=_get_float("default_crypto_step_size"),
             default_equity_step_size=_get_float("default_equity_step_size"),
+            min_planned_risk_share=(
+                _get_optional_float("min_planned_risk_share")
+                if "min_planned_risk_share" in data
+                else None
+            ),
         )

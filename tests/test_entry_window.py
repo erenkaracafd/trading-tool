@@ -78,7 +78,7 @@ def _reasons(executor: TradeExecutor) -> list:
 def test_an_entry_is_booked_at_the_live_price(side, live, first_stop):
     executor = _executor(_Clock(_utc(10, 1)))
     # A margin cap, so that the amount depends on the price it is computed from.
-    config = RiskConfig(max_allocation_per_trade=100.0)
+    config = RiskConfig(max_risk_per_trade_pct=1.0, max_allocation_per_trade=100.0)
 
     [trade] = _run(executor, _frame(side, live), risk_engine=RiskEngine(config))
 

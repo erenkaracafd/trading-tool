@@ -224,7 +224,7 @@ def test_leveraged_pnl_accrues_on_notional():
 
 
 def test_default_engine_funds_crypto_notional_with_margin_leverage():
-    engine = RiskEngine()
+    engine = RiskEngine(RiskConfig(max_risk_per_trade_pct=1.0))
     res = engine.evaluate_entry(
         symbol="BTC/USDT", side="LONG", entry_price=50000.0, atr=1000.0,
         portfolio=Portfolio(cash=10000.0), starting_day_equity=10000.0,
@@ -325,14 +325,14 @@ def _breakout_frame(side: str = "LONG", *, dist: float = 0.5, price: float = 100
     )
 
 
-def _entry_plan(data):
+def _entry_plan(data, risk_config=None):
     portfolio = Portfolio(cash=1000.0, active_positions={})
     candidates = tuple(
         dataclasses.replace(c, market_data_fresh=True)
         for c in DecisionEngine.extract_candidates(data, portfolio)
     )
     return DecisionEngine.plan_decisions(
-        candidates, portfolio, cfg=StrategyConfig(), risk_engine=RiskEngine(RiskConfig()),
+        candidates, portfolio, cfg=StrategyConfig(), risk_engine=RiskEngine(risk_config or RiskConfig()),
         current_prices={sym: float(df["close"].iloc[-1]) for sym, df in data.items()},
         starting_day_equity=1000.0,
     )
@@ -346,7 +346,7 @@ def test_freshest_breakout_gets_capacity_first(side):
         "LINK/USDT": _breakout_frame(side, dist=0.2),
         "SOL/USDT": _breakout_frame(side, dist=0.9, volume=5000.0),
     }
-    plan = _entry_plan(data)
+    plan = _entry_plan(data, RiskConfig(max_risk_per_trade_pct=1.0))
 
     # Every entry wants 100% of equity in notional; the gross cap has room for 150%
     assert [(d.candidate.symbol, d.approved) for d in plan.decisions] == [

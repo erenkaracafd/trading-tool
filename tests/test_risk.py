@@ -28,7 +28,7 @@ class TestRiskConfigValidation:
 
     def test_default_valid_config(self):
         cfg = RiskConfig()
-        assert cfg.max_risk_per_trade_pct == 1.0
+        assert cfg.max_risk_per_trade_pct == 0.5
         assert cfg.atr_stop_multiplier == 2.0
         assert cfg.take_profit_risk_multiplier is None
         assert cfg.min_stop_distance_pct == 0.5
@@ -855,7 +855,7 @@ class TestRiskEngine:
     def test_evaluate_entry_equity_integer_shares_quantization(self):
         from trade_tool.risk.engine import RiskEngine
 
-        engine = RiskEngine()
+        engine = RiskEngine(RiskConfig(max_risk_per_trade_pct=1.0))
         port = Portfolio(cash=10000.0, active_positions={})
         res = engine.evaluate_entry(
             symbol="AAPL",

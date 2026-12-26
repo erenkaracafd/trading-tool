@@ -235,6 +235,8 @@ def validate_new_position_risk(
     9. Gross Exposure Cap (exceeded -> REDUCE or BLOCK)
     10. Portfolio Open Risk Cap (exceeded -> REDUCE or BLOCK)
     11. Directional Exposure Limit (exceeded -> BLOCK)
+    12. Minimum share of the planned risk, when configured: what is left after
+        all reductions is below it -> BLOCK
     """
     cand_side = candidate_sizing.side
 
@@ -464,6 +466,22 @@ def validate_new_position_risk(
         )
 
     risk_pct = (current_risk_amount / portfolio_state.total_equity) * 100.0 if portfolio_state.total_equity > 0 else 0.0
+
+    # 12. Minimum share of the planned risk. An entry at exactly the share may
+    # come out a hair lower in the calculation, so that one passes.
+    if cfg.min_planned_risk_share is not None:
+        min_risk_pct = cfg.max_risk_per_trade_pct * cfg.min_planned_risk_share
+        if risk_pct < min_risk_pct and not math.isclose(risk_pct, min_risk_pct):
+            return PositionSizingResult(
+                decision=RiskDecision.BLOCK,
+                amount=0.0,
+                margin=0.0,
+                side=cand_side,
+                stop_levels=candidate_sizing.stop_levels,
+                risk_amount=0.0,
+                risk_pct=0.0,
+                reasons=(RiskReason.BLOCK_RISK_BELOW_MINIMUM.value,),
+            )
 
     return PositionSizingResult(
         decision=current_decision,

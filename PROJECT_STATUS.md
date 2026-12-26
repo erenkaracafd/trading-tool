@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `be97af1` (PR #169, merged 2026-12-26; the live-price
-entry of #157).
-**Evidence used:** current code and tests, merged history through PR #169, the open
-GitHub issues on 2026-12-26, and the pull request for #158.
+**Reviewed merged base:** `main` at `bcef4a2` (PR #171, merged 2026-12-26; the closed-candle
+stops of #158).
+**Evidence used:** current code and tests, merged history through PR #171, the open
+GitHub issues on 2026-12-26, and the pull request for #159.
 
 | Area | State |
 |------|-------|
@@ -12,12 +12,12 @@ GitHub issues on 2026-12-26, and the pull request for #158.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-4 delivered (#155, #156, #157, #158) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-5 delivered (#155, #156, #157, #158, #159) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M1-5 (#159, position size). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+**Next step:** M1-6 (#160, replay runner). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
 the order of work, the maintainer's decisions and the issue list; the implementation chat takes
 one issue at a time.
 
@@ -25,9 +25,9 @@ one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `be97af1`, the base of #158
-  ([GitHub run 51953566641](https://github.com/erenkaracafd/trading-tool/actions/runs/51953566641)):
-  **2,539 passed**. The full-suite evidence for #158 is the run on its pull request's head commit.
+- Full suite on `main` at `bcef4a2`, the base of #159
+  ([GitHub run 51956505065](https://github.com/erenkaracafd/trading-tool/actions/runs/51956505065)):
+  **2,555 passed**. The full-suite evidence for #159 is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -115,6 +115,22 @@ and booked (DEC-2).
 - Not changed: the check against the live price, take-profit prices, positions with percentage
   stops, and `update_trailing_stops`, which the app no longer calls.
 
+## M1-5: position size (#159)
+
+A trade risks 0.5% of the account, and none opens much smaller than planned (DEC-1, DEC-4).
+
+- The default of `max_risk_per_trade_pct` is 0.5 (before, 1.0); the CLI and the dashboard take
+  it from there, and a value set by flag or input still applies.
+- The optional `min_planned_risk_share` of `RiskConfig` blocks an entry whose risk, after cash,
+  exposure and open risk have reduced it, is below that share of the configured risk per trade:
+  reason `BLOCK_RISK_BELOW_MINIMUM`, outcome `BLOCKED_RISK`, not tried again on this candle.
+  Rounding to the exchange's step size comes afterwards and does not count.
+- The CLI and the dashboard set it to 0.35 (`MIN_PLANNED_RISK_SHARE` in `config.py`). It is off
+  by default and written into a record only when set, so older audit records load with their
+  stored risk and without the rule, and replay as they were made.
+- Not changed: flags and input fields, other limits, the order of competing entries, and the
+  "1% risk per trade" in the description of `Phase1Criteria`, which changes with DEC-3.
+
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
 The maintainer's first set of financial design decisions: crypto 1H, paper trading only. It
@@ -129,17 +145,16 @@ an implementation detail.
 | Competing entries | Fewest ATR14 past the level, then volume / SMA20 volume, then the fixed liquidity order | `signals.py`, `decision/engine.py` |
 | Initial stop | 2x ATR14, kept between 0.5% and 8% of price | `risk/config.py` |
 | Exit | 2.5x ATR14 trailing stop that only tightens; no fixed take-profit by default. Every closed candle is checked once against it (reached: out at the stop; opened beyond: out at the open), and the live price at each cycle | `stops.py`, `execution.py` |
-| Position size | 1% of equity at risk per trade, at most 4 positions, total open stop risk at most 6% | `risk/config.py`, `config.py` |
+| Position size | 0.5% of equity at risk per trade, no entry below 35% of that once cash or a limit reduced it, at most 4 positions, total open stop risk at most 6% | `risk/config.py`, `risk/portfolio.py`, `config.py` |
 | Exposure | Notional at most 150% of equity, gross and per direction; 1.5x isolated margin on crypto | `risk/config.py` |
 | Daily loss | No new entries after a realized loss of 5% of start-of-day equity | `risk/config.py` |
 | Sentiment | Recorded; blocks entries only when the veto is turned on | `config.py` |
 | Verdict | Needs 60 closed trades. PASS: profit factor at least 1.15, net above 0, max drawdown at most 18%. EMERGENCY STOP: drawdown above 22%, more than 14 losses in a row, or profit factor below 1.0 after 60 trades | `reporting.py` |
 
 Decided on 2026-12-25 and not in the code yet
-([DEVELOPMENT_PLAN.md, section 4](DEVELOPMENT_PLAN.md#4-decisions-the-maintainer-makes)): 0.5%
-risk per trade (DEC-1), new criteria for the paper run (DEC-3), no entry below 35% of the
-planned risk (DEC-4). The table describes the code; it changes with the issues that build these
-decisions.
+([DEVELOPMENT_PLAN.md, section 4](DEVELOPMENT_PLAN.md#4-decisions-the-maintainer-makes)): new
+criteria for the paper run (DEC-3). The table describes the code; it changes with the issue
+that builds this decision.
 
 Not delivered with it: the LLM shadow risk score (its service is #147), a maker / 1.5%-risk
 profile, and a check of realized against planned cost (paper fills carry no fees, so the
