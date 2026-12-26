@@ -234,6 +234,8 @@ A reset or a blocked file should never lose a trade record.
 - The pipeline records the last processed candle through `TradeExecutor.mark_processed`: under
   the ledger lock, after the file has been read again. A cycle no longer overwrites a trade of a
   second process on the same ledger.
+- A ledger that cannot be read is not taken for a corrupt one: the app warns and writes nothing
+  over it until it has read it. A process that starts in that time shows an empty portfolio.
 - Limit: a change whose save was given up exists only in that process. It is lost if the process
   ends before its next save, or if another process writes the ledger in between.
 - Unchanged: the ledger format. The replay and other in-memory runs read and write no file.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import inspect
 import json
 import os
@@ -192,6 +193,30 @@ def test_a_save_that_stays_blocked_warns_and_keeps_the_record(config, ledger, mo
     executor.mark_processed("BTC/USDT", "2026-01-01T01:00:00+00:00")  # reads the file first
 
     assert [trade.side for trade in _executor(config, ledger).trade_log] == ["OPEN"]
+
+
+def test_a_ledger_that_cannot_be_read_is_not_written_over(config, ledger, monkeypatch, capsys):
+    first = _executor(config, ledger)
+    _open(_executor(config, ledger), "ETH/USDT")  # so the first one has to read the ledger again
+    real_open = builtins.open
+
+    def refuse_reads(file, mode="r", *args, **kwargs):
+        if str(file) == str(ledger) and "r" in mode:
+            raise PermissionError(13, "the file is used by another process")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refuse_reads)
+    first.mark_processed("BTC/USDT", "2026-01-01T00:00:00+00:00")
+    monkeypatch.undo()
+
+    assert "could not read" in capsys.readouterr().out
+    assert _executor(config, ledger).portfolio.is_holding("ETH/USDT")
+    assert list(ledger.parent.glob("*.corrupt.*")) == []
+
+    first.reset()  # readable again
+
+    [archive] = ledger.parent.glob("*.archive.json")
+    assert "ETH/USDT" in archive.read_text(encoding="utf-8")
 
 
 # -- a second process ----------------------------------------------------

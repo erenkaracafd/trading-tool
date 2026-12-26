@@ -161,6 +161,7 @@ class TradeExecutor:
 
         self._last_mtime: Optional[float] = None
         self._last_size: Optional[int] = None
+        self._unread = False  # the ledger is there but could not be read
 
         self._load()
 
@@ -196,6 +197,7 @@ class TradeExecutor:
     def _load(self) -> None:
         if self.storage_path is None:
             return
+        self._unread = False
         # Proactively clean up any stale .tmp file left by an interrupted prior save.
         tmp_path = f"{self.storage_path}.tmp"
         if os.path.exists(tmp_path):
@@ -235,7 +237,13 @@ class TradeExecutor:
                 self._last_size = st.st_size
             except OSError:
                 pass
-        except (json.JSONDecodeError, TypeError, KeyError, OSError, ValueError, AttributeError) as e:
+        except OSError as e:
+            # Unreadable is not corrupt: the ledger may be whole, so nothing is
+            # written over it before it has been read.
+            self._unread = True
+            print(f"WARNING: could not read '{self.storage_path}' ({e}). "
+                  "It is not written over until it can be read.")
+        except (json.JSONDecodeError, TypeError, KeyError, ValueError, AttributeError) as e:
             backup_path = _generate_corrupt_backup_path(self.storage_path)
             try:
                 shutil.copy(self.storage_path, backup_path)
@@ -268,6 +276,9 @@ class TradeExecutor:
         """
         if self.storage_path is None:
             return True
+        if self._unread:
+            print(f"WARNING: failed to persist trade state to '{self.storage_path}': it could not be read")
+            return False
         state = {
             "portfolio": self.portfolio.to_dict(),
             "trade_log": [t.to_dict() for t in self.trade_log],
@@ -301,6 +312,7 @@ class TradeExecutor:
         written.
         """
         with self._state_lock():
+            self._sync_disk_state_if_modified()
             self._archive_ledger()
             self.portfolio = Portfolio(cash=self.cfg.initial_cash)
             self.trade_log = []
@@ -310,7 +322,8 @@ class TradeExecutor:
             self.risk_runtime = RiskRuntimeState()
             self.last_entry_attempt = None
             if not self._save():
-                self._load()  # the file is still the old ledger
+                self._last_mtime = None  # the file is still the old ledger: read it again
+                self._sync_disk_state_if_modified()
                 raise OSError(f"could not write the new ledger to '{self.storage_path}'")
 
     def _archive_ledger(self) -> None:
