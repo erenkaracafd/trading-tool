@@ -554,9 +554,13 @@ def evaluate_and_trade_all(
        last_processed_ts; retryable blocks remain retryable on the same closed candle.
     6. Durable audit persistence of the final reconciled DecisionPlan.
 
-    When *trailing_stop* is given, open positions' stops are first ratcheted
-    to its ATR trailing level (closed candles of *timeframe* only), so this
-    cycle's stop checks already use the trailed stops. Its
+    When *trailing_stop* is given and *timeframe* is its timeframe, each closed
+    candle that is new since the last check is first compared with the stops of
+    the open positions (``TradeExecutor.check_closed_candle_stops``): a stop it
+    reached closes the position before anything is planned, and the other stops
+    are trailed candle by candle, so this cycle's checks already use them.
+    Those exits are part of the returned trades. With *trailing_stop*, only
+    that check moves ``last_processed_ts`` of a held pair. Its
     ``max_entry_delay_minutes`` also limits entries: one whose signal candle
     closed longer ago than that, by the executor's clock, is refused. Entries
     are booked at the live price of this cycle.
@@ -564,10 +568,15 @@ def evaluate_and_trade_all(
     if not data:
         return []
 
+    stop_exits: list[TradeRecord] = []
     if trailing_stop is not None and timeframe == trailing_stop.timeframe:
-        executor.update_trailing_stops(
+        stop_exits = executor.check_closed_candle_stops(
             data, atr_multiplier=trailing_stop.trailing_atr_multiplier, timeframe=timeframe
         )
+
+    def held_under_stop_check(symbol: str) -> bool:
+        """True when only the stop check may move the pair's last processed candle."""
+        return trailing_stop is not None and executor.portfolio.is_holding(symbol)
 
     # One clock reading per cycle: the entry window and the plan use the same moment.
     now = executor.utc_now()
@@ -641,7 +650,7 @@ def evaluate_and_trade_all(
 
 
 
-    executed: list[TradeRecord] = []
+    executed: list[TradeRecord] = list(stop_exits)
     reconciled_decisions: list[PlannedDecision] = []
     processed_symbols = set()
 
@@ -870,7 +879,10 @@ def evaluate_and_trade_all(
                     )
 
                     status = cand.metadata.get("signal_status") or {"action": cand.action, "label": ""}
-                    if not _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol):
+                    if not (
+                        _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol)
+                        or held_under_stop_check(symbol)
+                    ):
                         executor.last_processed_ts[symbol] = confirmed_ts
                         executor._save()
             else:
@@ -886,14 +898,17 @@ def evaluate_and_trade_all(
                     retryable=is_retry,
                 )
                 status = cand.metadata.get("signal_status") or {"action": cand.action, "label": ""}
-                if not _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol):
+                if not (
+                    _is_retryable(status, None, entry_attempt=executor.last_entry_attempt, symbol=symbol)
+                    or held_under_stop_check(symbol)
+                ):
                     executor.last_processed_ts[symbol] = confirmed_ts
                     executor._save()
 
 
     # 4. Advance confirmed candles for neutral/hold symbols without actionable candidates
     for symbol, df in data.items():
-        if symbol in processed_symbols:
+        if symbol in processed_symbols or held_under_stop_check(symbol):
             continue
         confirmed_row = get_confirmed_row(df)
         confirmed_ts = (

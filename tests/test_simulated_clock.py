@@ -108,6 +108,7 @@ def test_in_memory_cycle_trails_from_a_simulated_entry_and_creates_no_file(tmp_p
 
     clock.now = _utc(5, 13, 30)
     falling = _hourly_frame(_utc(5, 13))
+    falling.loc[falling.index[-2], ["open", "high", "low", "close"]] = 108.0  # closed above the stop
     falling.loc[falling.index[-1], ["low", "close"]] = 104.0  # under the trailed stop only
     [closed] = _run_cycle(executor, falling)
 

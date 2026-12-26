@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `c02a344` (PR #168, merged 2026-12-26; documentation
-only since PR #167, the candle history of #156).
-**Evidence used:** current code and tests, merged history through PR #168, the open
-GitHub issues on 2026-12-26, and the pull request for #157.
+**Reviewed merged base:** `main` at `be97af1` (PR #169, merged 2026-12-26; the live-price
+entry of #157).
+**Evidence used:** current code and tests, merged history through PR #169, the open
+GitHub issues on 2026-12-26, and the pull request for #158.
 
 | Area | State |
 |------|-------|
@@ -12,12 +12,12 @@ GitHub issues on 2026-12-26, and the pull request for #157.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-3 delivered (#155, #156, #157) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-4 delivered (#155, #156, #157, #158) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M1-4 (#158, stops on closed candles). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
+**Next step:** M1-5 (#159, position size). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
 the order of work, the maintainer's decisions and the issue list; the implementation chat takes
 one issue at a time.
 
@@ -25,9 +25,9 @@ one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `c02a344`, the base of #157
-  ([GitHub run 51951649622](https://github.com/erenkaracafd/trading-tool/actions/runs/51951649622)):
-  **2,528 passed**. The full-suite evidence for #157 is the run on its pull request's head commit.
+- Full suite on `main` at `be97af1`, the base of #158
+  ([GitHub run 51953566641](https://github.com/erenkaracafd/trading-tool/actions/runs/51953566641)):
+  **2,539 passed**. The full-suite evidence for #158 is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -91,6 +91,30 @@ Paper results no longer hold an entry price that was no longer available (DEC-2)
 - Not changed: exits, and `evaluate_and_trade_symbol`, which the app does not call. The 15
   minutes for 4H candles come with M2-4.
 
+## M1-4: stops on closed candles (#158)
+
+A stop reached while nobody looked, between two cycles or while the app was off, is now found
+and booked (DEC-2).
+
+- With the strategy settings, on their 1H timeframe, a cycle first takes each held pair's
+  closed candles after its last processed one, oldest first, starting with the candle in which
+  the position was opened. A candle that opened beyond the stop closes the position at that
+  opening price (in the candle of the entry at the stop, because its opening price is older
+  than the position), one that reached the stop at the stop price. Otherwise the stop is
+  trailed with this candle (highest high since the entry - 2.5x its ATR14, SHORT mirrored) and
+  the next one follows.
+- The exit is dated to the last second of its candle, so it counts for that day; exits of
+  several pairs are booked in the order of time, and each note names its candle. They happen
+  before the planning snapshot, so the audit format is unchanged, and a signal on that candle
+  can still open a trade in the same cycle.
+- Moved stops, last processed candles and exits are saved together, under the ledger lock.
+  With the strategy settings nothing else moves `last_processed_ts` of a held pair, so a cycle
+  on another timeframe or with older data does not make a candle count twice.
+- The app loads 1,000 candles, about 40 days. After a longer break the check starts with the
+  oldest one and prints a warning; a stop reached before it is not found.
+- Not changed: the check against the live price, take-profit prices, positions with percentage
+  stops, and `update_trailing_stops`, which the app no longer calls.
+
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
 The maintainer's first set of financial design decisions: crypto 1H, paper trading only. It
@@ -104,7 +128,7 @@ an implementation detail.
 | BTC regime | BULL when close and EMA100 are above EMA400, BEAR when both are below; anything else opens no new positions | `signals.py` |
 | Competing entries | Fewest ATR14 past the level, then volume / SMA20 volume, then the fixed liquidity order | `signals.py`, `decision/engine.py` |
 | Initial stop | 2x ATR14, kept between 0.5% and 8% of price | `risk/config.py` |
-| Exit | 2.5x ATR14 trailing stop that only tightens; no fixed take-profit by default | `stops.py`, `execution.py` |
+| Exit | 2.5x ATR14 trailing stop that only tightens; no fixed take-profit by default. Every closed candle is checked once against it (reached: out at the stop; opened beyond: out at the open), and the live price at each cycle | `stops.py`, `execution.py` |
 | Position size | 1% of equity at risk per trade, at most 4 positions, total open stop risk at most 6% | `risk/config.py`, `config.py` |
 | Exposure | Notional at most 150% of equity, gross and per direction; 1.5x isolated margin on crypto | `risk/config.py` |
 | Daily loss | No new entries after a realized loss of 5% of start-of-day equity | `risk/config.py` |
@@ -113,9 +137,9 @@ an implementation detail.
 
 Decided on 2026-12-25 and not in the code yet
 ([DEVELOPMENT_PLAN.md, section 4](DEVELOPMENT_PLAN.md#4-decisions-the-maintainer-makes)): 0.5%
-risk per trade (DEC-1), stops checked on closed candles (DEC-2; its entry part is in the code
-since #157), new criteria for the paper run (DEC-3), no entry below 35% of the planned risk
-(DEC-4). The table describes the code; it changes with the issues that build these decisions.
+risk per trade (DEC-1), new criteria for the paper run (DEC-3), no entry below 35% of the
+planned risk (DEC-4). The table describes the code; it changes with the issues that build these
+decisions.
 
 Not delivered with it: the LLM shadow risk score (its service is #147), a maker / 1.5%-risk
 profile, and a check of realized against planned cost (paper fills carry no fees, so the
@@ -464,7 +488,7 @@ scanning (2A10D).
 
 - Paper positions open and close only when the app runs (CLI scan, `--loop` or the
   dashboard), so the 60 closed trades that the Financial Phase 1 verdict needs depend on
-  running time.
+  running time. A stop reached while it was off is booked at the next 1H cycle.
 - The crypto scan fetches its symbols one after another. On 2026-12-25 connections to
   `api.binance.com` timed out and the dashboard waited more than 55 s; a later run of the
   same code finished in 31 s.
