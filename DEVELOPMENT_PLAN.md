@@ -127,7 +127,7 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Done ([PR #167](https://github.com/erenkaracafd/trading-tool/pull/167)) |
 | 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Done ([PR #169](https://github.com/erenkaracafd/trading-tool/pull/169)) |
 | 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Done ([PR #171](https://github.com/erenkaracafd/trading-tool/pull/171)) |
-| 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Ready |
+| 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Done ([PR #173](https://github.com/erenkaracafd/trading-tool/pull/173)) |
 | 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Ready |
 | 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Ready |
 | 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Ready |
@@ -612,22 +612,30 @@ signals every time. Only the BTC regime label differed, in two samples.
 - New package `trade_tool/replay/` with `runner.py`. It calls `compute_btc_regime`,
   `compute_trend_breakout_signals` and `evaluate_and_trade_all` with a real `RiskEngine` and a
   `TradeExecutor` from M1-1. It contains no trading rule of its own.
-- One step per candle, right after it closes. The live price is the opening price of the next
-  candle. A stop reached inside a candle is found by the app's own rule from M1-4. In a planning
-  check over two quarters, this gave exactly the same 277 trades as a version that also simulated
-  the moment inside the candle.
+- One step per candle, right after it closes: the clock shows the opening time of the next candle,
+  and the live price is its opening price. The step belongs to the run when this time lies in the
+  period, whose end is not part of it. A stop reached inside a candle is found by the app's own
+  rule from M1-4. In a planning check over two quarters, this gave exactly the same 277 trades as
+  a version that also simulated the moment inside the candle.
+- Each frame holds the last 1,000 candles, as in the app, and of the unfinished candle only its
+  opening price: high, low and close are set to it, and it carries no indicator and no signal.
 - Inputs: period, pairs, timeframe, strategy and risk settings, cost per fill, starting cash. The
-  defaults are the app's own values.
-- One continuous account from start to end. Take both costs of a trade from the account when the
-  trade closes, so that later positions are sized from the money that is left. Taking the entry
-  cost at once can push the free cash below zero, which the risk engine refuses.
-- Return the trades, the settings and the candle fingerprint.
+  defaults are the app's own values. They include the 35% rule of DEC-4, which a plain
+  `RiskConfig` leaves off.
+- One continuous account from start to end. Take both costs of a trade from the account right
+  after the cycle in which it closed, so that later positions are sized from the money that is
+  left. Taking the entry cost at once can push the free cash below zero, which the risk engine
+  refuses.
+- Return everything the report needs, because M1-7 does not change the runner: each closed trade
+  with pair, side, amount, times and prices of entry and exit, first stop and cost; the positions
+  still open at the end; how many entries DEC-4 skipped; the cash at the start and at the end; the
+  settings; and one SHA-256 over the candles of the run as their fingerprint.
 
 **Files.** `trade_tool/replay/__init__.py` (new), `trade_tool/replay/runner.py` (new),
 `tests/test_replay_runner.py` (new), `ARCHITECTURE.md` (§8 tree), `PROJECT_STATUS.md`.
 
-**Not in this issue.** Changes to signal, risk, decision, execution or pipeline code, reports,
-the versions of DEC-1.
+**Not in this issue.** Changes to signal, risk, decision, execution or pipeline code, reports, the
+versions of DEC-1, a run on candles of 2025 or later (the first one is M1-8).
 
 **Done when.**
 
@@ -636,11 +644,14 @@ the versions of DEC-1.
 - Two runs on the same input give the same trades, and a run writes no file.
 - In a sample of at least 1,000 hours, the entry signals equal those the live scan calculates
   from its last 1,000 candles. The pull request lists every difference.
-- Four years for eight pairs finish in under 15 minutes.
+- Four years for eight pairs finish in under 15 minutes. A draft needed about five minutes on
+  2026-12-26.
 
 **Hint.** Each step only needs the symbols that are held or have an entry on the closed candle.
 The others would only get their candle marker advanced. A held symbol must be part of every step,
-because M1-4 reads its last processed candle.
+because M1-4 reads its last processed candle. The executor prints every trade and every moved
+stop. Keep that out of the terminal. The signal functions have their own tests. A trade calculated
+by hand can replace them with a prepared frame.
 
 The clock has to return aware UTC times. The executor does not refuse others, and a naive
 time can put the daily baseline and today's realized result on different days.
