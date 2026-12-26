@@ -262,6 +262,16 @@ Their rows below are updated:
 The sentiment veto behind D5 is off by default; the score is still recorded. No other entry
 was re-verified for this disposition.
 
+### Disposition (2026-12-26) — issue #157, M1-3 entry window
+
+D3 stays fixed, with a limit in time since this change. When the strategy settings are given
+(`trailing_stop`, as the app passes them), a blocked entry can be tried again on the same candle
+only up to `max_entry_delay_minutes` (10) after that candle closed; later
+`evaluate_and_trade_all` refuses it with `BLOCK_STALE_SIGNAL` and marks the candle. Without the
+settings there is no time limit. An entry is booked at the live price of the cycle that opens
+it, not at the candle's closing price. `evaluate_and_trade_symbol`, which the app does not call,
+is unchanged. Evidence: `tests/test_entry_window.py`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |
