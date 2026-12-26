@@ -147,13 +147,17 @@ app does not use it.
 - The costs of both fills (0.08% each by default) come off the cash after the cycle in which
   the trade closed. The result also holds the open positions, the number of entries that the
   minimum risk of M1-5 skipped, the settings and a SHA-256 of the candles.
-- Indicators and signals are calculated once over the whole history, not once per step. The
-  live scan calculates them from its last 1,000 candles, too few for the EMA400 of the BTC
-  regime to settle. Compared on 2021-2024 at 3,188 candle times (25,480 pair-hours): the regime
-  label differs at 25 of them, and one entry signal differs (the full history has a BTC/USDT
-  long on the candle of 2023-08-14 14:00 UTC, the last 1,000 candles do not).
-- A run of 2021-2024 with the eight pairs takes about two minutes. Candles of 2025 or later
-  have not been run; that period is used once, in M1-8.
+- Indicators and signals are calculated once over the whole history, not once per step, except
+  the BTC regime: each step takes it from its last 1,000 candles, as the live scan does. Its
+  EMA400 does not settle within them, so over the whole history the label changes some hours
+  earlier or later. The entry signals equal the live scan's on all 12,653 candles of the eight
+  pairs in 2021-2024 that can carry an entry (a breakout in the direction of the regime), and
+  signals and regime are equal at 3,188 sampled candle times (25,480 pair-hours).
+- A run of 2021-2024 with the eight pairs took 17 minutes on 2026-12-26, on a computer that
+  was slow at the time. With the regime of the whole history it took 14 minutes right after,
+  and 2 minutes earlier that day. Most of the time is the app's own cycle: its daily-loss check
+  reads the whole trade log at every step, so a long run slows down as trades add up.
+- Candles of 2025 or later have not been run; that period is used once, in M1-8.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 

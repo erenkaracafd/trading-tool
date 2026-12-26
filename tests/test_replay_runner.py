@@ -6,7 +6,7 @@ on made-up candles.
 """
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -25,7 +25,7 @@ from trade_tool.market_data.history import HistoryDataError, update_history
 from trade_tool.replay import runner
 from trade_tool.replay.runner import load_candles, run_replay
 from trade_tool.risk import RiskConfig
-from trade_tool.signals import TREND_BREAKOUT_STRATEGY_ID
+from trade_tool.signals import TREND_BREAKOUT_STRATEGY_ID, compute_btc_regime
 
 BTC, ETH, SOL = "BTC/USDT", "ETH/USDT", "SOL/USDT"
 PRICES = ["open", "high", "low", "close"]
@@ -92,6 +92,21 @@ def _random_candles(count: int, seed: int) -> pd.DataFrame:
             "volume": rng.uniform(10.0, 100.0, count),
         },
         index=pd.date_range("2024-01-01", periods=count, freq="1h", tz="UTC"),
+    )
+
+
+def _from_closes(close: np.ndarray) -> pd.DataFrame:
+    """Hourly candles that open at the close before them and reach 0.2 beyond both."""
+    open_ = np.concatenate([close[:1], close[:-1]])
+    return pd.DataFrame(
+        {
+            "open": open_,
+            "high": np.maximum(open_, close) + 0.2,
+            "low": np.minimum(open_, close) - 0.2,
+            "close": close,
+            "volume": 1.0,
+        },
+        index=pd.date_range("2024-01-01", periods=len(close), freq="1h", tz="UTC"),
     )
 
 
@@ -167,6 +182,43 @@ def test_only_the_opening_price_of_the_unfinished_candle_reaches_the_cycle(monke
             for name, column in frame.drop(columns=PRICES).items():
                 assert not column.iloc[-1] if column.dtype == bool else pd.isna(column.iloc[-1]), name
             assert not pd.isna(frame["ema_trend"].iloc[-2])
+
+
+def test_the_regime_is_the_regime_pairs_from_the_last_1000_candles():
+    # The first 199 of 1,199 BTC candles are far above the rest: the EMA400 of the whole
+    # history is still up there and reads BEAR, while the last 1,000 candles only rise.
+    params = replace(SMALL, regime_fast_ema=100, regime_slow_ema=400)
+    rise = 100.0 + 0.1 * np.arange(1000)
+    btc = _from_closes(np.concatenate([np.full(199, 1_000_000.0), rise]))
+    # ETH falls all the way, so its own regime is BEAR, and breaks out on the last closed candle.
+    eth = _from_closes(np.concatenate([200.0 - 0.08 * np.arange(1197), [110.0, 110.0]]))
+    assert [compute_btc_regime(frame, params).iat[-1] for frame in (btc, btc.iloc[-1000:])] == [
+        "BEAR", "BULL",
+    ]
+    assert compute_btc_regime(eth.iloc[-1000:], params).iat[-1] == "BEAR"
+
+    start = btc.index[-1]
+    result = run_replay({BTC: btc, ETH: eth}, start, start + timedelta(hours=1),
+                        symbols=[ETH], params=params)
+
+    assert [(position.symbol, position.position_side) for position in result.open_positions] == [
+        (ETH, "LONG"),
+    ]
+
+
+def test_the_settings_and_the_starting_cash_reach_the_run(prepared):
+    candles = {symbol: _candles({9: (100.0,) * 4 + (LONG,)}, last=10) for symbol in (BTC, ETH)}
+
+    result = run_replay(
+        candles, _at(10), _at(11), symbols=[BTC, ETH], initial_cash=2000.0,
+        cfg=StrategyConfig(max_concurrent_positions=1),
+        risk_config=RiskConfig(max_risk_per_trade_pct=1.0),
+    )
+
+    # One position only; 1% of 2,000 over the 4 to the stop is 5.
+    [position] = result.open_positions
+    assert position.amount == pytest.approx(5.0)
+    assert result.initial_cash == 2000.0
 
 
 def test_cutting_the_data_after_a_moment_changes_no_trade_closed_before_it():
@@ -271,17 +323,18 @@ def test_two_runs_are_equal_and_write_and_print_nothing(prepared, tmp_path, caps
     assert capsys.readouterr() == ("", "")
 
 
-def test_an_entry_below_the_minimum_risk_is_counted(prepared):
+def test_every_entry_below_the_minimum_risk_is_counted(prepared):
     # With ATR 2 the stop is 4 away: BTC at 800 takes 1,000 of the 1,500 that the
     # exposure limit allows and ETH at 320 takes 400, so SOL could risk 0.05% only.
     candles = {
-        symbol: _candles({9: (price,) * 4 + (LONG,)}, last=10, price=price)
-        for symbol, price in ((BTC, 800.0), (ETH, 320.0), (SOL, 800.0))
+        BTC: _candles({9: (800.0,) * 4 + (LONG,)}, last=11, price=800.0),
+        ETH: _candles({9: (320.0,) * 4 + (LONG,)}, last=11, price=320.0),
+        SOL: _candles({9: (800.0,) * 4 + (LONG,), 10: (800.0,) * 4 + (LONG,)}, last=11, price=800.0),
     }
 
-    result = run_replay(candles, _at(10), _at(11), symbols=[BTC, ETH, SOL])
+    result = run_replay(candles, _at(10), _at(12), symbols=[BTC, ETH, SOL])
 
-    assert result.skipped_below_minimum == 1
+    assert result.skipped_below_minimum == 2  # SOL at 10:00 and again at 11:00
     assert [position.symbol for position in result.open_positions] == [BTC, ETH]
 
 
@@ -300,17 +353,18 @@ def test_the_defaults_are_the_apps():
     assert json.loads(json.dumps(settings)) == settings
 
 
-def test_one_changed_price_changes_the_fingerprint():
+def test_a_changed_price_or_a_changed_time_changes_the_fingerprint():
     candles = _candles({}, last=10)
     changed = candles.copy()
     changed.loc[_at(3), "low"] = 99.5
+    earlier = candles.set_axis(candles.index - timedelta(hours=1))
 
-    first, second = (
+    fingerprints = [
         run_replay({BTC: frame}, _at(10), _at(11), symbols=[BTC]).fingerprint
-        for frame in (candles, changed)
-    )
+        for frame in (candles, changed, earlier)
+    ]
 
-    assert first != second and len(first) == 64
+    assert len(set(fingerprints)) == 3 and len(fingerprints[0]) == 64
 
 
 def test_load_candles_gives_each_pair_the_1000_candles_before_the_start(tmp_path):

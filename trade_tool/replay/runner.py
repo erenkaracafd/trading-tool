@@ -138,7 +138,12 @@ def run_replay(
         symbol: candles[symbol].loc[candles[symbol].index < end, _CANDLE].astype(float)
         for symbol in dict.fromkeys([*symbols, params.regime_symbol])
     }
-    regime = compute_btc_regime(frames[params.regime_symbol], params)
+    steps = pd.DatetimeIndex([], tz="UTC")
+    for symbol in symbols:
+        steps = steps.union(frames[symbol].index)
+    steps = steps[steps >= start]  # the frames already stop before the end
+
+    regime = _regime_of_the_steps(frames[params.regime_symbol], steps, params)
     # copy() puts the columns of one type together again, which makes the
     # slicing of every step several times faster.
     signals = {
@@ -150,11 +155,6 @@ def run_replay(
         symbol: (frame["long_entry"] | frame["short_entry"]).to_numpy(dtype=bool)
         for symbol, frame in signals.items()
     }
-
-    steps = pd.DatetimeIndex([], tz="UTC")
-    for frame in signals.values():
-        steps = steps.union(frame.index)
-    steps = steps[steps >= start]  # the frames already stop before the end
     # Row of each step's candle in each pair's frame; -1 when the pair has none.
     rows = {symbol: frame.index.get_indexer(steps) for symbol, frame in signals.items()}
 
@@ -222,6 +222,24 @@ def run_replay(
         },
         fingerprint=_fingerprint(frames),
     )
+
+
+def _regime_of_the_steps(
+    btc: pd.DataFrame, steps: pd.DatetimeIndex, params: TrendBreakoutConfig
+) -> pd.Series:
+    """The BTC regime of the last closed candle at each step, as the live scan sees it.
+
+    The app calculates it from the last 1,000 candles, too few for its EMA400 to
+    settle: calculated over the whole history, the label changes at other hours.
+    """
+    labels = {}
+    # The newest candle of a window is the unfinished one, which compute_btc_regime drops.
+    for newest in btc.index.searchsorted(steps, side="right"):
+        window = btc.iloc[max(0, newest - CRYPTO_DEFAULT_LIMIT):newest]
+        regime = compute_btc_regime(window, params)
+        if len(regime):
+            labels[regime.index[-1]] = regime.iat[-1]
+    return pd.Series(labels, dtype=object)
 
 
 def _as_it_opens(signals: pd.DataFrame) -> pd.DataFrame:
