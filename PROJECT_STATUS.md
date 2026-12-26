@@ -251,8 +251,10 @@ The code for the official run of round 2. V5 and V6 have not run on real candles
   all KEEP limits there once on the later period, and writes its reports to
   `storage/replay/round2_...`. The outcome is KEEP with V5 when it meets all limits in both
   periods, otherwise with V6 when it does, otherwise NOT KEEP, followed by ADOPT or RETIRE.
-- Its reports show both costs and the orders placed and filled. The summary of every run now has
-  `orders`, empty without limit orders, so the JSON of round 1 gets the key `"orders": null`.
+- Its reports show both costs and the orders placed and filled, and name the file of the minutes
+  (SHA-256, windows, windows without a candle), which the candle fingerprint does not cover. The
+  summary of every run now has `orders`, empty without limit orders, so the JSON of round 1 gets
+  the key `"orders": null`.
 
 ## M3-1: state folder (#184)
 

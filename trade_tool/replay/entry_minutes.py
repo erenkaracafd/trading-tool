@@ -92,14 +92,21 @@ def update_entry_minutes(
 
 def load_entry_minutes(directory: Path, minutes: int) -> dict[str, pd.DataFrame]:
     """The stored windows of ``minutes`` minutes, in the form that ``LimitOrders`` takes."""
+    return read_entry_minutes(directory, minutes)[0]
+
+
+def read_entry_minutes(directory: Path, minutes: int) -> tuple[dict[str, pd.DataFrame], dict]:
+    """The same windows and the manifest of the file they were read from."""
     stored = _read(directory, minutes)
     if stored is None:
         raise HistoryDataError(
             f"no minutes after the signals in {directory}; download them with {_COMMAND}"
         )
-    table = pd.DataFrame(list(stored[0].values()), columns=_COLUMNS)
+    rows, manifest = stored
+    table = pd.DataFrame(list(rows.values()), columns=_COLUMNS)
     table.index = pd.to_datetime(table["timestamp"], unit="ms", utc=True)
-    return {symbol: group[["low", "high"]] for symbol, group in table.groupby("symbol")}
+    windows = {symbol: group[["low", "high"]] for symbol, group in table.groupby("symbol")}
+    return windows, manifest
 
 
 def _paths(directory: Path, minutes: int) -> tuple[Path, Path]:

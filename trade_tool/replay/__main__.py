@@ -31,7 +31,7 @@ from typing import Optional
 
 from trade_tool.market_data.history import HISTORY_DIR, HistoryDataError
 from trade_tool.replay import report
-from trade_tool.replay.entry_minutes import load_entry_minutes
+from trade_tool.replay.entry_minutes import read_entry_minutes
 from trade_tool.replay.runner import LimitOrders, ReplayResult, ReplayTrade, load_candles, run_replay
 from trade_tool.replay.versions import ROUND_2, VERSIONS
 
@@ -178,13 +178,10 @@ def _round_2(later_end: date) -> int:
             for period in (first, later)
             for name, version in ROUND_2.items()
         }
-        orders = {
-            name: LimitOrders(
-                load_entry_minutes(HISTORY_DIR, version.rules.max_entry_delay_minutes),
-                version.limit_order_cost,
-            )
-            for name, version in ROUND_2.items()
-        }
+        # V6 enters as V5 does: one file of minutes serves both.
+        windows, manifest = read_entry_minutes(
+            HISTORY_DIR, ROUND_2["V5"].rules.max_entry_delay_minutes
+        )
     except HistoryDataError as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
         return 1
@@ -196,7 +193,7 @@ def _round_2(later_end: date) -> int:
         version = ROUND_2[name]
         result = run_replay(
             candles[name, days], *_bounds(*days), params=version.rules, risk_config=version.risk,
-            limit_orders=orders[name],
+            limit_orders=LimitOrders(windows, version.limit_order_cost),
         )
         return _run(result, period, *days)
 
@@ -216,6 +213,8 @@ def _round_2(later_end: date) -> int:
     )
     document = {
         **commit,
+        # The fingerprint of a run covers its candles only; the orders depend on these too.
+        "entry_minutes": {key: manifest[key] for key in ("sha256", "windows", "empty_windows")},
         "outcome": "NOT KEEP" if best is None else "KEEP",
         "best": best,
         "next": "RETIRE" if best is None else "ADOPT",

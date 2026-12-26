@@ -229,6 +229,12 @@ def markdown(document: dict, *, full: bool = True) -> str:
     if "versions" in document:
         second = set(document["versions"]) <= set(ROUND_2)
         lines = [f"# Round {2 if second else 1} of the versions: {document['outcome']}", "", commit]
+        if second:
+            minutes = document["entry_minutes"]
+            lines.append(
+                f"Entry minutes: SHA-256 {minutes['sha256']}, {minutes['windows']} windows, "
+                f"{minutes['empty_windows']} of them without a candle"
+            )
         body = _round_2_lines if second else _round_1_lines
         return "\n".join(lines + body(document, full)) + "\n"
 

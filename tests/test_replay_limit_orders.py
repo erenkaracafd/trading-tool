@@ -389,13 +389,16 @@ ENOUGH_FIRST = _series(180, 120)  # 1.5 and +0.2 from 300 trades
 ENOUGH_LATER = _series(90, 60)  # the same from 150: 450 together, 50 too few
 
 
+MINUTES = {"sha256": "f00d" * 16, "windows": 900, "empty_windows": 3, "source": "binance"}
+
+
 class Round2StandIn:
     """Takes the place of the candles, the minutes and ``run_replay`` in ``--round-2``."""
 
     def __init__(self, monkeypatch, first, later):
         self.first, self.later, self.calls = first, later, []
         monkeypatch.setattr(command, "load_candles", lambda start, end, params: (start, end))
-        monkeypatch.setattr(command, "load_entry_minutes", lambda directory, minutes: {})
+        monkeypatch.setattr(command, "read_entry_minutes", lambda directory, minutes: ({}, MINUTES))
         monkeypatch.setattr(command, "run_replay", self.run_replay)
 
     def run_replay(self, candles, start, end, params, risk_config, limit_orders):
@@ -461,7 +464,10 @@ def test_round_2_runs_the_later_period_only_for_a_version_that_meets_all_limits(
     stem = "round2_2021-01-01_" + ("2026-11-30" if later else "2024-12-31")
     assert sorted(path.name for path in command.REPORT_DIR.iterdir()) == [f"{stem}.json", f"{stem}.md"]
     document = json.loads((command.REPORT_DIR / f"{stem}.json").read_text(encoding="utf-8"))
-    assert list(document) == ["commit", "code_modified", "outcome", "best", "next", "versions", "later"]
+    assert list(document) == [
+        "commit", "code_modified", "entry_minutes", "outcome", "best", "next", "versions", "later",
+    ]
+    assert document["entry_minutes"] == {"sha256": "f00d" * 16, "windows": 900, "empty_windows": 3}
     outcome, next_step = ("KEEP", "ADOPT") if best else ("NOT KEEP", "RETIRE")
     assert (document["outcome"], document["best"], document["next"]) == (outcome, best, next_step)
     assert list(document["versions"]) == ["V5", "V6"] and list(document["later"]) == list(later)
@@ -473,6 +479,10 @@ def test_round_2_runs_the_later_period_only_for_a_version_that_meets_all_limits(
     follows = f"{best} becomes the app's rule set (M2-4)." if best else RETIRED
     for output in (text, shown):
         lines = output.splitlines()
+        commit = next(at for at, line in enumerate(lines) if line.startswith("Commit: "))
+        assert lines[commit + 1] == (
+            f"Entry minutes: SHA-256 {'f00d' * 16}, 900 windows, 3 of them without a candle"
+        )
         for line in (
             f"# Round 2 of the versions: {outcome}",
             f"Result: {outcome}",
@@ -564,6 +574,16 @@ def test_round_2_runs_from_start_to_end_with_the_real_runner_on_made_up_candles(
 
     stem = command.REPORT_DIR / "round2_2024-02-01_2024-02-29"
     document = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"), parse_constant=refuse)
+    # The report names the minutes it used.
+    stored = json.loads(
+        (tmp_path / "storage" / "history" / "entry_minutes_15m.manifest.json").read_text("utf-8")
+    )
+    assert document["entry_minutes"] == {
+        key: stored[key] for key in ("sha256", "windows", "empty_windows")
+    }
+    assert f"Entry minutes: SHA-256 {stored['sha256']}, {stored['windows']} windows, 0 of them " in (
+        stem.with_suffix(".md").read_text(encoding="utf-8")
+    )
     v4 = VERSIONS["V4"].rules
     assert list(document["versions"]) == ["V5", "V6"]
     runs = [*document["versions"].items(), *document["later"].items()]
