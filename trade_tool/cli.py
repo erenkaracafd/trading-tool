@@ -125,6 +125,59 @@ def _check_equity_conflicts(
         )
 
 
+_YAHOO_XIST_ONLY = "Yahoo Finance serves Borsa Istanbul (XIST) stocks only"
+
+
+def _check_equity_provider(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Refuse --equity-provider where it has no meaning."""
+    if args.equity_provider is None:
+        return
+    if args.equity_provider == "yahoo" and args.equity_search is not None:
+        parser.error(
+            "--equity-search does not work with --equity-provider yahoo: Yahoo Finance "
+            "has no search, so enter the exact ID, for example EQUITY:XIST:THYAO"
+        )
+    if not (
+        args.equity_analyze is not None
+        or args.equity_watchlist_scan
+        or args.unified_daily_scan
+    ):
+        parser.error(
+            "--equity-provider applies only to --equity-analyze, "
+            "--equity-watchlist-scan and --unified-daily-scan"
+        )
+
+
+def _equity_source(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, command: str
+) -> tuple[dict[str, str], str]:
+    """Where an equity command gets its prices: the service's arguments and the key
+    to keep out of messages. With Yahoo no key is read at all.
+    """
+    if args.equity_provider == "yahoo":
+        return {"xist_equity_provider": "YAHOO_FINANCE"}, ""
+    api_key = os.environ.get("TWELVE_DATA_API_KEY", "")
+    if not api_key.strip():
+        parser.error(
+            f"{command} requires a nonblank TWELVE_DATA_API_KEY "
+            "environment variable"
+        )
+    return {"twelve_data_api_key": api_key}, api_key
+
+
+def _explain_unserved_stocks(
+    args: argparse.Namespace, instruments: list[Instrument], errors: dict[str, str]
+) -> None:
+    """Say why a stock that Yahoo does not serve has no data."""
+    if args.equity_provider != "yahoo":
+        return
+    for instrument in instruments:
+        if instrument.asset_class is AssetClass.EQUITY and instrument.venue != "XIST":
+            errors[instrument.canonical_id] = _YAHOO_XIST_ONLY
+
+
 def _run_equity_search(parser: argparse.ArgumentParser, args) -> None:
     """Run the isolated, read-only equity discovery mode."""
     query = args.equity_search
@@ -182,12 +235,7 @@ def _run_equity_analyze(parser: argparse.ArgumentParser, args) -> None:
 
     _check_equity_conflicts(parser, args, "--equity-analyze")
 
-    api_key = os.environ.get("TWELVE_DATA_API_KEY", "")
-    if not api_key.strip():
-        parser.error(
-            "--equity-analyze requires a nonblank TWELVE_DATA_API_KEY "
-            "environment variable"
-        )
+    source, api_key = _equity_source(parser, args, "--equity-analyze")
 
     try:
         instrument = instrument_from_canonical_id(canonical_id)
@@ -204,9 +252,7 @@ def _run_equity_analyze(parser: argparse.ArgumentParser, args) -> None:
         )
 
     try:
-        service = build_application_market_data_service(
-            twelve_data_api_key=api_key,
-        )
+        service = build_application_market_data_service(**source)
         data, errors = run_instrument_scan(
             [instrument],
             Timeframe("1d"),
@@ -219,6 +265,7 @@ def _run_equity_analyze(parser: argparse.ArgumentParser, args) -> None:
             "equity analysis failed: " + _sanitize_cli_error(exc, api_key)
         )
 
+    _explain_unserved_stocks(args, [instrument], errors)
     if canonical_id in errors:
         error_msg = _sanitize_cli_error(errors[canonical_id], api_key)
         parser.error(f"equity analysis failed for {canonical_id}: {error_msg}")
@@ -329,12 +376,7 @@ def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
     """Run the isolated, multi-instrument equity watchlist daily scan mode."""
     _check_equity_conflicts(parser, args, "--equity-watchlist-scan")
 
-    api_key = os.environ.get("TWELVE_DATA_API_KEY", "")
-    if not api_key.strip():
-        parser.error(
-            "--equity-watchlist-scan requires a nonblank TWELVE_DATA_API_KEY "
-            "environment variable"
-        )
+    source, api_key = _equity_source(parser, args, "--equity-watchlist-scan")
 
     from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
@@ -368,9 +410,7 @@ def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
         return
 
     try:
-        service = build_application_market_data_service(
-            twelve_data_api_key=api_key,
-        )
+        service = build_application_market_data_service(**source)
         data, errors = run_instrument_scan(
             instruments,
             Timeframe("1d"),
@@ -389,6 +429,7 @@ def _run_equity_watchlist_scan(parser: argparse.ArgumentParser, args) -> None:
         get_live_row,
     )
 
+    _explain_unserved_stocks(args, instruments, errors)
     print("Canonical ID | Symbol | Venue | Latest Close | RSI (14) | MACD | Signal")
     for instrument in instruments:
         cid = instrument.canonical_id
@@ -470,13 +511,15 @@ def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Name
     if not all_instruments:
         parser.error("No valid instruments available for unified daily scan.")
 
-    api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
-    if equity_instruments and not api_key:
-        print("NOTICE: TWELVE_DATA_API_KEY is not configured. Equity instruments will be unavailable; proceeding with crypto.")
+    if args.equity_provider == "yahoo":
+        source, api_key = _equity_source(parser, args, "--unified-daily-scan")
+    else:
+        api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
+        if equity_instruments and not api_key:
+            print("NOTICE: TWELVE_DATA_API_KEY is not configured. Equity instruments will be unavailable; proceeding with crypto.")
+        source = {"twelve_data_api_key": api_key if api_key else None}
 
-    service = build_application_market_data_service(
-        twelve_data_api_key=api_key if api_key else None
-    )
+    service = build_application_market_data_service(**source)
     cfg = StrategyConfig()
 
     data, errors = run_instrument_scan(
@@ -487,6 +530,7 @@ def _run_unified_daily_scan(parser: argparse.ArgumentParser, args: argparse.Name
         service=service,
     )
 
+    _explain_unserved_stocks(args, all_instruments, errors)
     print("Canonical ID | Asset Class | Venue | Symbol | Latest Close | RSI (14) | MACD | Signal")
     for instrument in all_instruments:
         cid = instrument.canonical_id
@@ -715,7 +759,8 @@ def run_cli() -> None:
     parser.add_argument(
         "--equity-analyze",
         metavar="CANONICAL_ID",
-        help="Analyze one equity instrument and exit (requires TWELVE_DATA_API_KEY)",
+        help="Analyze one equity instrument and exit (requires TWELVE_DATA_API_KEY, "
+             "except with --equity-provider yahoo)",
     )
     parser.add_argument(
         "--equity-watchlist-list",
@@ -735,14 +780,22 @@ def run_cli() -> None:
     parser.add_argument(
         "--equity-watchlist-scan",
         action="store_true",
-        help="Scan and analyze all saved equity watchlist instruments (requires TWELVE_DATA_API_KEY)",
+        help="Scan and analyze all saved equity watchlist instruments (requires "
+             "TWELVE_DATA_API_KEY, except with --equity-provider yahoo)",
     )
     parser.add_argument(
         "--unified-daily-scan",
         action="store_true",
         help="Run unified daily analysis across bounded crypto and saved equity watchlist instruments",
     )
+    parser.add_argument(
+        "--equity-provider",
+        choices=("twelve-data", "yahoo"),
+        help="Where --equity-analyze, --equity-watchlist-scan and --unified-daily-scan get "
+             "stock prices (default twelve-data). yahoo needs no key and serves XIST only",
+    )
     args = parser.parse_args()
+    _check_equity_provider(parser, args)
 
     if args.risk_status:
         _require_state_dir(parser)
