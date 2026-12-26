@@ -126,7 +126,7 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 3 | M1-1 | Simulated clock and in-memory state ([#155](https://github.com/erenkaracafd/trading-tool/issues/155)) | M | high | M0-2 | Done ([PR #165](https://github.com/erenkaracafd/trading-tool/pull/165)) |
 | 4 | M1-2 | Candle history store ([#156](https://github.com/erenkaracafd/trading-tool/issues/156)) | M | medium | M0-2 | Done ([PR #167](https://github.com/erenkaracafd/trading-tool/pull/167)) |
 | 5 | M1-3 | Entry at the live price, for ten minutes ([#157](https://github.com/erenkaracafd/trading-tool/issues/157)) | S | high | M1-1 | Done ([PR #169](https://github.com/erenkaracafd/trading-tool/pull/169)) |
-| 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Ready |
+| 6 | M1-4 | Stops on closed candles ([#158](https://github.com/erenkaracafd/trading-tool/issues/158)) | M | high | M1-1 | Done ([PR #171](https://github.com/erenkaracafd/trading-tool/pull/171)) |
 | 7 | M1-5 | Position size ([#159](https://github.com/erenkaracafd/trading-tool/issues/159)) | S | high | M0-2 | Ready |
 | 8 | M1-6 | Replay runner ([#160](https://github.com/erenkaracafd/trading-tool/issues/160)) | M | high | M1-1 to M1-5 | Ready |
 | 9 | M1-7 | Replay report ([#161](https://github.com/erenkaracafd/trading-tool/issues/161)) | M | medium | M1-6 | Ready |
@@ -572,29 +572,30 @@ break older audit records.
 
 **Files.** `trade_tool/risk/config.py`, `trade_tool/risk/models.py`,
 `trade_tool/risk/portfolio.py`, `trade_tool/config.py`, `trade_tool/cli.py`,
-`trade_tool/streamlit_app.py`, `tests/test_minimum_risk.py` (new), the four test files named
+`trade_tool/streamlit_app.py`, `tests/test_minimum_risk.py` (new), the five test files named
 below, `PROJECT_STATUS.md`.
 
-**Existing tests.** DEC-1 changes a tested default. Six tests are updated, no other one:
+**Existing tests.** DEC-1 changes a tested default. Seven tests are updated, no other one:
 
 - They check the default and now expect 0.5: `test_default_valid_config` in `tests/test_risk.py`,
   `test_defaults_match_risk_config` in `tests/test_phase_2d_final_acceptance.py`, and
   `test_original_object_mutation_does_not_affect_snapshot` in `tests/test_decision_hardening.py`.
 - They only calculate with it, so they set 1.0 themselves and keep their numbers:
-  `test_evaluate_entry_equity_integer_shares_quantization` in `tests/test_risk.py`, and
+  `test_evaluate_entry_equity_integer_shares_quantization` in `tests/test_risk.py`,
   `test_default_engine_funds_crypto_notional_with_margin_leverage` and
-  `test_freshest_breakout_gets_capacity_first` in `tests/test_phase1_trend_breakout.py`.
+  `test_freshest_breakout_gets_capacity_first` in `tests/test_phase1_trend_breakout.py`, and
+  `test_an_entry_is_booked_at_the_live_price` in `tests/test_entry_window.py`.
 
 **Not in this issue.** New flags or input fields, other limits, the order of competing entries.
 
 **Done when.**
 
 - Without flags, the CLI and the dashboard size an entry with 0.5% risk.
-- An entry just below 35% of the planned risk is blocked and one at 35% is allowed, both for
-  missing cash and for the limit on open risk.
+- An entry just below 35% of the planned risk is blocked and one at 35% is allowed, for missing
+  cash, for the exposure limit and for the limit on open risk.
 - A record from before this change loads and replays to the same plan.
-- With the six updates above, all existing tests pass. A draft passed the 917 tests of the
-  affected modules on 2026-12-25.
+- With the seven updates above, all existing tests pass. A draft passed the full suite on
+  2026-12-26.
 
 ### M1-6 Replay runner
 
@@ -779,7 +780,9 @@ byte for byte. Without a run, all existing dashboard tests pass unchanged.
 
 **Today.** `reset()` overwrites the ledger. On Windows a save fails while another program has the
 file open. The app prints a warning and goes on, and the record reaches the disk only with the
-next save (reproduced on 2026-12-25).
+next save (reproduced on 2026-12-25). `evaluate_and_trade_all` saves the last processed candle
+without the ledger lock and without reading the file again, so with two processes on one ledger it
+can overwrite what the other one has just written.
 
 **Do.**
 
@@ -787,14 +790,17 @@ next save (reproduced on 2026-12-25).
   folder, and does not reset if the copy fails.
 - `_save()` repeats a blocked replace for a short, fixed time before it gives the existing
   warning.
+- The last processed candle is saved under the ledger lock, after the file has been read again,
+  like every other change.
 
-**Files.** `trade_tool/execution.py`, `tests/test_ledger_safety.py` (new), `.gitignore`,
-`BUGS.md`, `PROJECT_STATUS.md`.
+**Files.** `trade_tool/execution.py`, `trade_tool/pipeline.py`, `tests/test_ledger_safety.py`
+(new), `.gitignore`, `BUGS.md`, `PROJECT_STATUS.md`.
 
 **Not in this issue.** The ledger format, SQLite.
 
-**Done when.** Tests cover the archived content, a failed archive, a save that works after a
-short block, and a save that stays blocked.
+**Done when.** Tests cover the archived content, a failed archive, a save that works after a short
+block, a save that stays blocked, and a trade of a second process that a cycle no longer
+overwrites.
 
 ### M3-5 Coverage report
 
