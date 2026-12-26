@@ -272,6 +272,25 @@ settings there is no time limit. An entry is booked at the live price of the cyc
 it, not at the candle's closing price. `evaluate_and_trade_symbol`, which the app does not call,
 is unchanged. Evidence: `tests/test_entry_window.py`.
 
+### Disposition (2026-12-27) — issue #185, M3-4 ledger safety
+
+Three ways of losing a record of the paper ledger are closed:
+
+- `reset()` overwrote the ledger. It now copies it to `<name>.<UTC time>.archive.json` first,
+  and resets nothing when the copy or the new ledger cannot be written; the CLI then ends with
+  exit code 2 and the dashboard shows an error.
+- A save that another program blocked (Windows) was given up at once. The replace is now tried
+  again for about one second before the warning.
+- The pipeline saved the last processed candle without the ledger lock and without reading the
+  file again, so with two processes on one ledger it could overwrite a trade of the other. This
+  was left out of D8 (#76). It now goes through `TradeExecutor.mark_processed`, as every other
+  change does.
+
+A limit stays. A change whose save was given up is only in the memory of that process until its
+next save. It is lost if the process ends before that, or if another process writes the ledger in
+between (the file is then read again; nothing is merged). Evidence:
+`tests/test_ledger_safety.py`.
+
 ## Verified Bugs
 
 | ID | Classification | Location | Current Behavior | Evidence/Test | Expected Future Decision |

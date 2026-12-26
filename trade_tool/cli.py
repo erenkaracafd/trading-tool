@@ -803,7 +803,10 @@ def run_cli() -> None:
 
 
     if args.reset:
-        executor.reset()
+        try:
+            executor.reset()
+        except OSError as exc:
+            parser.error(f"the portfolio was not reset: {exc}")
         print("Portfolio reset to initial state.")
         return
 
