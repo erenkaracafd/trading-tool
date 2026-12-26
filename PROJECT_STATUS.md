@@ -209,6 +209,8 @@ being developed.
   and the decision audit (`decision_audit.jsonl` and its own lock file) in that folder. Not set
   or empty, everything stays as before: `trades.json` in the working directory and the audit
   under `storage/`.
+- A folder without a ledger starts a new one. To carry on a run, copy its `trades.json` into
+  the folder first.
 - A folder that does not exist, or a path that is a file, stops the CLI with exit code 2 and the
   dashboard with an error on the page, before the ledger is opened and before anything is
   fetched. The app does not create the folder, so a typing error cannot start an empty ledger.
