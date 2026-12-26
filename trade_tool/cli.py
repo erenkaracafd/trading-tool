@@ -12,6 +12,7 @@ from trade_tool.config import (
     CRYPTO_DEFAULT_LIMIT,
     DEFAULT_LIMIT,
     DEFAULT_TIMEFRAME,
+    MIN_PLANNED_RISK_SHARE,
     STORAGE_PATH,
     SUPPORTED_TIMEFRAMES,
     TREND_BREAKOUT,
@@ -769,11 +770,13 @@ def run_cli() -> None:
     executor = TradeExecutor(cfg, storage_path=STORAGE_PATH, live=False)
     analyzer = SentimentAnalyzer(cfg)
 
-    # Phase 1: positions are sized by risk (1% per trade) and bounded by the
+    # Phase 1: positions are sized by risk (0.5% per trade) and bounded by the
     # gross / directional / open-risk caps, not by the legacy fixed
     # allocation_per_trade margin (which only applies without a risk engine).
+    # An entry that cash or a cap leaves too small is skipped.
     risk_cfg = RiskConfig(
         max_risk_per_trade_pct=args.risk_max_per_trade_pct,
+        min_planned_risk_share=MIN_PLANNED_RISK_SHARE,
         max_daily_loss_pct=args.risk_max_daily_loss_pct,
         atr_stop_multiplier=args.risk_atr_multiplier,
         take_profit_risk_multiplier=args.risk_tp_multiplier,

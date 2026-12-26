@@ -164,6 +164,9 @@ DEFAULT_LIMIT = 300
 CRYPTO_DEFAULT_LIMIT = 1000
 STORAGE_PATH = "trades.json"
 VALID_SIDES = ("LONG", "SHORT")
+# An entry whose risk, after cash and the portfolio limits, would be below this
+# share of the planned risk per trade is skipped (RiskConfig.min_planned_risk_share).
+MIN_PLANNED_RISK_SHARE = 0.35
 
 
 # ---------------------------------------------------------------------------

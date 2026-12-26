@@ -885,7 +885,7 @@ class TestDefaultRiskConfigConsistency:
         assert default_cfg.max_directional_exposure_pct == 150.0
         assert default_cfg.max_gross_exposure_pct == 150.0
         assert default_cfg.max_daily_loss_pct == 5.0
-        assert default_cfg.max_risk_per_trade_pct == 1.0
+        assert default_cfg.max_risk_per_trade_pct == 0.5
 
 
 class TestTruthfulIncompleteValuationPresentation:

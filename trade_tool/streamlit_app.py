@@ -15,6 +15,7 @@ import pandas as pd
 from trade_tool.config import (
     CRYPTO_DEFAULT_LIMIT,
     DEFAULT_LIMIT,
+    MIN_PLANNED_RISK_SHARE,
     STORAGE_PATH,
     SUPPORTED_TIMEFRAMES,
     WATCHLIST,
@@ -274,8 +275,10 @@ def run_streamlit_app() -> None:
 
     # Phase 1: risk-engine entries are sized by risk per trade and bounded by
     # the gross / directional / open-risk caps, not by "Margin per Trade".
+    # An entry that cash or a cap leaves too small is skipped.
     risk_cfg = RiskConfig(
         max_risk_per_trade_pct=risk_max_per_trade_pct,
+        min_planned_risk_share=MIN_PLANNED_RISK_SHARE,
         atr_stop_multiplier=risk_atr_multiplier,
         take_profit_risk_multiplier=risk_tp_multiplier,
         max_daily_loss_pct=risk_max_daily_loss_pct,

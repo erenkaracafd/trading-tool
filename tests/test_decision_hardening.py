@@ -256,7 +256,7 @@ class TestDecisionReplaySnapshotImmutability:
         assert snapshot.portfolio.active_positions["ETH/USDT"].amount == 1.0
         assert snapshot.current_prices["BTC/USDT"] == 100.0
         assert snapshot.config["max_concurrent_positions"] == 4
-        assert snapshot.risk_config["max_risk_per_trade_pct"] == 1.0
+        assert snapshot.risk_config["max_risk_per_trade_pct"] == 0.5
 
     def test_direct_snapshot_mutations_are_rejected(self):
         snapshot, _, _ = _build_valid_cycle()
