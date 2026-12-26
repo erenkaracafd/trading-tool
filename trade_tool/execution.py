@@ -39,6 +39,7 @@ import pandas as pd
 
 from trade_tool.locking import FileLock
 from trade_tool.stops import (
+    calculate_candle_stop_fill,
     calculate_close_proceeds,
     calculate_position_pnl_pct,
     calculate_trailing_stop,
@@ -351,6 +352,114 @@ class TradeExecutor:
             total += (float(t.pnl_pct) / 100.0) * float(t.amount) * float(t.entry_price)
         return total
 
+    @staticmethod
+    def _closed_candles(df: Optional[pd.DataFrame], pos: PositionRecord):
+        """``(closed candles, their UTC open times, entry time)`` for one position.
+
+        The last row of a polled frame is still forming. None when the frame or
+        the position's entry time cannot be used.
+        """
+        if df is None or len(df) < 2 or "atr" not in df.columns:
+            return None
+        closed = df.iloc[:-1]
+        if not isinstance(closed.index, pd.DatetimeIndex):
+            return None
+        entry_at = _parse_utc_timestamp(pos.entry_time)
+        if entry_at is None:
+            return None
+        index = closed.index
+        index = index.tz_localize("UTC") if index.tz is None else index.tz_convert("UTC")
+        return closed, index, pd.Timestamp(entry_at)
+
+    def check_closed_candle_stops(
+        self,
+        data: dict[str, pd.DataFrame],
+        atr_multiplier: float,
+        timeframe: str,
+    ) -> list[TradeRecord]:
+        """Check each closed candle once against the stops of the open positions.
+
+        A pair's candles after its last processed one are taken oldest first,
+        starting no earlier than the candle in which the position was opened.
+        A candle that reached the stop closes the position (see
+        ``calculate_candle_stop_fill``). Otherwise the stop is trailed with
+        that candle: highest high since the entry - ``atr_multiplier`` x its
+        ATR (SHORT: lowest low + ...), and the next one is checked. The moved
+        stops, the last processed candles and the exits are saved together.
+        Exits are booked in the order of time and dated to the last second of
+        their candle. Positions without a dynamic stop are left alone.
+
+        Returns the closed trades.
+        """
+        candle = pd.Timedelta(timeframe)
+        mode = "LIVE" if self.live else "PAPER"
+        exits = []  # (candle open time, symbol, price, candle row, note)
+        trades: list[TradeRecord] = []
+        changed = False
+        with self._state_lock():
+            self._sync_disk_state_if_modified()
+            for symbol, pos in self.portfolio.active_positions.items():
+                if pos.stop_loss_price is None:
+                    continue
+                candles = self._closed_candles(data.get(symbol), pos)
+                if candles is None:
+                    continue
+                closed, index, entry_at = candles
+                # Unchecked candles: after the last processed one, and not before the entry's.
+                after = entry_at - candle
+                last = _parse_utc_timestamp(self.last_processed_ts.get(symbol))
+                if last is not None:
+                    after = max(after, pd.Timestamp(last))
+                new = index > after
+                if not new.any():
+                    continue
+                if index[0] > after + candle:
+                    print(f"WARNING: {symbol}: candles before {index[0]:%Y-%m-%d %H:%M} UTC are missing; "
+                          "the stop check starts with the oldest one.")
+
+                is_long = pos.position_side == "LONG"
+                # Best price since the entry in the candles that were checked before.
+                checked = closed.loc[(index > entry_at - candle) & ~new, "high" if is_long else "low"]
+                extreme = float(pos.entry_price)
+                if not checked.empty:
+                    extreme = max(extreme, float(checked.max())) if is_long else min(extreme, float(checked.min()))
+
+                stop = float(pos.stop_loss_price)
+                rows = closed[new]
+                opened = index[new]
+                values = rows[["open", "high", "low", "atr"]].to_numpy(dtype=float)
+                for i, (open_price, high, low, atr) in enumerate(values.tolist()):
+                    price = calculate_candle_stop_fill(
+                        pos.position_side, stop, None if opened[i] <= entry_at else open_price, high, low,
+                    )
+                    if price is not None:
+                        how = "reached" if price == stop else "opened beyond"
+                        note = (f"Stop-Loss: closed {timeframe} candle of {opened[i]:%Y-%m-%d %H:%M} UTC "
+                                f"{how} the stop {stop:.6g}")
+                        exits.append((opened[i], symbol, price, rows.iloc[i], note))
+                        break  # the last processed candle stays the one before this one
+                    extreme = max(extreme, high) if is_long else min(extreme, low)
+                    candidate = calculate_trailing_stop(pos.position_side, extreme, atr, atr_multiplier)
+                    if candidate is not None:
+                        stop = ratchet_stop(pos.position_side, stop, candidate)
+                    self.last_processed_ts[symbol] = rows.index[i].isoformat()
+
+                if stop != pos.stop_loss_price:
+                    print(f"[{mode}] Trailing stop {symbol}: {pos.stop_loss_price:.6g} -> {stop:.6g}")
+                    pos.stop_loss_price = stop
+                changed = True
+
+            for opened_at, symbol, price, row, note in sorted(exits, key=lambda item: item[0]):
+                trade = self._close_position_locked(
+                    symbol, price, row, note=note, reason="STOP_LOSS",
+                    closed_at=(opened_at + candle - pd.Timedelta(seconds=1)).to_pydatetime(),
+                )
+                if trade is not None:
+                    trades.append(trade)
+            if changed:
+                self._save()
+        return trades
+
     def update_trailing_stops(
         self,
         data: dict[str, pd.DataFrame],
@@ -374,18 +483,12 @@ class TradeExecutor:
             for symbol, pos in self.portfolio.active_positions.items():
                 if pos.stop_loss_price is None:
                     continue
-                df = data.get(symbol)
-                if df is None or len(df) < 2 or "atr" not in df.columns:
+                candles = self._closed_candles(data.get(symbol), pos)
+                if candles is None:
                     continue
-                closed = df.iloc[:-1]
-                if not isinstance(closed.index, pd.DatetimeIndex):
-                    continue
-                entry_at = _parse_utc_timestamp(pos.entry_time)
-                if entry_at is None:
-                    continue
-                index = closed.index if closed.index.tz is not None else closed.index.tz_localize("UTC")
+                closed, index, entry_at = candles
                 # Candles that close after the entry moment: the entry candle onward.
-                since_entry = closed[index > pd.Timestamp(entry_at) - candle]
+                since_entry = closed[index > entry_at - candle]
                 if since_entry.empty:
                     continue
 
@@ -656,58 +759,69 @@ class TradeExecutor:
             return trade
 
     def close_position(self, symbol: str, price: float, row: pd.Series, note: str = "",
-                        reason: str = "SIGNAL", sentiment_score: Optional[float] = None) -> Optional[TradeRecord]:
+                        reason: str = "SIGNAL", sentiment_score: Optional[float] = None,
+                        closed_at: Optional[datetime] = None) -> Optional[TradeRecord]:
         """Close `symbol`'s open position (LONG or SHORT) and return its
         margin plus/minus realized PnL to the shared cash pool.
 
         Realized PnL is floored so that returned proceeds never go negative —
         this simulator does not model a liquidation engine, so a position can
         lose at most the margin that was allocated to it.
-        """
-        if price <= 0:
-            return None
 
+        ``closed_at`` dates the exit; by default it is the executor's time.
+        """
         with self._state_lock():
             self._sync_disk_state_if_modified()
-            position = self.portfolio.active_positions.get(symbol)
-            if position is None:
-                return None
-
-            pnl_pct, proceeds = calculate_close_proceeds(
-                position.position_side, position.entry_price, price, position.amount, position.margin,
-                leverage=position.leverage,
+            trade = self._close_position_locked(
+                symbol, price, row, note=note, reason=reason,
+                sentiment_score=sentiment_score, closed_at=closed_at,
             )
-            ind = self._snapshot_indicators(row)
-
-            self.portfolio.cash += proceeds
-            del self.portfolio.active_positions[symbol]
-
-            trade = TradeRecord(
-                id=self.next_trade_id,
-                position_id=position.position_id,
-                side="CLOSE",
-                position_side=position.position_side,
-                reason=reason,
-                symbol=symbol,
-                price=price,
-                amount=position.amount,
-                cash_after=self.portfolio.cash,
-                timestamp=self.utc_now().isoformat(),
-                entry_price=position.entry_price,
-                pnl_pct=pnl_pct,
-                sentiment_score=sentiment_score,
-                note=note,
-                stop_loss_price=position.stop_loss_price,
-                take_profit_price=position.take_profit_price,
-                risk_pct=position.risk_pct,
-                risk_decision=position.risk_decision,
-                **ind,
-            )
-            self.trade_log.append(trade)
-            self.next_trade_id += 1
-            self._log_console(trade)
-            self._save()
+            if trade is not None:
+                self._save()
             return trade
+
+    def _close_position_locked(self, symbol: str, price: float, row: pd.Series, note: str = "",
+                               reason: str = "SIGNAL", sentiment_score: Optional[float] = None,
+                               closed_at: Optional[datetime] = None) -> Optional[TradeRecord]:
+        """``close_position`` without the lock and the save, both the caller's."""
+        position = self.portfolio.active_positions.get(symbol)
+        if position is None or price <= 0:
+            return None
+
+        pnl_pct, proceeds = calculate_close_proceeds(
+            position.position_side, position.entry_price, price, position.amount, position.margin,
+            leverage=position.leverage,
+        )
+        ind = self._snapshot_indicators(row)
+
+        self.portfolio.cash += proceeds
+        del self.portfolio.active_positions[symbol]
+
+        trade = TradeRecord(
+            id=self.next_trade_id,
+            position_id=position.position_id,
+            side="CLOSE",
+            position_side=position.position_side,
+            reason=reason,
+            symbol=symbol,
+            price=price,
+            amount=position.amount,
+            cash_after=self.portfolio.cash,
+            timestamp=(closed_at or self.utc_now()).isoformat(),
+            entry_price=position.entry_price,
+            pnl_pct=pnl_pct,
+            sentiment_score=sentiment_score,
+            note=note,
+            stop_loss_price=position.stop_loss_price,
+            take_profit_price=position.take_profit_price,
+            risk_pct=position.risk_pct,
+            risk_decision=position.risk_decision,
+            **ind,
+        )
+        self.trade_log.append(trade)
+        self.next_trade_id += 1
+        self._log_console(trade)
+        return trade
 
     def check_stop_loss_take_profit(self, symbol: str, current_price: float, row: pd.Series) -> Optional[TradeRecord]:
         """Independently monitor ONE symbol's open position (LONG or SHORT)

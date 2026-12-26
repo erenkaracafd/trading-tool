@@ -79,6 +79,30 @@ def ratchet_stop(position_side: str, current_stop: float, candidate_stop: float)
     raise ValueError(f"Unknown position side: {position_side!r}. Must be one of {VALID_SIDES}.")
 
 
+def calculate_candle_stop_fill(
+    position_side: str,
+    stop: float,
+    open_price: Optional[float],
+    high: float,
+    low: float,
+) -> Optional[float]:
+    """Price at which one closed candle fills a stop standing at ``stop``, or None.
+
+    A candle that opened beyond the stop fills it at the opening price, one that
+    only reached it at the stop price. ``open_price`` is None for the candle in
+    which the position was opened: its opening price is older than the position.
+    """
+    if position_side == "LONG":
+        if not low <= stop:
+            return None
+        return open_price if open_price is not None and open_price < stop else stop
+    if position_side == "SHORT":
+        if not high >= stop:
+            return None
+        return open_price if open_price is not None and open_price > stop else stop
+    raise ValueError(f"Unknown position side: {position_side!r}. Must be one of {VALID_SIDES}.")
+
+
 def check_position_stop_trigger(
     position: PositionRecord,
     current_price: float,
