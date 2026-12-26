@@ -44,6 +44,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 - CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`.
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive).
 - Candle history for the replay (network, public Binance data): `.venv\Scripts\python.exe -m trade_tool.market_data.history --from 2020-10-01 --timeframe 1h` (or `4h`). Writes `storage/history/` (gitignored) under the current directory; a later run adds only missing candles.
+- Replay report (offline, reads `storage/history/`): `.venv\Scripts\python.exe -m trade_tool.replay --from 2021-01-01 --to 2024-12-31`. Prints a summary and writes Markdown and JSON to `storage/replay/` (gitignored). `--evidence` runs both periods of DEC-1 and is for the official run of M1-8 (#162): the period from 2025 on is used once.
 - Tests: `.venv\Scripts\python.exe -m pytest -q` (full suite); focused: append `tests/<file>.py`.
 - GitHub runs the full suite on every pull request to `main` and every push to `main` (`.github/workflows/tests.yml`). Which runs count as evidence: the testing policy in `AGENTS.md`.
 - Live smoke tests (network), run with the venv Python: `-m trade_tool.market_data.smoke_test_yahoo_finance` (keyless), `-m trade_tool.market_data.smoke_test_twelve_data` (needs `TWELVE_DATA_API_KEY`).

@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-26
-**Reviewed merged base:** `main` at `511b315` (PR #173, merged 2026-12-26; the position size of
-#159).
-**Evidence used:** current code and tests, merged history through PR #174 (plan text only after
-#173), the open GitHub issues on 2026-12-26, and the pull request for #160.
+**Reviewed merged base:** `main` at `517b90c` (PR #175, merged 2026-12-26; the replay runner of
+#160).
+**Evidence used:** current code and tests, merged history through PR #176 (plan text only after
+#175), the open GitHub issues on 2026-12-26, and the pull request for #161.
 
 | Area | State |
 |------|-------|
@@ -12,22 +12,23 @@
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); a replay judges it next (M1) |
-| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-6 delivered (#155, #156, #157, #158, #159, #160) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Development plan | M0 delivered (#153, #154); M1 in progress, M1-1 to M1-7 delivered (#155, #156, #157, #158, #159, #160, #161) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M1-7 (#161, replay report). [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds
-the order of work, the maintainer's decisions and the issue list; the implementation chat takes
-one issue at a time.
+**Next step:** M1-8 (#162, the first official replay run).
+[DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
+and the issue list; the implementation chat takes one issue at a time.
 
 **Purpose:** Concise operational status checkpoint. Dynamic status facts (test baseline, protected-data hash, provider scope, automation state) live here so that the long-lived architecture contract (`ARCHITECTURE.md`) and the Phase 2A0 design contract (`PHASE_2A0_DESIGN.md`) remain stable. Where this file and stale prose in long-lived documents conflict, this checkpoint and the code/git history win.
 
 ## Current baseline
 
-- Full suite on `main` at `511b315`, the base of #160
-  ([GitHub run 51959386717](https://github.com/erenkaracafd/trading-tool/actions/runs/51959386717)):
-  **2,573 passed**. The full-suite evidence for #160 is the run on its pull request's head commit.
+- Full suite on `main` at `517b90c`, the code base of #161
+  ([GitHub run 51985696804](https://github.com/erenkaracafd/trading-tool/actions/runs/51985696804)):
+  **2,588 passed**. PR #176 after it changed only the plan text. The full-suite evidence for #161
+  is the run on its pull request's head commit.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -159,6 +160,29 @@ app does not use it.
   cycle: its daily-loss check reads the whole trade log at every step, so a long run slows down
   as trades add up.
 - Candles of 2025 or later have not been run; that period is used once, in M1-8.
+
+## M1-7: replay report (#161)
+
+One command that turns a replay into a report a person can judge. The app does not use it.
+
+- `python -m trade_tool.replay --from YYYY-MM-DD --to YYYY-MM-DD` replays those UTC days, the
+  last one included, prints a summary and writes one Markdown and one JSON file under
+  `storage/replay/`, named after the period. The JSON also holds the list of trades.
+- `--evidence` runs both periods of DEC-1, the later one up to the end of the last full month,
+  prints KEEP, CHANGE or RETIRE and writes both results and the outcome into one pair of files.
+- The figures of DEC-1 come first, with the KEEP limits marked as met or missed; the number of
+  trades only for a period of DEC-1. Below them, without effect on the result: the standard error
+  of the average R, the profit factor in R, trades per month, positions open at the end, entries
+  skipped by DEC-4, the funding estimate of DEC-1, the same trades at half and at double cost,
+  how many windows of 40 trades break the limits of DEC-3, and tables by year, quarter, side and
+  pair.
+- The limits of DEC-1 and DEC-3 stand in one place in `trade_tool/replay/report.py`, with the
+  trade numbers for 1H and for 4H candles. The command runs the strategy's own 1H candles.
+- The command reads `storage/history/` under the working directory. A missing or too short
+  history ends it with the loader's message and exit code 1, and no file is written.
+- The header names the commit, the settings, the period and the candle fingerprint, and says when
+  files under `trade_tool/` differ from the commit.
+- No official run has been made, and no candle of 2025 or later has been run.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
