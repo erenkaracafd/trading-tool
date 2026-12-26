@@ -42,6 +42,10 @@ from trade_tool.signals import compute_btc_regime
 # The cost of one fill as a share of its value (DEC-1: 0.08%).
 COST_PER_FILL = 0.0008
 
+# After this many candles per period of its longest EMA, an EMA of the rules depends less
+# than 0.01% on its first candle.
+_CANDLES_PER_EMA_PERIOD = 5
+
 _PRICES = ("open", "high", "low", "close")
 _CANDLE = [*_PRICES, "volume"]
 
@@ -86,17 +90,20 @@ def load_candles(
     """The stored candles that ``run_replay`` needs from ``start`` up to ``end``.
 
     Each pair of ``symbols`` and the regime pair, from its first stored candle on.
-    A pair with fewer than 1,000 candles before ``start`` is refused.
+    A pair with too few candles before ``start`` is refused: 1,000 are needed, or
+    five times the longest EMA of the rules when that is less.
     """
     timeframe = timeframe or params.timeframe
+    longest_ema = max(params.trend_ema_period, params.regime_slow_ema)
+    needed = min(CRYPTO_DEFAULT_LIMIT, _CANDLES_PER_EMA_PERIOD * longest_ema)
     frames = {}
     for symbol in dict.fromkeys([*symbols, params.regime_symbol]):
         frame = load_history(symbol, timeframe, end=end, directory=directory)
         before = int((frame.index < start).sum())
-        if before < CRYPTO_DEFAULT_LIMIT:
+        if before < needed:
             raise HistoryDataError(
                 f"{symbol} {timeframe}: {before} candles before {start:%Y-%m-%d}, but "
-                f"{CRYPTO_DEFAULT_LIMIT} are needed; download the history from an earlier date"
+                f"{needed} are needed; download the history from an earlier date"
             )
         frames[symbol] = frame
     return frames

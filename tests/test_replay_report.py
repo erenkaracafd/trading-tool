@@ -45,7 +45,10 @@ def _result(trades, start=_utc("2021-01-01"), end=_utc("2025-01-01"), initial_ca
         skipped_below_minimum=skipped,
         initial_cash=initial_cash,
         final_cash=990.0,
-        settings={"start": start.isoformat(), "end": end.isoformat(), "timeframe": "1h"},
+        settings={
+            "start": start.isoformat(), "end": end.isoformat(), "timeframe": "1h",
+            "risk": {"min_stop_distance_pct": 0.5, "max_stop_distance_pct": 8.0},
+        },
         fingerprint="abc123",
     )
 

@@ -1,13 +1,16 @@
-"""Replay the stored candles and report on the result (M1-7).
+"""Replay the stored candles and report on the result (M1-7, M2-1).
 
     python -m trade_tool.replay --from 2021-01-01 --to 2024-12-31
     python -m trade_tool.replay --evidence
+    python -m trade_tool.replay --round-1
 
 Both dates are UTC days and the last one belongs to the run. ``--evidence`` runs
 the two periods of DEC-1, the later one up to the end of the last full month, and
-gives KEEP, CHANGE or RETIRE. The candles come from ``storage/history/`` (see
-``trade_tool.market_data.history``), and one Markdown and one JSON file go to
-``storage/replay/``, both under the working directory.
+gives KEEP, CHANGE or RETIRE. ``--round-1`` carries out round 1 of the versions
+of DEC-1: V1 to V4 on the first period, then the best one, if it meets all KEEP
+limits there, once on the later period. The candles come from
+``storage/history/`` (see ``trade_tool.market_data.history``), and one Markdown
+and one JSON file go to ``storage/replay/``, both under the working directory.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import Optional
 from trade_tool.market_data.history import HistoryDataError
 from trade_tool.replay import report
 from trade_tool.replay.runner import ReplayResult, ReplayTrade, load_candles, run_replay
+from trade_tool.replay.versions import VERSIONS
 
 REPORT_DIR = Path("storage") / "replay"
 _CODE_DIR = Path(__file__).resolve().parents[1]  # trade_tool/, wherever the command is run from
@@ -38,21 +42,27 @@ def main(argv: Optional[list[str]] = None, *, today: Optional[date] = None) -> i
     parser.add_argument(
         "--to", dest="last_day", type=_utc_day, metavar="YYYY-MM-DD", help="the last day of the run"
     )
-    parser.add_argument(
+    official = parser.add_mutually_exclusive_group()
+    official.add_argument(
         "--evidence", action="store_true", help="run both periods of DEC-1 and give the result"
+    )
+    official.add_argument(
+        "--round-1", action="store_true", help="run round 1 of the versions of DEC-1"
     )
     args = parser.parse_args(argv)
     days = (args.first_day, args.last_day)
-    if args.evidence:
+    if args.evidence or args.round_1:
         if any(days):
-            parser.error("--evidence takes no --from or --to")
+            parser.error(f"{'--evidence' if args.evidence else '--round-1'} takes no --from or --to")
     elif not all(days):
-        parser.error("give --from and --to, or --evidence")
+        parser.error("give --from and --to, --evidence or --round-1")
     elif args.last_day < args.first_day:
         parser.error("--to is before --from")
 
     today = today or datetime.now(timezone.utc).date()
     last_full_month_end = today.replace(day=1) - timedelta(days=1)
+    if args.round_1:
+        return _round_1(last_full_month_end)
     dec1 = {
         "first": report.FIRST_PERIOD,
         "later": (report.LATER_PERIOD_FIRST_DAY, last_full_month_end),
@@ -90,7 +100,57 @@ def main(argv: Optional[list[str]] = None, *, today: Optional[date] = None) -> i
         }
     else:
         document = {**commit, **runs[0]}
+    return _write(stem, document)
 
+
+def _round_1(later_end: date) -> int:
+    """Round 1 of DEC-1: V1 to V4 on the first period, then the best one once on the later."""
+    first = report.FIRST_PERIOD
+    later = (report.LATER_PERIOD_FIRST_DAY, later_end)
+    try:
+        # As above, every history is read before the first run, also that of the later period.
+        candles = {
+            (name, period): load_candles(*_bounds(*period), params=version.rules)
+            for period in (first, later)
+            for name, version in VERSIONS.items()
+        }
+    except HistoryDataError as exc:
+        print(f"FAILED: {exc}", file=sys.stderr)
+        return 1
+
+    commit = _commit()
+
+    def replay(name: str, period: str, days: tuple[date, date]) -> dict:
+        print(f"Replaying {name}, {days[0]} to {days[1]} ...", flush=True)
+        version = VERSIONS[name]
+        result = run_replay(
+            candles[name, days], *_bounds(*days), params=version.rules, risk_config=version.risk
+        )
+        return _run(result, period, *days)
+
+    versions = {name: replay(name, "first", first) for name in VERSIONS}
+    best, meets_all = report.best_of_round_1(
+        {name: run["summary"] for name, run in versions.items()}
+    )
+    later_run = replay(best, "later", later) if meets_all else None
+    keep = later_run is not None and report.decide(
+        versions[best]["summary"], later_run["summary"]
+    ) == "KEEP"
+    outcome = "KEEP" if keep else "NOT KEEP"
+    document = {
+        **commit,
+        "outcome": outcome,
+        "best": best,
+        "next": report.after_round_1(outcome, None if best is None else versions[best]["summary"]),
+        "versions": versions,
+        "later": later_run,
+    }
+    last_day = first[1].isoformat() if later_run is None else later_run["to"]
+    return _write(f"round1_{first[0]}_{last_day}", document)
+
+
+def _write(stem: str, document: dict) -> int:
+    """Write the Markdown and the JSON file and show the figures of DEC-1."""
     # Both texts are built before either file is written.
     files = {
         REPORT_DIR / f"{stem}.md": report.markdown(document),

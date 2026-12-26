@@ -598,8 +598,9 @@ trading-tool/
 │   ├── pipeline.py
 │   ├── replay/                   # replay of the crypto 1H rules over stored candles (M1)
 │   │   ├── __main__.py           # command: replays a period and writes its report
-│   │   ├── report.py             # figures of a run, the DEC-1 limits and KEEP/CHANGE/RETIRE
-│   │   └── runner.py             # candles to trades through the app's signal, risk and execution code
+│   │   ├── report.py             # figures of a run, the DEC-1 limits and what follows from them
+│   │   ├── runner.py             # candles to trades through the app's signal, risk and execution code
+│   │   └── versions.py           # the versions V1 to V4 of DEC-1 as data
 │   ├── cli.py
 │   ├── watchlists.py             # WatchlistStore — canonical-ID watchlists (2A7B)
 │   └── streamlit_app.py
