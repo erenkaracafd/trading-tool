@@ -22,6 +22,7 @@ from trade_tool.config import (
     StrategyConfig,
     TREND_BREAKOUT,
     sentiment_label,
+    state_dir_error,
 )
 from trade_tool.display import decision_plan_to_dataframe, print_radar_summary
 from trade_tool.execution import TradeExecutor
@@ -210,6 +211,12 @@ def run_streamlit_app() -> None:
     import plotly.graph_objects as go
 
     st.set_page_config(page_title="Trade Tool — Long/Short Radar", layout="wide", page_icon="📡")
+
+    # Before the reset button, the executor or a scan can touch the ledger or the network.
+    folder_error = state_dir_error()
+    if folder_error:
+        st.error(folder_error)
+        st.stop()
 
     cfg = StrategyConfig()
 

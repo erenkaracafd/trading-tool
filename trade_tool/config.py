@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
@@ -162,7 +163,12 @@ DEFAULT_LIMIT = 300
 # Crypto scans need a long 1H history so the BTC EMA400 regime filter is
 # warmed up (Binance serves at most 1000 candles per request).
 CRYPTO_DEFAULT_LIMIT = 1000
-STORAGE_PATH = "trades.json"
+# The paper ledger. When TRADE_TOOL_STATE_DIR is set, the ledger lives in that
+# folder, and its lock file and the decision audit follow it. When it is not set
+# or empty, the ledger is trades.json in the working directory.
+STATE_DIR_ENV = "TRADE_TOOL_STATE_DIR"
+STATE_DIR = os.environ.get(STATE_DIR_ENV, "")
+STORAGE_PATH = os.path.join(STATE_DIR, "trades.json")
 VALID_SIDES = ("LONG", "SHORT")
 # An entry whose risk, after cash and the portfolio limits, would be below this
 # share of the planned risk per trade is skipped (RiskConfig.min_planned_risk_share).
@@ -242,6 +248,19 @@ TREND_BREAKOUT = TrendBreakoutConfig()
 # ---------------------------------------------------------------------------
 # Configuration helper
 # ---------------------------------------------------------------------------
+
+def state_dir_error() -> Optional[str]:
+    """Why the ledger must not be opened, or None.
+
+    A state folder that is set has to exist. The app does not create it, because
+    a typing error would otherwise start an empty ledger.
+    """
+    if not STATE_DIR or os.path.isdir(STATE_DIR):
+        return None
+    # Backticks keep the backslashes of a Windows path on the dashboard.
+    return (f"{STATE_DIR_ENV} points to `{STATE_DIR}`, which is not an existing folder. "
+            "Create the folder first; the app does not create it.")
+
 
 def sentiment_label(score: Optional[float], threshold: float) -> str:
     """Human-readable bucket for a sentiment score, using the same threshold
