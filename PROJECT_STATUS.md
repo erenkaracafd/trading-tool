@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `abfd0e8` (PR #204, merged 2026-12-27; round 2 of the
-versions).
-**Evidence used:** current code and tests, merged history through PR #204, GitHub issues #147,
-#195 and #199 and the GitHub run of `main` at `abfd0e8`.
+**Reviewed merged base:** `main` at `293a1c6` (PR #211, merged 2026-12-27; M4-3, the AI shadow
+service in the loop).
+**Evidence used:** current code and tests, merged history through PR #211, GitHub issues #133,
+#203 and #206 and the GitHub run of `main` at `293a1c6`.
 
 | Area | State |
 |------|-------|
@@ -12,13 +12,14 @@ versions).
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M2-4 delivered (#202); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 to M4-3 delivered (#147, #199, #206); M5-1 delivered for the command line (#195) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
-| Phase 3A AI foundation | In progress (#133): schemas and mock (#144), shadow service (#147) and audit store (#199) merged; the command line runs the service with the mock (`--ai-mode shadow`, M4-3, #206) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M2-4 delivered (#202); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 to M4-3 delivered (#147, #199, #206); M4-4 delivered (#133 closed); M5-1 delivered for the command line (#195); M5-3 delivered (#203: the trading calendar of Borsa Istanbul) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the closeout of Phase 3A (M4-4) and the groundwork for BIST (M5). M3, the paper run,
-waits for a strategy that has passed its replay.
+**Next step:** the groundwork for BIST: the check of the stock data (M5-2) and the dashboard part of
+M5-1. Then the maintainer decides the BIST strategy (DEC-8). M3, the paper run, waits for a strategy
+that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -26,9 +27,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `abfd0e8` (PR #204)
-  ([GitHub run 52028357236](https://github.com/erenkaracafd/trading-tool/actions/runs/52028357236)):
-  **2,828 passed**.
+- Full suite on `main` at `293a1c6` (PR #211)
+  ([GitHub run 52047159842](https://github.com/erenkaracafd/trading-tool/actions/runs/52047159842)):
+  **2,901 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -383,6 +384,13 @@ A reset or a blocked file should never lose a trade record.
   app loads nothing of `trade_tool.ai`.
 - Not changed: the dashboard. There is no vendor adapter, prompt or key.
 
+## M4-4: closeout of Phase 3A (#133)
+
+Every point of the acceptance list of #133 is met; the evidence, point by point, is in a comment
+there. Two things are left for the first vendor adapter (M4-5): a hard deadline in its network
+client, because the service does not interrupt a provider that hangs, and a decision whether a
+signal that is tried again on the same candle is asked about again.
+
 ## M5-1: BIST analysis without a key, command line (#195)
 
 - `--equity-provider` (`twelve-data`, the default, or `yahoo`) chooses the source of
@@ -394,6 +402,19 @@ A reset or a blocked file should never lose a trade record.
 - Stocks stay analysis-only: no position, no ledger. The dashboard is unchanged (a second issue).
 - Live check on 2026-12-27 without a key: THYAO, ASELS and KCHOL each returned 300 daily candles
   up to 2026-12-25 (the exchange was closed for the weekend).
+
+## M5-3: trading calendar of Borsa Istanbul (#203)
+
+- `trade_tool/market_data/calendars/xist.csv` lists the 186 weekdays from 2013 to 2027 on which the
+  exchange held no session or only the morning one (153 closed, 33 half), each with its official
+  source. 2023-02-08 counts as closed, because the exchange cancelled the trades of that day.
+- `day_kind(venue, day)` in `trade_tool/market_data/calendar.py` answers `full`, `half`, `closed` or
+  `unknown`. A year that the file does not cover and a venue without a file are unknown, never
+  guessed. The file is checked when it is read: a year without one of its fixed holidays or a feast
+  is refused.
+- Compared with the daily candles of large stocks: nobody traded on a closed day, and the three open
+  days without data (2016-01-22, 2020-03-11 and 2024-04-09) are gaps of the source.
+- Nothing in the app uses the calendar yet; the check of the BIST data (M5-2) will.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
@@ -771,9 +792,8 @@ scanning (2A10D).
 
 ## Truthful limitations (verified at this checkpoint)
 
-- Paper positions open and close only when the app runs (CLI scan, `--loop` or the
-  dashboard), so the 60 closed trades that the Financial Phase 1 verdict needs depend on
-  running time. A stop reached while it was off is booked at the next 1H cycle.
+- Paper positions are managed only while the app runs (CLI scan, `--loop` or the dashboard). A
+  stop reached while it was off is booked at the next 1H cycle. New positions are off (#202).
 - The crypto scan fetches its symbols one after another. On 2026-12-25 connections to
   `api.binance.com` timed out and the dashboard waited more than 55 s; a later run of the
   same code finished in 31 s.
@@ -783,9 +803,10 @@ scanning (2A10D).
   Twelve Data plan (Issue #8 decision record); no paid-plan assumptions belong here.
 - Twelve Data maps `RAW` and `SPLIT_ADJUSTED`; Yahoo supports only
   `SPLIT_ADJUSTED`. Neither supports `TOTAL_RETURN`.
-- No authoritative equity holiday/half-day calendar or general non-24/7
-  session-aware freshness/gap derivation exists. `sessions.py` provides conservative
-  weekday templates, and the Gate A static daily diagnostic does not constitute an
+- XIST has a calendar of holidays, half days and exceptional closures, 2013 to 2027
+  (`trade_tool/market_data/calendar.py`, #203), which nothing reads yet; XNAS and XNYS have none,
+  and there is no general non-24/7 session-aware freshness/gap derivation. `sessions.py` provides
+  conservative weekday templates, and the Gate A static daily diagnostic does not constitute an
   authoritative exchange calendar.
 - The Streamlit equity section (2A8C plus direct lookup 2A9A and bounded scan
   universe 2A9B) is analysis-only
@@ -1315,16 +1336,15 @@ historical section are not current backlog declarations.
   watchlist management and watchlist scanning, plus a bounded unified crypto+equity
   daily scan. Streamlit exposes multi-market search/watchlist/daily analysis and
   unified analysis-only ranking. These paths do not execute equity trades.
-- Original Phase 2A deferrals remain: no authoritative exchange holiday/half-day
-  calendar, no intraday equities, and no ETF/INDEX application support. The static
-  weekday/session diagnostic used by Gate A is conservative daily diagnostics, not an
+- Original Phase 2A deferrals remain: no intraday equities and no ETF/INDEX application support; an
+  XIST calendar exists as data (#203) but the diagnostics do not use it, and XNAS and XNYS have none.
+  The static weekday/session diagnostic used by Gate A is conservative daily diagnostics, not an
   authoritative exchange calendar.
 - Merged #141 / PR #142 delivers the Yahoo adapter; #132 representative smoke is
   PASS. The [final disposition](docs/GATE_A_FINAL_DISPOSITION.md) was accepted,
   PR #143 merged and #132 closed on 2026-09-28. Gate A is cleared for that bounded
-  scope; Phase 3A is IN PROGRESS: #144's offline foundation, the shadow service (#147) and
-  its audit store (#199) are merged, and M4-3 (#206) put the service into the loop of the
-  command line; the closeout of #133 is still open.
+  scope; Phase 3A is complete (#133): #144's offline foundation, the shadow service (#147), its
+  audit store (#199) and the loop of the command line (#206). It has no vendor adapter.
   #136 was closed on
   2026-12-25 because its provider decision is delivered.
 
