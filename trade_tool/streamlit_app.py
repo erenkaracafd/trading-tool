@@ -1088,9 +1088,8 @@ def _render_multi_market_section(st, go, cfg) -> None:
             query = st.text_input(
                 "Search equities (symbol or company name)", key="equity_search_query"
             )
-            search_submitted = st.form_submit_button(
-                "Search", key="equity_search_submit", disabled=not query.strip()
-            )
+            # Always enabled: a browser sends the typed text only with the form.
+            search_submitted = st.form_submit_button("Search", key="equity_search_submit")
 
         if search_submitted:
             # Direct analysis belongs to the exact current search result set.

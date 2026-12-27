@@ -55,7 +55,9 @@ def panel(monkeypatch, tmp_path):
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TWELVE_DATA_API_KEY", raising=False)
-    stand = SimpleNamespace(built=[], asked=[], unknown=set(), broken_pairs=set(), selected={})
+    stand = SimpleNamespace(
+        built=[], asked=[], requests=[], unknown=set(), broken_pairs=set(), selected={}
+    )
     stand.session = _make_mock_streamlit_module().session_state
     cache = _cache_resource()
 
@@ -78,6 +80,10 @@ def panel(monkeypatch, tmp_path):
     def build(**kwargs):
         stand.built.append(kwargs)
         stand_ins = {"ccxt_fetcher": SimpleNamespace(fetch_ohlcv=pairs)}
+        if kwargs.get("twelve_data_api_key"):
+            stand_ins["twelve_data_session"] = SimpleNamespace(
+                get=lambda *args, **_kwargs: stand.requests.append(args)
+            )
         if kwargs.get("xist_equity_provider") == "YAHOO_FINANCE":
             stand_ins["yahoo_ticker_factory"] = ticker
         return build_application_market_data_service(**kwargs, **stand_ins)
@@ -296,6 +302,17 @@ def test_each_source_keeps_its_own_service(panel, monkeypatch):
         {"xist_equity_provider": "YAHOO_FINANCE"},
     ]
     assert panel.asked == ["THYAO.IS"]
+
+
+def test_the_search_button_is_enabled_and_an_empty_search_asks_nothing(panel, monkeypatch):
+    monkeypatch.setenv("TWELVE_DATA_API_KEY", KEY)
+
+    st, _ = panel.render(TWELVE, press="equity_search_submit")
+
+    [button] = st.form_submit_button.call_args_list
+    assert not button.kwargs.get("disabled", False)
+    assert _texts(st, "error") == ["Equity search failed: search query must not be blank"]
+    assert panel.requests == []
 
 
 @pytest.mark.parametrize("key", [None, "", "   "])
