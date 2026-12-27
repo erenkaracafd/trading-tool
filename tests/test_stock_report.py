@@ -455,3 +455,152 @@ def test_the_report_of_a_run_without_a_trade_has_no_ratio():
 
     assert "| B1 | 0 (missed) | n/a (missed) | n/a (missed) |" in text
     assert "| Standard error of the average R | n/a |" in text
+
+
+# DEC-16: the account in dollars
+
+DOLLARS = {"initial_cash": 100_000.0, "currency": "USD", "conversion_cost": 0.0025}
+DOLLAR_EQUITY = (10_000.0, 11_000.0, 9_000.0, 11_000.0, 10_450.0)  # EQUITY at RATES
+
+
+def dollar_figures(equity=DOLLAR_EQUITY) -> dict:
+    return figures_of(result_of(equity=equity, cash=equity, settings=DOLLARS))
+
+
+def judged_usd(per=2.0, *, drawdown=10.0, gain=30.0, **changes) -> dict:
+    """Figures of a dollar run that meet every limit of the last round, with changes."""
+    figures = judged(per, gain=gain, **changes)
+    del figures["max_drawdown_try_pct"]
+    usd = {"gain_pct": gain, "max_drawdown_pct": drawdown, "gain_per_drawdown": per}
+    return {**figures, "usd": usd, "settings": DOLLARS}
+
+
+def test_a_run_in_dollars_has_its_equity_in_dollars_already():
+    figures = dollar_figures()
+
+    assert figures["usd"] == pytest.approx(FULL["usd"])  # the account of FULL, in dollars
+    assert figures["by_calendar_year"]["2011"] == pytest.approx(FULL["by_calendar_year"]["2011"])
+    assert figures["gain_try_pct"] == pytest.approx(25.4)  # 10,450 dollars at 12: 125,400 TRY
+    assert "max_drawdown_try_pct" not in figures
+
+
+def test_the_starting_money_is_the_first_value_of_the_drawdown_in_dollars():
+    usd = dollar_figures((9_000.0,) * 5)["usd"]  # 100,000 TRY at a rate of 10 are 10,000
+
+    assert usd["max_drawdown_pct"] == pytest.approx(10.0)
+    assert usd["gain_pct"] == pytest.approx(-10.0)
+
+
+@pytest.mark.parametrize("period", ["first", "exam"])
+@pytest.mark.parametrize(
+    ("limit", "changes", "met"),
+    [
+        ("profit_factor", {"factor": 1.19}, False),
+        ("profit_factor", {"factor": 1.20}, True),
+        ("average_r", {"r": 0.09}, False),
+        ("average_r", {"r": 0.10}, True),
+        ("gain_usd", {"gain": 0.0}, False),
+        ("gain_usd", {"gain": 0.01}, True),
+        ("beats_bist100", {"per": 1.0}, False),
+        ("beats_bist100", {"per": 1.01}, True),
+    ],
+)
+def test_each_limit_of_dec_16_that_both_periods_share(period, limit, changes, met):
+    assert report.keep_limits(judged_usd(**changes), period, "official")[limit] is met
+
+
+@pytest.mark.parametrize(
+    ("period", "limit", "changes", "met"),
+    [
+        ("first", "trades", {"trades": 449}, False),
+        ("first", "trades", {"trades": 450}, True),
+        ("exam", "trades", {"trades": 119}, False),
+        ("exam", "trades", {"trades": 120}, True),
+        ("first", "max_drawdown_usd", {"drawdown": 35.0}, True),
+        ("first", "max_drawdown_usd", {"drawdown": 35.01}, False),
+        ("exam", "max_drawdown_usd", {"drawdown": 25.0}, True),
+        ("exam", "max_drawdown_usd", {"drawdown": 25.01}, False),
+    ],
+)
+def test_each_limit_of_dec_16_that_differs_between_the_periods(period, limit, changes, met):
+    assert report.keep_limits(judged_usd(**changes), period, "official")[limit] is met
+
+
+def test_dec_16_has_no_limits_for_the_fallback_data():
+    with pytest.raises(ValueError, match="no limits for the fallback data"):
+        report.keep_limits(judged_usd(), "first", "fallback")
+
+
+@pytest.mark.parametrize(
+    ("runs", "best", "following", "why"),
+    [
+        pytest.param(
+            {"B1": judged_usd(9.0, drawdown=36.0), "B2": judged_usd(1.5)},
+            "B2", "EXAM", "B2 goes to the last exam", id="one version passes",
+        ),
+        pytest.param(
+            {"B1": judged_usd(2.0), "B2": judged_usd(3.0)},
+            "B2", "EXAM", "of the last round that meet every limit", id="the better of two",
+        ),
+        pytest.param(
+            {"B1": judged_usd(trades=449), "B2": judged_usd(r=0.09)},
+            None, "RETIRE",
+            "no version of the last round meets every limit. This ends the BIST attempts for good.",
+            id="neither passes",
+        ),
+    ],
+)
+def test_what_follows_the_last_round(runs, best, following, why):
+    assert report.after_last_round(runs, "official") == {"best": best, "next": following}
+
+    text = report.markdown(document("last round", runs))
+    assert text.startswith(f"# BIST strategy, last round: {following}\n")
+    assert why in text
+
+
+@pytest.mark.parametrize(
+    ("changes", "following", "why"),
+    [
+        pytest.param({}, "KEEP", "B2 meets every limit of the last exam and is kept.", id="kept"),
+        pytest.param(
+            {"drawdown": 25.01, "trades": 119}, "RETIRE",
+            "B2 misses these limits of the last exam: closed trades, maximum drawdown in dollars. "
+            "The strategy is retired. This ends the BIST attempts for good.",
+            id="retired for good",
+        ),
+    ],
+)
+def test_what_follows_the_exam_in_dollars(changes, following, why):
+    runs = {"B2": judged_usd(**{"trades": 120, "first_day": "2023-01-02", **changes})}
+
+    assert report.after_exam(runs["B2"], "official") == following
+    text = report.markdown(document("exam", runs))
+    assert text.startswith(f"# BIST strategy, last exam: {following}\n")
+    assert why in text and "| at most 25% |" in text
+
+
+def test_the_report_of_a_dollar_run_names_its_account_and_limits_the_drawdown_in_dollars():
+    text = report.markdown(document("last round", {"B1": judged_usd()}))
+
+    assert text.isascii()
+    for line in (
+        "Account: US dollars; each change of money costs 0.25%.",
+        "| Version | Closed trades | Profit factor | Average R | Maximum drawdown in USD "
+        "| Gain in USD | Gain per drawdown in USD | All limits |",
+        "| KEEP limit | at least 450 | at least 1.20 | at least +0.10 | at most 35% | above 0% "
+        "| above the BIST 100 | - |",
+        "| B1 | 450 (met) | 1.500 (met) | +0.200 (met) | 10.00% (met) | +30.00% (met) "
+        "| 2.00 (met) | met |",
+        "| BIST 100, bought and held | - | - | - | 20.00% | +10.00% | 1.00 | - |",
+        '- Setting currency: "USD"',
+        "| Gain in TRY | +25.40% |",
+    ):
+        assert line in text.splitlines()
+
+
+def test_a_report_in_lira_names_no_account_and_ends_nothing_for_good():
+    runs = {"B2": judged(trades=119, first_day="2023-01-02")}
+
+    text = report.markdown(document("exam", runs))
+
+    assert "Account:" not in text and "for good" not in text
