@@ -594,6 +594,30 @@ def _require_state_dir(parser: argparse.ArgumentParser) -> None:
         parser.error(error)
 
 
+def _check_ai_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse --ai-mode shadow with a command that runs no crypto scan."""
+    others = (("--report", "report"), ("--reset", "reset"), ("--risk-status", "risk_status"),
+              *_ALL_EQUITY_FLAGS)
+    conflicts = [flag for flag, attr in others if getattr(args, attr) not in (None, False)]
+    if conflicts:
+        parser.error("--ai-mode shadow cannot be combined with " + ", ".join(conflicts))
+
+
+def _shadow_observer():
+    """The observer of --ai-mode shadow: the shadow service with the offline mock.
+
+    Imported here, so that a run without the option loads nothing of ``trade_tool.ai``.
+    """
+    from trade_tool.ai.audit import AIAuditStore, ai_audit_path
+    from trade_tool.ai.loop import CycleObserver
+    from trade_tool.ai.mock_provider import MockAIProvider
+    from trade_tool.ai.schemas import AIMode
+    from trade_tool.ai.service import AIShadowService, ShadowServiceConfig
+
+    service = AIShadowService(ShadowServiceConfig(mode=AIMode.SHADOW), MockAIProvider())
+    return CycleObserver(service, AIAuditStore(ai_audit_path(STORAGE_PATH)), "mock-v1")
+
+
 def _run_risk_status(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Print current mark-to-market portfolio risk metrics and position stop levels."""
     from trade_tool.risk.models import OpenPositionRiskInput
@@ -796,8 +820,18 @@ def run_cli() -> None:
         help="Where --equity-analyze, --equity-watchlist-scan and --unified-daily-scan get "
              "stock prices (default twelve-data). yahoo needs no key and serves XIST only",
     )
+    parser.add_argument(
+        "--ai-mode",
+        choices=("disabled", "shadow"),
+        default="disabled",
+        help="AI observation of the crypto scan (default disabled). shadow asks the offline "
+             "mock, the only provider there is, about each cycle with an entry signal and "
+             "records the answer in ai_audit.jsonl beside the ledger. Trades are not affected",
+    )
     args = parser.parse_args()
     _check_equity_provider(parser, args)
+    if args.ai_mode == "shadow":
+        _check_ai_mode(parser, args)  # before anything is opened
 
     if args.risk_status:
         _require_state_dir(parser)
@@ -888,6 +922,7 @@ def run_cli() -> None:
         print_eod_report_to_console(executor, data, cfg)
         return
 
+    observer = _shadow_observer() if args.ai_mode == "shadow" else None
     while True:
         try:
             active_syms = list(executor.portfolio.active_positions.keys())
@@ -941,6 +976,12 @@ def run_cli() -> None:
                     executor.last_decision_plan,
                     audit_error=executor.last_decision_audit_error,
                 )
+
+            # Last of all: a slow provider then delays nothing but the next scan.
+            if observer is not None:
+                line = observer.observe(executor.last_cycle_audit)
+                if line:
+                    print(line)
 
         except Exception as e:  # noqa: BLE001 - keep the unattended loop alive
 

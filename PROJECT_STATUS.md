@@ -12,12 +12,12 @@ versions).
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M2-4 delivered (#202); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 and M4-2 delivered (#147, #199); M5-1 delivered for the command line (#195) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
-| Phase 3A AI foundation | In progress (#133): schemas and mock (#144), shadow service (#147) and audit store (#199) merged; the app uses none of it yet (M4-3) |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M2-4 delivered (#202); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 to M4-3 delivered (#147, #199, #206); M5-1 delivered for the command line (#195) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Phase 3A AI foundation | In progress (#133): schemas and mock (#144), shadow service (#147) and audit store (#199) merged; the command line runs the service with the mock (`--ai-mode shadow`, M4-3, #206) |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the rest of Phase 3A (M4-3) and the groundwork for BIST (M5). M3, the paper run,
+**Next step:** the closeout of Phase 3A (M4-4) and the groundwork for BIST (M5). M3, the paper run,
 waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
@@ -354,8 +354,8 @@ A reset or a blocked file should never lose a trade record.
 - One record per call, in memory only (the newest 1,000). Each attempt holds the usage its answer
   reported, also a discarded one; the record's own usage is that of the accepted answer. Of an
   error only the class name is kept.
-- Nothing in the app imports the service: paper trading is unchanged, and there is no vendor
-  adapter.
+- Only the command line uses the service, since M4-3 (below): paper trading is unchanged, and
+  there is no vendor adapter.
 
 ## M4-2: durable AI audit store (#199)
 
@@ -365,7 +365,23 @@ A reset or a blocked file should never lose a trade record.
 - Writes go under `ai_audit.lock` and are synced to disk. Reading refuses a torn, blank or unknown
   line with its number.
 - `ai_audit_path` puts `ai_audit.jsonl` beside the ledger (or in `storage/`), like the decision
-  audit. Nothing in the app writes it yet (M4-3).
+  audit. The command line writes it with `--ai-mode shadow` (M4-3).
+
+## M4-3: the shadow service in the loop, with the mock (#206)
+
+- `--ai-mode` of the command line, for the crypto scan and its `--loop`: `disabled` (the default)
+  or `shadow`. `shadow` asks the offline mock, the only provider there is, and is refused together
+  with `--report`, `--reset`, `--risk-status`, an equity command or `--unified-daily-scan`.
+- A cycle whose planned decisions hold an entry candidate is asked about once, approved or not, so
+  refused signals are too while crypto entries are off. The request carries the snapshot and the
+  planned plan of that cycle; the outcome goes into `ai_audit.jsonl` beside the ledger.
+- The question comes last, after the trades and the decision audit are saved and the scan is
+  printed, and one line on the console tells its outcome. A failing provider or an audit file that
+  cannot be written leaves that line, and the loop goes on. No answer has any effect.
+- `evaluate_and_trade_all` leaves the audit of its cycle in `executor.last_cycle_audit`, None when
+  there was none; `CycleObserver` (`trade_tool/ai/loop.py`) asks about it. Without the option the
+  app loads nothing of `trade_tool.ai`.
+- Not changed: the dashboard. There is no vendor adapter, prompt or key.
 
 ## M5-1: BIST analysis without a key, command line (#195)
 
@@ -1307,7 +1323,8 @@ historical section are not current backlog declarations.
   PASS. The [final disposition](docs/GATE_A_FINAL_DISPOSITION.md) was accepted,
   PR #143 merged and #132 closed on 2026-09-28. Gate A is cleared for that bounded
   scope; Phase 3A is IN PROGRESS: #144's offline foundation, the shadow service (#147) and
-  its audit store (#199) are merged, and the integration into the loop is M4-3 (#133).
+  its audit store (#199) are merged, and M4-3 (#206) put the service into the loop of the
+  command line; the closeout of #133 is still open.
   #136 was closed on
   2026-12-25 because its provider decision is delivered.
 

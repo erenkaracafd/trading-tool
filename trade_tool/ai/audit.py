@@ -3,8 +3,8 @@
 The file is append-only, one JSON object per line: the record of the call and, for an
 accepted answer, its observation. A line holds neither the snapshot and the plan of the
 request (the decision audit has them under the same cycle ID, and the fingerprints say
-which ones they were) nor the text of an error, a prompt or a key. Nothing in the app
-imports this module yet.
+which ones they were) nor the text of an error, a prompt or a key. ``trade_tool.ai.loop``
+writes it for ``--ai-mode shadow`` of the command line.
 """
 
 from dataclasses import dataclass, fields, is_dataclass
