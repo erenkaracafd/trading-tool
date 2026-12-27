@@ -2184,7 +2184,7 @@ the full operating manual. Its governance rules:
   caps, stale-queue revalidation, and terminal outcome reports — refine the queue
   without changing any governance rule above. Operational detail lives in
   [`tools/automation/README.md`](tools/automation/README.md) and
-  [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+  [`docs/PROJECT_STATUS_HISTORY.md`](docs/PROJECT_STATUS_HISTORY.md).
 
 ## 40. Final Principle
 
