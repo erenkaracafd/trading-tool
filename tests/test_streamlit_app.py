@@ -1568,7 +1568,7 @@ class TestEquitySearchBehavior:
             c for c in st.form_submit_button.call_args_list
             if c[1].get("key") == "equity_search_submit"
         ]
-        assert submit_calls and submit_calls[0][1]["disabled"] is True
+        assert submit_calls and not submit_calls[0][1].get("disabled", False)
         error_texts = [c[0][0] for c in st.error.call_args_list]
         assert any("must not be blank" in t for t in error_texts)
 
