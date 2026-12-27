@@ -1,8 +1,9 @@
-"""Judge the runs of the stock engine by the limits of DEC-8 (M5-7).
+"""Judge the runs of the stock engine by the limits of DEC-8 and DEC-16 (M5-7, M5-10).
 
 ``figures`` holds what one run made, against the BIST 100 return index, both in US
-dollars. ``keep_limits`` says which limits of DEC-8 it meets, and ``after_round_1``,
-``after_round_2`` and ``after_exam`` say what follows from the figures, without any
+dollars. ``keep_limits`` says which limits it meets: those of DEC-16 for a run with an
+account in dollars, otherwise those of DEC-8. ``after_round_1``, ``after_round_2``,
+``after_last_round`` and ``after_exam`` say what follows from the figures, without any
 further choice. Everything is plain values ready for JSON; nothing here reads data
 or writes files.
 """
@@ -24,9 +25,16 @@ KEEP_MAX_DRAWDOWN_PCT = 20.0  # in TRY
 CHANGE_PROFIT_FACTOR = 1.10
 ENOUGH_TRADES = {2010: 450, 2016: 250}  # by the year in which the first period starts
 ENOUGH_EXAM_TRADES = 120
+# The limits of DEC-16, for an account in dollars on the official files. "first" is the
+# last round, "exam" its exam; the drawdown is that of the equity in dollars.
+DOLLAR_PROFIT_FACTOR = 1.20
+DOLLAR_AVERAGE_R = 0.10
+DOLLAR_MAX_DRAWDOWN_PCT = {"first": 35.0, "exam": 25.0}
+DOLLAR_ENOUGH_TRADES = {"first": 450, "exam": 120}
 
 BEST_TRADES = 10  # their share of the profit is information only
 _ROUNDING = 1e-9  # a figure exactly on its limit meets it, despite float rounding
+_FOR_GOOD = "This ends the BIST attempts for good."  # DEC-16
 _SOURCES = {
     "official": "the official files",
     "fallback": "the fallback data (all listed stocks, from Yahoo Finance)",
@@ -36,6 +44,7 @@ _LIMIT_NAMES = {  # the keys of keep_limits, as text
     "profit_factor": "profit factor",
     "average_r": "average R",
     "max_drawdown_try": "maximum drawdown in TRY",
+    "max_drawdown_usd": "maximum drawdown in dollars",
     "gain_usd": "gain in dollars",
     "beats_bist100": "gain per drawdown against the BIST 100",
 }
@@ -48,14 +57,25 @@ def figures(
 
     ``bist100`` are the closes of the BIST 100 return index in TRY and ``usd_try``
     the TRY for one dollar, both by day. A trading day of the run without a value
-    in one of them raises ``ValueError``. A ``_pct`` figure is in percent.
+    in one of them raises ``ValueError``. A ``_pct`` figure is in percent. A run with
+    an account in dollars has its trades and equity in dollars already, and no
+    drawdown in TRY.
     """
     days = [end.day for end in result.days]
-    equity = [end.equity for end in result.days]
+    equity = [end.equity for end in result.days]  # in the money of the account
     rates = [_value(usd_try, day, "US dollar rate") for day in days]
-    equity_usd = [value / rate for value, rate in zip(equity, rates)]
     index_usd = [_value(bist100, day, "BIST 100 close") / rate for day, rate in zip(days, rates)]
-    initial_cash = result.settings["initial_cash"]
+    initial_cash = result.settings["initial_cash"]  # TRY, whatever the account is in
+    if _in_dollars(result.settings):
+        equity_usd = equity
+        path_usd = [initial_cash / rates[0], *equity]  # the starting money is a value too
+        last_try = equity[-1] * rates[-1]
+        drawdown_try = {}
+    else:
+        equity_usd = [value / rate for value, rate in zip(equity, rates)]
+        path_usd = equity_usd  # the first close holds the starting cash
+        last_try = equity[-1]
+        drawdown_try = {"max_drawdown_try_pct": _max_drawdown_pct([initial_cash, *equity])}
     trades = result.trades
     position_of = {day: number for number, day in enumerate(days)}
     held = [position_of[t.exit_day] - position_of[t.entry_day] + 1 for t in trades]
@@ -69,10 +89,10 @@ def figures(
             statistics.stdev(multiples) / math.sqrt(len(multiples))
             if len(multiples) > 1 else None
         ),
-        "max_drawdown_try_pct": _max_drawdown_pct([initial_cash, *equity]),
-        "usd": _growth(equity_usd),  # the first close holds the starting cash
+        **drawdown_try,
+        "usd": _growth(path_usd),
         "bist100_usd": _growth(index_usd),  # bought at the first close and held
-        "gain_try_pct": _change_pct(initial_cash, equity[-1]),
+        "gain_try_pct": _change_pct(initial_cash, last_try),
         "by_exit_year": _groups(trades, lambda t: str(t.exit_day.year)),
         "by_calendar_year": _calendar_years(days, equity_usd, index_usd),
         "by_reason": _groups(trades, lambda t: t.reason),
@@ -92,7 +112,7 @@ def figures(
 
 
 def keep_limits(figures: dict, period: str, source: str) -> dict[str, bool]:
-    """Which KEEP limits of DEC-8 a run meets.
+    """Which KEEP limits a run meets: of DEC-16 for an account in dollars, else of DEC-8.
 
     ``period`` is "first", a period in which the versions compete, or "exam", the
     last exam. ``source`` is "official" for the official files or "fallback".
@@ -100,11 +120,16 @@ def keep_limits(figures: dict, period: str, source: str) -> dict[str, bool]:
     if source not in _SOURCES:
         raise ValueError(f"unknown source of the data: {source!r}")
     trades, average_r = figures["trades"], figures["average_r"]
+    needed, factor, least_r, most_drawdown = _asked(figures, period, source)
+    if _in_dollars(figures["settings"]):
+        drawdown, fall = "max_drawdown_usd", figures["usd"]["max_drawdown_pct"]
+    else:
+        drawdown, fall = "max_drawdown_try", figures["max_drawdown_try_pct"]
     return {
-        "trades": trades >= _needed_trades(figures, period),
-        "profit_factor": _factor_reaches(figures, KEEP_PROFIT_FACTOR[source]),
-        "average_r": average_r is not None and average_r >= KEEP_AVERAGE_R[source] - _ROUNDING,
-        "max_drawdown_try": figures["max_drawdown_try_pct"] <= KEEP_MAX_DRAWDOWN_PCT + _ROUNDING,
+        "trades": trades >= needed,
+        "profit_factor": _factor_reaches(figures, factor),
+        "average_r": average_r is not None and average_r >= least_r - _ROUNDING,
+        drawdown: fall <= most_drawdown + _ROUNDING,
         "gain_usd": figures["usd"]["gain_pct"] > _ROUNDING,
         "beats_bist100": trades > 0 and _higher(figures["usd"], figures["bist100_usd"]),
     }
@@ -139,6 +164,11 @@ def after_round_2(first: Mapping[str, dict], source: str) -> dict:
     return {"best": _best(passing, first), "next": "EXAM"}
 
 
+def after_last_round(first: Mapping[str, dict], source: str) -> dict:
+    """What follows the last round of DEC-16: as after round 2, by its own limits."""
+    return after_round_2(first, source)
+
+
 def after_exam(figures: dict, source: str) -> str:
     """The answer is "KEEP" when every limit of the last exam is met, otherwise "RETIRE"."""
     return "KEEP" if all(keep_limits(figures, "exam", source).values()) else "RETIRE"
@@ -147,22 +177,29 @@ def after_exam(figures: dict, source: str) -> str:
 def markdown(document: dict) -> str:
     """The report of a round or of the last exam as Markdown in plain ASCII.
 
-    ``document`` holds the "stage" ("round 1", "round 2" or "exam"), the "source"
-    of the data and the "runs", which map each version to its figures.
+    ``document`` holds the "stage" ("round 1", "round 2", "last round" or "exam"), the
+    "source" of the data and the "runs", which map each version to its figures.
     """
     stage, source, runs = document["stage"], document["source"], document["runs"]
     if stage == "exam":
         ((name, run),) = runs.items()  # one version sits the exam
         outcome, why = after_exam(run, source), _exam_reason(name, run, source)
-    elif stage in ("round 1", "round 2"):
-        decide = after_round_1 if stage == "round 1" else after_round_2
+    elif stage in ("round 1", "round 2", "last round"):
+        decide = {
+            "round 1": after_round_1, "round 2": after_round_2, "last round": after_last_round,
+        }[stage]
         follows = decide(runs, source)
         outcome, why = follows["next"], _round_reason(stage, follows)
     else:
         raise ValueError(f"unknown stage: {stage!r}")
     title = "last exam" if stage == "exam" else stage
     period = "exam" if stage == "exam" else "first"
-    lines = [f"# BIST strategy, {title}: {outcome}", "", f"Data: {_SOURCES[source]}.", "", why, ""]
+    lines = [f"# BIST strategy, {title}: {outcome}", "", f"Data: {_SOURCES[source]}.", ""]
+    account = next(iter(runs.values()))["settings"]
+    if _in_dollars(account):
+        cost = f"{account['conversion_cost']:.2%}"
+        lines += [f"Account: US dollars; each change of money costs {cost}.", ""]
+    lines += [why, ""]
     lines += _versions_table(runs, period, source)
     for name, run in runs.items():
         lines += _run_lines(name, run)
@@ -172,7 +209,7 @@ def markdown(document: dict) -> str:
 def _round_reason(stage: str, follows: dict) -> str:
     """One or two sentences that say what follows a round and why."""
     best, outcome = follows["best"], follows["next"]
-    among = "of round 2 that" if stage == "round 2" else "that"
+    among = {"round 2": "of round 2 that", "last round": "of the last round that"}.get(stage, "that")
     if outcome == "EXAM":
         return (
             f"{best} goes to the last exam: it has the highest gain per drawdown in dollars "
@@ -180,6 +217,8 @@ def _round_reason(stage: str, follows: dict) -> str:
         )
     if stage == "round 2":
         return "The strategy is retired: no version of round 2 meets every limit."
+    if stage == "last round":
+        return f"The strategy is retired: no version of the last round meets every limit. {_FOR_GOOD}"
     if best is None:
         return "The strategy is retired: no version has enough closed trades."
     lead = (
@@ -196,54 +235,68 @@ def _exam_reason(name: str, run: dict, source: str) -> str:
     met = keep_limits(run, "exam", source)
     missed = [_LIMIT_NAMES[key] for key, is_met in met.items() if not is_met]
     if missed:
+        for_good = f" {_FOR_GOOD}" if _in_dollars(run["settings"]) else ""
         return (
             f"{name} misses these limits of the last exam: {', '.join(missed)}. "
-            "The strategy is retired."
+            f"The strategy is retired.{for_good}"
         )
     return f"{name} meets every limit of the last exam and is kept."
 
 
 def _versions_table(runs: Mapping[str, dict], period: str, source: str) -> list[str]:
-    """The figures of DEC-8 for each version under a row with the limits, then the BIST 100."""
+    """The judged figures of each version under a row with the limits, then the BIST 100.
+
+    The drawdown with a limit is that of the money of the account. A TRY account also
+    shows the drawdown in dollars, a dollar account has no drawdown in TRY.
+    """
     first_run = next(iter(runs.values()))
+    dollars = _in_dollars(first_run["settings"])
+    needed, factor, least_r, most_drawdown = _asked(first_run, period, source)
     rows = [[
         "KEEP limit",
-        f"at least {_needed_trades(first_run, period)}",
-        f"at least {KEEP_PROFIT_FACTOR[source]:.2f}",
-        f"at least {KEEP_AVERAGE_R[source]:+.2f}",
-        f"at most {KEEP_MAX_DRAWDOWN_PCT:g}%",
+        f"at least {needed}",
+        f"at least {factor:.2f}",
+        f"at least {least_r:+.2f}",
+        f"at most {most_drawdown:g}%",
         "above 0%",
-        "-",
+        *([] if dollars else ["-"]),
         "above the BIST 100",
         "-",
     ]]
     for name, run in runs.items():
         met = keep_limits(run, period, source)
         usd = run["usd"]
+        if dollars:
+            fall, limit = usd["max_drawdown_pct"], met["max_drawdown_usd"]
+        else:
+            fall, limit = run["max_drawdown_try_pct"], met["max_drawdown_try"]
         rows.append([
             name,
             f"{run['trades']} ({_mark(met['trades'])})",
             f"{_factor(run['profit_factor'], run['trades'])} ({_mark(met['profit_factor'])})",
             f"{_r(run['average_r'])} ({_mark(met['average_r'])})",
-            f"{run['max_drawdown_try_pct']:.2f}% ({_mark(met['max_drawdown_try'])})",
+            f"{fall:.2f}% ({_mark(limit)})",
             f"{_pct(usd['gain_pct'])} ({_mark(met['gain_usd'])})",
-            f"{usd['max_drawdown_pct']:.2f}%",
+            *([] if dollars else [f"{usd['max_drawdown_pct']:.2f}%"]),
             f"{_per_drawdown(usd['gain_per_drawdown'])} ({_mark(met['beats_bist100'])})",
             _mark(all(met.values())),
         ])
     index = first_run["bist100_usd"]
+    index_fall = f"{index['max_drawdown_pct']:.2f}%"
     rows.append([
-        "BIST 100, bought and held", "-", "-", "-", "-",
+        "BIST 100, bought and held", "-", "-", "-",
+        index_fall if dollars else "-",
         _pct(index["gain_pct"]),
-        f"{index['max_drawdown_pct']:.2f}%",
+        *([] if dollars else [index_fall]),
         _per_drawdown(index["gain_per_drawdown"]),
         "-",
     ])
-    return _table(
-        ["Version", "Closed trades", "Profit factor", "Average R", "Maximum drawdown in TRY",
-         "Gain in USD", "Maximum drawdown in USD", "Gain per drawdown in USD", "All limits"],
-        rows,
-    )
+    header = [
+        "Version", "Closed trades", "Profit factor", "Average R",
+        f"Maximum drawdown in {'USD' if dollars else 'TRY'}", "Gain in USD",
+        *([] if dollars else ["Maximum drawdown in USD"]), "Gain per drawdown in USD", "All limits",
+    ]
+    return _table(header, rows)
 
 
 def _run_lines(name: str, run: dict) -> list[str]:
@@ -344,6 +397,24 @@ def _needed_trades(figures: dict, period: str) -> int:
     if year not in ENOUGH_TRADES:
         raise ValueError(f"no number of trades for a first period that starts in {year}")
     return ENOUGH_TRADES[year]
+
+
+def _in_dollars(settings: Mapping) -> bool:
+    """Whether the run of these settings had its account in dollars (DEC-16)."""
+    return settings.get("currency") == "USD"
+
+
+def _asked(figures: dict, period: str, source: str) -> tuple[int, float, float, float]:
+    """The closed trades, profit factor, average R and maximum drawdown that a run has to meet."""
+    if period not in ("first", "exam"):
+        raise ValueError(f"unknown period: {period!r}")
+    if not _in_dollars(figures["settings"]):
+        return (_needed_trades(figures, period), KEEP_PROFIT_FACTOR[source],
+                KEEP_AVERAGE_R[source], KEEP_MAX_DRAWDOWN_PCT)
+    if source != "official":
+        raise ValueError("DEC-16 sets no limits for the fallback data")
+    return (DOLLAR_ENOUGH_TRADES[period], DOLLAR_PROFIT_FACTOR, DOLLAR_AVERAGE_R,
+            DOLLAR_MAX_DRAWDOWN_PCT[period])
 
 
 def _factor_reaches(figures: dict, limit: float) -> bool:

@@ -101,7 +101,7 @@ def copy(output, target):
     return target / "out"
 
 
-def direct(market, version, period) -> dict:
+def direct(market, version, period, **account) -> dict:
     """The figures as direct calls of ``run`` and ``figures`` make them, as JSON values."""
     first, last = period
     days = list(market.index.index.date)
@@ -123,7 +123,7 @@ def direct(market, version, period) -> dict:
     result = run(
         [day for day in days if first <= day <= last], bars, strategy,
         first_stop_atr=version.first_stop_atr, trailing_stop_atr=version.trailing_stop_atr,
-        max_days=version.max_days, weight=version.weight,
+        max_days=version.max_days, weight=version.weight, **account,
     )
     figures = report.figures(
         result,
@@ -461,3 +461,101 @@ def test_prices_index_values_and_rates_after_2022_change_nothing_in_round_1(
     original = read_report(passed, "round1")
     assert changed_data["data_sha256"] != original["data_sha256"]
     assert changed_data["runs"] == original["runs"]
+
+
+# The last round (DEC-16)
+
+
+def lenient_dollars(patch, *, trades=1):
+    """Limits of DEC-16 that the made-up market meets, and a last round that starts in its data."""
+    patch.setattr(rounds, "LAST_FIRST_YEAR", 2016)
+    patch.setattr(report, "DOLLAR_PROFIT_FACTOR", 0.0)
+    patch.setattr(report, "DOLLAR_AVERAGE_R", -1000.0)
+    patch.setattr(report, "DOLLAR_MAX_DRAWDOWN_PCT", {"first": 100.0, "exam": 100.0})
+    patch.setattr(report, "DOLLAR_ENOUGH_TRADES", {"first": trades, "exam": trades})
+
+
+def in_dollars(market) -> dict:
+    """The account that DEC-16 asks for, as ``run`` takes it."""
+    rates = dict(zip(market.index.index.date, market.index["usd_try"]))
+    return {"usd_try": rates, "conversion_cost": 0.0025}
+
+
+@pytest.fixture(scope="module")
+def last(folder, tmp_path_factory):
+    """The output of a last round that says EXAM."""
+    output = tmp_path_factory.mktemp("last")
+    with pytest.MonkeyPatch.context() as patch:
+        lenient_dollars(patch)
+        assert command(folder, output, "--last-round") == 0
+    return output
+
+
+def test_the_last_round_runs_b1_and_b2_with_the_idle_money_in_dollars(market, last):
+    report_last = read_report(last, "last_round")
+
+    assert (report_last["stage"], report_last["first_year"], report_last["next"]) == (
+        "last round", 2016, "EXAM"
+    )
+    assert report_last["runs"] == {
+        name: direct(market, VERSIONS[name], FIRST, **in_dollars(market)) for name in ("B1", "B2")
+    }
+    assert report_last["rules"] == {name: asdict(VERSIONS[name]) for name in ("B1", "B2")}
+    text = (last / "last_round.md").read_text(encoding="utf-8")
+    assert text.startswith("# BIST strategy, last round: EXAM")
+    assert "Account: US dollars; each change of money costs 0.25%." in text
+
+
+def test_the_exam_follows_the_last_round_and_no_earlier_one(
+    market, folder, passed, last, tmp_path, monkeypatch, capsys
+):
+    output = copy(passed, tmp_path)  # its round 1 says EXAM as well, and so does round 2 here
+    shutil.copy(output / "round1.json", output / "round2.json")
+    shutil.copy(last / "last_round.json", output)
+    lenient_dollars(monkeypatch)
+
+    assert command(folder, output, "--exam") == 0
+
+    best = read_report(output, "last_round")["best"]
+    exam = read_report(output, "exam")
+    assert (exam["best"], exam["next"]) == (best, "KEEP")
+    assert exam["runs"] == {best: direct(market, VERSIONS[best], EXAM, **in_dollars(market))}
+    message = refused(capsys, folder, output, "--last-round")
+    assert "the report of the last round is already in" in message
+
+
+def test_retire_after_the_last_round_leaves_no_exam(
+    folder, passed, tmp_path, monkeypatch, capsys
+):
+    output = copy(passed, tmp_path)
+    lenient_dollars(monkeypatch, trades=10**9)
+
+    assert command(folder, output, "--last-round") == 0
+
+    assert read_report(output, "last_round")["next"] == "RETIRE"
+    message = refused(capsys, folder, output, "--exam")
+    assert "the report of the last round says RETIRE, not EXAM" in message
+
+
+def test_the_last_round_starts_in_2010(folder, tmp_path, capsys):
+    message = refused(capsys, folder, tmp_path / "nowhere", "--last-round")
+
+    assert "market.csv has 0 trading days before 2010-01-01, 200 are needed" in message
+
+
+def test_the_exam_after_the_last_round_needs_its_data_and_figures(
+    market, folder, last, tmp_path, monkeypatch, capsys
+):
+    lenient_dollars(monkeypatch)
+    other = tmp_path / "data"
+    index = market.index.assign(usd_try=market.index["usd_try"] * 1.01)
+    data.write(other, data.Market(index, market.stocks))
+    output = copy(last, tmp_path)
+
+    message = refused(capsys, other, output, "--exam")
+    assert "the data differ from those of the report of the last round" in message
+
+    report_last = read_report(output, "last_round")
+    report_last["runs"][report_last["best"]]["average_r"] += 1e-9
+    (output / "last_round.json").write_text(json.dumps(report_last), encoding="utf-8")
+    assert "of the last round do not repeat" in refused(capsys, folder, output, "--exam")

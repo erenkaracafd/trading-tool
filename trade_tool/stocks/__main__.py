@@ -1,9 +1,11 @@
-"""``python -m trade_tool.stocks``: the rounds and the last exam of DEC-8 (M5-7).
+"""``python -m trade_tool.stocks``: the rounds and the last exam of DEC-8 and DEC-16.
 
 ``--round-1`` runs B1 to B4 on the first period. ``--round-2`` runs B5 and B6 after a round 1
-that says CHANGE, and ``--exam`` runs the best version once on the last exam after a report
-that says EXAM. A step writes its report once, when all its runs are done; round 2 and the
-exam first repeat the run of the best version, on the same data.
+that says CHANGE. ``--last-round`` runs B1 and B2 once more on the first period with the idle
+money in dollars (DEC-16). ``--exam`` runs the best version once on the last exam after a
+report that says EXAM: that of the last round when there is one, with its account. A step
+writes its report once, when all its runs are done; round 2 and the exam first repeat the run
+of the best version, on the same data.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from trade_tool.stocks.data import Market, read
 from trade_tool.stocks.engine import RunResult, Trade, run
 from trade_tool.stocks.report import (
     after_exam,
+    after_last_round,
     after_round_1,
     after_round_2,
     figures,
@@ -39,9 +42,17 @@ EXAM_PERIOD = (date(2023, 1, 1), date(2026, 11, 30))
 # The trading days before a period: the longest average of the index that a version asks for.
 DAYS_BEFORE = max(version.index_days for version in VERSIONS.values())
 SOURCE = "official"
+# DEC-16: the last round runs these two, their rules unchanged, on 2010 to 2022 with an account
+# in dollars; each change of money costs this share.
+LAST_VERSIONS = {name: VERSIONS[name] for name in ("B1", "B2")}
+LAST_FIRST_YEAR = 2010
+CONVERSION_COST = 0.0025
 
 _CODE_DIR = Path(__file__).resolve().parents[1]
-_TITLES = {"round1": "round 1", "round2": "round 2", "exam": "the exam"}
+_TITLES = {
+    "round1": "round 1", "round2": "round 2", "last_round": "the last round", "exam": "the exam",
+}
+_STAGES = {"last_round": "last round", "exam": "exam"}  # as in a report, where it differs
 _REPORT_KEYS = ("stage", "first_year", "data_sha256", "best", "next", "runs")
 
 Period = tuple[date, date]
@@ -55,13 +66,15 @@ class Refused(Exception):
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m trade_tool.stocks",
-        description="Run a round of the BIST versions of DEC-8, or the last exam.",
+        description="Run a round of the BIST versions of DEC-8 or DEC-16, or the last exam.",
     )
     step = parser.add_mutually_exclusive_group(required=True)
     step.add_argument("--round-1", dest="step", action="store_const", const="round1",
                       help="B1 to B4 on the first period")
     step.add_argument("--round-2", dest="step", action="store_const", const="round2",
                       help="B5 and B6 after a round 1 that says CHANGE")
+    step.add_argument("--last-round", dest="step", action="store_const", const="last_round",
+                      help="B1 and B2 once more, the idle money in dollars (DEC-16)")
     step.add_argument("--exam", dest="step", action="store_const", const="exam",
                       help="the best version, once, on the last exam")
     parser.add_argument("--first-year", type=int, choices=FIRST_YEARS,
@@ -75,7 +88,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         _not_run_yet(args.output, args.step)
         if args.step == "round1":
-            _round_1(args.data, args.output, args.first_year or FIRST_YEARS[0])
+            first_year = args.first_year or FIRST_YEARS[0]
+            _first_period(args.data, args.output, "round1", first_year, VERSIONS, after_round_1)
+        elif args.step == "last_round":
+            _first_period(
+                args.data, args.output, "last_round", LAST_FIRST_YEAR, LAST_VERSIONS,
+                after_last_round, dollars=True,
+            )
         elif args.step == "round2":
             _round_2(args.data, args.output)
         else:
@@ -86,15 +105,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
-def _round_1(data: Path, output: Path, first_year: int) -> None:
+def _first_period(
+    data: Path,
+    output: Path,
+    stem: str,
+    first_year: int,
+    versions: dict[str, Version],
+    decide: Callable[[dict, str], dict],
+    *,
+    dollars: bool = False,
+) -> None:
+    """Round 1 or the last round: run *versions* on the first period and *decide* what follows."""
     market = read(data)
     period = (date(first_year, 1, 1), FIRST_PERIOD_END)
     _covered(market, period)
     commit = _commit()
-    simulate = _simulation(market)
-    runs = {name: simulate(version, period) for name, version in VERSIONS.items()}
-    follows = after_round_1({name: numbers for name, (_, numbers) in runs.items()}, SOURCE)
-    _write(output, "round1", market, first_year, VERSIONS, runs, follows, commit)
+    simulate = _simulation(market, dollars=dollars)
+    runs = {name: simulate(version, period) for name, version in versions.items()}
+    follows = decide({name: numbers for name, (_, numbers) in runs.items()}, SOURCE)
+    _write(output, stem, market, first_year, versions, runs, follows, commit)
 
 
 def _round_2(data: Path, output: Path) -> None:
@@ -113,7 +142,8 @@ def _round_2(data: Path, output: Path) -> None:
 
 
 def _exam(data: Path, output: Path) -> None:
-    stem = "round2" if (output / "round2.json").exists() else "round1"
+    reports = ("last_round", "round2")  # the latest step that there is; else round 1
+    stem = next((name for name in reports if (output / f"{name}.json").exists()), "round1")
     before = _earlier_report(output, stem, "EXAM")
     market = _same_data(data, before)
     first_period = (date(before["first_year"], 1, 1), FIRST_PERIOD_END)
@@ -121,7 +151,7 @@ def _exam(data: Path, output: Path) -> None:
     _covered(market, EXAM_PERIOD)
     name, base, version = before["best"], before.get("base"), _best_version(before)
     commit = _commit()
-    simulate = _simulation(market)
+    simulate = _simulation(market, dollars=stem == "last_round")
     _repeat(simulate, name, version, first_period, before)
     runs = {name: simulate(version, EXAM_PERIOD)}
     follows = {"best": name, "next": after_exam(runs[name][1], SOURCE)}
@@ -129,11 +159,15 @@ def _exam(data: Path, output: Path) -> None:
     _write(output, "exam", market, before["first_year"], versions, runs, follows, commit, base)
 
 
-def _simulation(market: Market) -> Simulation:
-    """A function that runs one version on one period of *market*, with a new account."""
+def _simulation(market: Market, *, dollars: bool = False) -> Simulation:
+    """A function that runs one version on one period of *market*, with a new account.
+
+    The account is in TRY, or with ``dollars`` in US dollars at ``CONVERSION_COST`` (DEC-16).
+    """
     bars = market.bars()  # all of them: only they tell an ended stock from a suspended one
     days = market.days
     returns, rates = market.by_day("bist100_return"), market.by_day("usd_try")
+    account = {"usd_try": rates, "conversion_cost": CONVERSION_COST} if dollars else {}
 
     def simulate(version: Version, period: Period) -> tuple[RunResult, dict]:
         first, last = period
@@ -156,6 +190,7 @@ def _simulation(market: Market) -> Simulation:
             trailing_stop_atr=version.trailing_stop_atr,
             max_days=version.max_days,
             weight=version.weight,
+            **account,
         )
         return result, figures(result, returns, rates)
 
@@ -186,15 +221,20 @@ def _best_version(report: dict) -> Version:
     if report.get("base") in VERSIONS:
         versions.update(round_2(VERSIONS[report["base"]]))
     if report["best"] not in versions:
-        raise Refused(f"the report of {report['stage']} names no version that can run")
+        raise Refused(f"the report of {_step(report)} names no version that can run")
     return versions[report["best"]]
 
 
 def _same_data(folder: Path, before: dict) -> Market:
     market = read(folder)
     if market.sha256 != before["data_sha256"]:
-        raise Refused(f"the data differ from those of the report of {before['stage']}")
+        raise Refused(f"the data differ from those of the report of {_step(before)}")
     return market
+
+
+def _step(report: dict) -> str:
+    """The step of a report, as the messages name it."""
+    return "the last round" if report["stage"] == "last round" else report["stage"]
 
 
 def _covered(market: Market, period: Period) -> None:
@@ -217,7 +257,7 @@ def _repeat(
     """Run *name* again on the first period; every figure has to be that of the report."""
     _, numbers = simulate(version, period)
     if json.loads(json.dumps(numbers)) != before["runs"].get(name):
-        raise Refused(f"the figures of {name} in the report of {before['stage']} do not repeat")
+        raise Refused(f"the figures of {name} in the report of {_step(before)} do not repeat")
 
 
 def _write(
@@ -233,7 +273,7 @@ def _write(
 ) -> None:
     """Write the report and the trades and days of each version, then show the result."""
     document = {
-        "stage": "exam" if stem == "exam" else _TITLES[stem],
+        "stage": _STAGES.get(stem, _TITLES[stem]),
         "source": SOURCE,
         "first_year": first_year,
         "best": follows["best"],

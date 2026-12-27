@@ -657,3 +657,94 @@ def test_nothing_after_a_day_changes_what_happened_up_to_it():
     assert [t for t in other.trades if t.exit_day < days[cut]] == [
         t for t in full.trades if t.exit_day < days[cut]
     ]
+
+
+# -- the account in dollars (DEC-16) --------------------------------------------
+
+
+@pytest.mark.parametrize("weight", [None, 0.15])  # 0.15: the cash runs short
+def test_dollars_at_a_rate_of_1_without_a_cost_are_the_lira(weight):
+    days, bars = made_up_market(1)
+    lira = run(days, bars, ByChance(bars), weight=weight, **SETTINGS)
+    dollars = run(
+        days, bars, ByChance(bars), weight=weight, usd_try=dict.fromkeys(days, 1.0),
+        conversion_cost=0.0, **SETTINGS,
+    )
+
+    assert dollars.trades == lira.trades and dollars.days == lira.days
+    assert dollars.positions == lira.positions and dollars.skipped == lira.skipped
+    assert dollars.settings == {**lira.settings, "currency": "USD", "conversion_cost": 0.0}
+
+
+def test_a_dollar_account_changes_every_sum_at_the_rate_of_its_day():
+    # The lira falls at every step: 10 at the start, 12.5 at the purchase, 16 on the day of a
+    # split and a dividend and 20 at the sale. Each change of money costs 0.25%.
+    rates = dict(zip(DAYS, (10.0, 12.5, 16.0, 20.0)))
+    bars = {"X": stock(bar(100), bar(100), bar(48, 49, 47, 48, split=2, dividend=4), bar(50))}
+    rules = Rules({0: buy("X"), 2: Decision(sells=("X",))})
+    result = simulate(rules, bars, usd_try=rates, conversion_cost=0.0025)
+
+    # 10,000 dollars at the start, without a cost. 0.5% of them is a risk of 50; a share costs
+    # 8 dollars and risks 0.48: 104 shares, and they take 104 x 8 x 1.0015 x 1.0025 = 835.33112.
+    # The dividend is 104 x 4 x 0.85 / 16 = 22.10; 22.04475 of it arrive. 208 shares are sold
+    # for 208 x 50 / 20 = 520 dollars, of which 520 x 0.9985 x 0.9975 = 517.92195 come back.
+    assert [day.cash for day in result.days] == pytest.approx(
+        [10_000, 9_164.66888, 9_186.71363, 9_704.63558], rel=1e-12
+    )
+    assert [day.equity for day in result.days] == pytest.approx(
+        [10_000, 9_164.66888 + 104 * 8, 9_186.71363 + 208 * 3, 9_704.63558], rel=1e-12
+    )
+    (trade,) = result.trades
+    assert (trade.entry_price, trade.exit_price, trade.shares, trade.first_stop) == (
+        100, 50, 104, 94  # prices stay in TRY
+    )
+    assert trade.risk == pytest.approx(104 * 6 / 12.5)  # at the rate of the purchase
+    assert trade.dividends == pytest.approx(22.1)
+    # 0.15% of 832 and 520 dollars, and 0.25% of the changed 833.248, 519.22 and 22.10.
+    assert trade.costs == pytest.approx(0.0015 * 1352 + 0.0025 * 1374.568, rel=1e-12)
+    assert trade.result == pytest.approx(520 - 832 - trade.costs + 22.1, rel=1e-12)
+    assert trade.result == pytest.approx(9_704.63558 - 10_000, rel=1e-9)
+    assert trade.r == pytest.approx(-295.36442 / 49.92)
+    assert result.settings["currency"] == "USD" and result.settings["conversion_cost"] == 0.0025
+    assert result.settings["initial_cash"] == 100_000.0  # still TRY
+
+
+@pytest.mark.parametrize(("rate", "blocked"), [
+    (14.8, False),  # the 150 shares bring back 1,009.46 dollars: a loss of 496.54
+    (14.9, True),  # 1,002.69: a loss of 503.32, and 5% of 9,993.99 is 499.70
+])
+def test_the_daily_loss_limit_counts_in_dollars(rate, blocked):
+    # The price in TRY does not move, only the rate of the day of the sale does.
+    rates = dict(zip(DAYS, (10.0, 10.0, rate, rate)))
+    rules = Rules({0: buy("X", atr=1), 1: Decision(sells=("X",)), 2: buy("K", atr=1)}, atr=1)
+    result = simulate(rules, quiet(4, "X", "K"), usd_try=rates, conversion_cost=0.0025)
+
+    assert held(result) == ([] if blocked else ["K"])
+    assert result.skipped == ({"daily_loss": 1} if blocked else {})
+
+
+def test_a_purchase_in_dollars_is_never_larger_than_the_cash_pays_with_both_costs():
+    six = TEN[:6]  # at a rate of 10 each takes 1,506.005625 of 10,000 dollars: 963.96625 stay
+    bars = {**quiet(3, *six), "K": stock(*[bar(5)] * 3)}
+    rules = Rules({0: buy(*six, atr=1), 1: Decision((Candidate("K", 5.0, 0.05),))}, atr=1)
+    rates = dict(zip(DAYS, (10.0, 10.0, 12.5)))
+    result = simulate(rules, bars, usd_try=rates, conversion_cost=0.0025)
+
+    # At 12.5 a share of K takes 0.4 x 1.0015 x 1.0025 dollars: the cash pays 2,400 shares,
+    # and 2,406 without the cost of changing money.
+    assert (result.positions[-1].symbol, result.positions[-1].shares_bought) == ("K", 2400)
+    assert result.days[-1].cash == pytest.approx(963.96625 - 2400 * 0.4 * 1.0015 * 1.0025)
+
+
+@pytest.mark.parametrize(("settings", "message"), [
+    ({"usd_try": {DAYS[0]: 10.0}}, "2020-01-02: no US dollar rate"),
+    ({"usd_try": dict.fromkeys(DAYS, 0.0)}, "2020-01-01: no US dollar rate"),
+    ({"usd_try": dict.fromkeys(DAYS, 10.0), "conversion_cost": -0.01}, "the conversion cost"),
+    ({"usd_try": dict.fromkeys(DAYS, 10.0), "conversion_cost": 1.0}, "the conversion cost"),
+    ({"conversion_cost": 0.0025}, "an account in dollars"),
+])
+def test_a_dollar_account_without_its_rates_or_with_an_impossible_cost_is_refused(
+    settings, message
+):
+    with pytest.raises(ValueError, match=message):
+        simulate(Rules(), quiet(2, "X"), **settings)

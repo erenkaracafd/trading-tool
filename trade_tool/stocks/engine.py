@@ -1,9 +1,10 @@
-"""Turn the decisions of a daily stock strategy into the trades of a TRY account.
+"""Turn the decisions of a daily stock strategy into the trades of an account.
 
 The rules are the maintainer's (DEC-8). The engine knows no strategy and no data
 source: ``run`` takes the trading days, the bars of each stock and an object that
 decides at each close, so a replay and a paper account can use the same code. It
-works with the real prices and shares of each day and writes nothing.
+works with the real prices and shares of each day and writes nothing. The account
+is in TRY or, with the dollar rates, in US dollars (DEC-16).
 """
 
 from __future__ import annotations
@@ -35,12 +36,14 @@ _TOLERANCE = 1e-9
 
 @dataclass(frozen=True)
 class Trade:
-    """A closed trade, in TRY.
+    """A closed trade. The prices are in TRY, the sums in the money of the account.
 
     ``shares`` are those bought; after a split another number is sold. ``risk`` is
     their number times the distance to the first stop, ``costs`` cover both fills,
     ``dividends`` are net of tax and ``result`` is everything. ``reason`` is
-    "sell", "stop", "max_days" or "bars_end".
+    "sell", "stop", "max_days" or "bars_end". In dollars, ``risk`` counts at the
+    rate of the purchase, and ``costs`` also hold what changing money cost, that
+    of the dividends included.
     """
 
     symbol: str
@@ -66,9 +69,10 @@ class Trade:
 class Position:
     """A held stock.
 
-    ``entry_price``, ``shares_bought``, ``first_stop`` and ``risk`` are those of the
-    purchase; ``shares``, ``stop``, ``highest`` and ``last_close`` follow the splits
-    and dividends since.
+    ``entry_price``, ``shares_bought``, ``first_stop``, ``risk`` and ``entry_rate`` are
+    those of the purchase; ``shares``, ``stop``, ``highest`` and ``last_close`` follow
+    the splits and dividends since. ``risk`` and ``dividends`` are money of the account,
+    the prices are in TRY.
     """
 
     symbol: str
@@ -84,11 +88,12 @@ class Position:
     dividends: float = 0.0  # received so far, net of tax
     days_held: int = 0  # trading days of the run, the day of the purchase included
     due: Optional[str] = None  # the reason of a sale that is still waiting
+    entry_rate: float = 1.0  # TRY for one unit of the account's money at the purchase
 
 
 @dataclass(frozen=True)
 class DayEnd:
-    """The account after a day: free cash, and cash plus each position at its last close."""
+    """The account after a day, in its money: free cash, and cash plus each position."""
 
     day: date
     cash: float
@@ -120,6 +125,8 @@ def run(
     max_days: Optional[int] = None,
     weight: Optional[float] = None,
     initial_cash: float = INITIAL_CASH,
+    usd_try: Optional[Mapping[date, float]] = None,
+    conversion_cost: float = 0.0,
 ) -> RunResult:
     """What ``strategy`` would have made on ``days``, by the rules of DEC-8.
 
@@ -127,11 +134,18 @@ def run(
     buys that share of the equity instead of sizing by the risk, and ``max_days``
     sells at the close of a position's last day. Days out of order, bars or an ATR
     that cannot be true and decisions that break ``Decision`` raise ``ValueError``.
+
+    ``usd_try``, the TRY for one dollar by day, makes it an account in dollars
+    (DEC-16): cash, equity, risk, costs, dividends and results. Everything that a
+    day brings is changed at that day's rate, and ``conversion_cost`` is the share
+    of each change that is lost. ``initial_cash`` is TRY either way and changes at
+    the first rate without that cost. Prices, stops and every rule stay in TRY.
     """
     days = list(days)
     _check(days, bars)
+    rates = _rates(days, usd_try, conversion_cost)
     ends = _ends(days, bars)
-    cash = equity = float(initial_cash)  # the equity of the last close
+    cash = equity = float(initial_cash) / rates[days[0]]  # the equity of the last close
     positions: dict[str, Position] = {}
     closes: dict[str, float] = {}  # each stock's last close, in the prices of its day
     orders = Decision()  # what the last close decided
@@ -142,10 +156,12 @@ def run(
     def sell(symbol: str, day: date, price: float, reason: str) -> None:
         nonlocal cash
         position = positions.pop(symbol)
-        value = position.shares * price
-        cash += value * (1 - COST_SHARE)
-        paid = position.shares_bought * position.entry_price
-        costs = (paid + value) * COST_SHARE
+        value = position.shares * price / rates[day]
+        cash += value * (1 - COST_SHARE) * (1 - conversion_cost)
+        paid = position.shares_bought * position.entry_price / position.entry_rate
+        # The cost of both fills, and of the money changed for them and the dividends.
+        changed = paid * (1 + COST_SHARE) + value * (1 - COST_SHARE) + position.dividends
+        costs = (paid + value) * COST_SHARE + changed * conversion_cost
         trades.append(Trade(
             symbol, position.entry_day, position.entry_price, day, price,
             position.shares_bought, position.first_stop, position.risk, costs,
@@ -153,6 +169,7 @@ def run(
         ))
 
     for number, day in enumerate(days):
+        rate = rates[day]
         today = {symbol: series[day] for symbol, series in bars.items() if day in series}
         closed_before = len(trades)
         start_equity = equity  # at the close of the day before
@@ -166,8 +183,8 @@ def run(
         for symbol, position in positions.items():
             bar = today.get(symbol)
             if bar is not None:
-                received = position.shares * bar.dividend * (1 - DIVIDEND_TAX)
-                cash += received
+                received = position.shares * bar.dividend * (1 - DIVIDEND_TAX) / rate
+                cash += received * (1 - conversion_cost)
                 position.dividends += received
                 position.shares *= bar.split
                 position.stop = (position.stop - bar.dividend) / bar.split
@@ -205,15 +222,16 @@ def run(
                 skipped["stop_too_wide"] += 1
                 continue
             distance = max(distance, MIN_STOP_DISTANCE * bar.open)
-            shares = _shares(bar.open, distance, equity, cash, weight)
+            price = bar.open / rate  # of one share, in the money of the account
+            shares = _shares(price, distance / rate, equity, cash, weight, conversion_cost)
             if not shares:
                 skipped["too_small"] += 1
                 continue
-            cash -= shares * bar.open * (1 + COST_SHARE)
+            cash -= _paid(shares, price, conversion_cost)
             stop = bar.open - distance
             positions[symbol] = Position(
-                symbol, day, bar.open, shares, stop, shares * distance,
-                shares=shares, stop=stop, highest=bar.open, last_close=bar.open,
+                symbol, day, bar.open, shares, stop, shares * distance / rate,
+                shares=shares, stop=stop, highest=bar.open, last_close=bar.open, entry_rate=rate,
             )
 
         # 4. During the day.
@@ -240,7 +258,7 @@ def run(
         closes.update((symbol, bar.close) for symbol, bar in today.items())
         for position in positions.values():
             position.last_close = closes[position.symbol]
-        equity = cash + sum(p.shares * p.last_close for p in positions.values())
+        equity = cash + sum(p.shares * p.last_close for p in positions.values()) / rate
         day_ends.append(DayEnd(day, cash, equity))
 
         # 7. Trailing stop; it holds from the next day on.
@@ -286,28 +304,59 @@ def run(
             "daily_loss_limit": DAILY_LOSS_LIMIT,
             "cost_share": COST_SHARE,
             "dividend_tax": DIVIDEND_TAX,
+            **({} if usd_try is None else {"currency": "USD", "conversion_cost": conversion_cost}),
         },
     )
 
 
+def _paid(shares: int, price: float, conversion_cost: float) -> float:
+    """What a purchase takes from the cash; ``price`` is one share in the account's money."""
+    return shares * price * (1 + COST_SHARE) * (1 + conversion_cost)
+
+
 def _shares(
-    price: float, distance: float, equity: float, cash: float, weight: Optional[float]
+    price: float,
+    distance: float,
+    equity: float,
+    cash: float,
+    weight: Optional[float],
+    conversion_cost: float,
 ) -> int:
     """Whole shares to buy at ``price``; 0 when too little is left (the 35% rule).
 
-    The plan is an amount of risk, or with ``weight`` an amount of value.
+    The plan is an amount of risk, or with ``weight`` an amount of value. All sums,
+    ``price`` and ``distance`` too, are in the money of the account.
     """
     if weight is None:
         planned, per_share = RISK_SHARE * equity, distance
     else:
         planned, per_share = weight * equity, price
     shares = math.floor(min(planned / per_share, MAX_STOCK_SHARE * equity / price) + _TOLERANCE)
-    shares = min(shares, math.floor(cash / (price * (1 + COST_SHARE))))
-    if shares * price * (1 + COST_SHARE) > cash:  # rounding: the cash never goes below zero
+    shares = min(shares, math.floor(cash / _paid(1, price, conversion_cost)))
+    if _paid(shares, price, conversion_cost) > cash:  # rounding: the cash never goes below zero
         shares -= 1
     if shares < 1 or shares * per_share < MIN_PLANNED_SHARE * planned * (1 - _TOLERANCE):
         return 0
     return shares
+
+
+def _rates(
+    days: Sequence[date], usd_try: Optional[Mapping[date, float]], conversion_cost: float
+) -> dict[date, float]:
+    """The TRY for one unit of the account's money on each day: 1 for an account in TRY."""
+    if usd_try is None:
+        if conversion_cost:
+            raise ValueError("a conversion cost belongs to an account in dollars")
+        return dict.fromkeys(days, 1.0)
+    if not 0 <= conversion_cost < 1:
+        raise ValueError(f"the conversion cost is {conversion_cost}")
+    rates = {}
+    for day in days:
+        rate = usd_try.get(day)
+        if rate is None or not (math.isfinite(rate) and rate > 0):
+            raise ValueError(f"{day}: no US dollar rate")
+        rates[day] = rate
+    return rates
 
 
 def _reached(price: float, stop: float) -> bool:
