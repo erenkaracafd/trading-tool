@@ -1,10 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `e1b6840` (merged 2026-12-27; the check of the BIST data and the
-shorter status page).
-**Evidence used:** current code and tests, merged history through PR #219, GitHub issues #207, #208
-and #215 and the GitHub run of `main` at `e1b6840`.
+**Reviewed merged base:** `main` at `fc78f3d` (merged 2026-12-27; the news record of M6-1).
+**Evidence used:** current code and tests, merged history through PR #225, GitHub issues #223 to
+#227 and the GitHub run of `main` at `fc78f3d`.
 
 | Area | State |
 |------|-------|
@@ -14,11 +13,14 @@ and #215 and the GitHub run of `main` at `e1b6840`.
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
-| ML research R0 | Not started (#148) |
+| BIST strategy | Decided on 2026-12-27 (DEC-8 of the plan); engine (#226) and rules (#227) in work; judged later on the official files of the exchange (DEC-15) |
+| News (Gate C) | Normalized record, provider contract and offline fake (#223); no source chosen (DEC-9), study in #224 |
+| ML research R0 | Plan written (#148); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the maintainer decides the BIST strategy (DEC-8), for which the check of the data is
-there. M3, the paper run, waits for a strategy that has passed its replay.
+**Next step:** the engine and the rules of the BIST strategy, then the import and check of the
+official files, then the judgement (M5-7). M3, the paper run, waits for a strategy that has
+passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -26,9 +28,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `e1b6840`
-  ([GitHub run 52051624387](https://github.com/erenkaracafd/trading-tool/actions/runs/52051624387)):
-  **2,970 passed**.
+- Full suite on `main` at `fc78f3d`
+  ([GitHub run 52094749120](https://github.com/erenkaracafd/trading-tool/actions/runs/52094749120)):
+  **3,047 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -439,7 +441,16 @@ signal that is tried again on the same candle is asked about again.
   later first row, 8 from their last jump ([check](docs/BIST_DATA_CHECK.md)).
 - Limits of the check: one source; capital increases within the price limit are invisible; no
   dividends in the prices; three level changes may be read as doubtful days.
-- Nothing in the app reads the stored candles; DEC-8 decides the BIST strategy.
+- Nothing in the app reads the stored candles. The BIST strategy is judged on the official files of
+  the exchange instead (DEC-15).
+
+## M6-1: news record and provider contract (#223)
+
+- `trade_tool/news/`: a checked news record with a computed content hash and a strict JSON form,
+  deduplication, the answer to one request (items, instruments that are not covered, whether the
+  window is complete), the `NewsProvider` protocol with its typed errors, and an offline fake.
+- No real source, key or network call, and nothing else imports the package yet. The keyword score
+  in `sentiment.py` is unchanged.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
@@ -676,7 +687,7 @@ scorecard charges a modeled 0.08% per fill).
 |----------|---------------|--------|------------|------------|--------|-------|
 | `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by the legacy CLI/Streamlit crypto paths |
 | `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section and explicit CLI equity-search mode compose their services via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
-| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit opt-in (`--equity-provider yahoo` on the command line, #195), keyless, max 5000 candles, no fallback; representative live smoke passed and bounded Gate A disposition accepted |
+| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit opt-in (`--equity-provider yahoo` on the command line, #195; "Stock prices from" on the dashboard, #207), keyless, max 5000 candles, no fallback; representative live smoke passed and bounded Gate A disposition accepted |
 
 The Twelve Data adapter capability reaches the application through the Streamlit equity
 section (2A8C), which can select and scan equities, and through the CLI's
@@ -707,8 +718,9 @@ scanning (2A10D).
   universe 2A9B) is analysis-only
   and daily-only: EQUITY
   asset class only; venues XIST/XNAS/XNYS only (as returned/supported by
-  Twelve Data); `1d` end-of-day candles only; explicit `TWELVE_DATA_API_KEY`
-  environment variable required. No order execution, trade creation,
+  the chosen source); `1d` end-of-day candles only. Twelve Data, the default, needs the
+  `TWELVE_DATA_API_KEY` environment variable; Yahoo Finance (#207) needs no key, serves XIST only
+  and has no search. No order execution, trade creation,
   sentiment fetch, intraday bars, ETF/INDEX selection, or IPO-calendar
   coverage. A searched result may be analyzed without persistence; watchlist
   state lives in `watchlist.json` (bounded at 100

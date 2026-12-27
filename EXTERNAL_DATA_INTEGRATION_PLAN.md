@@ -3,7 +3,7 @@
 **Status:** Active roadmap contract  
 **Owner issue:** #130  
 **Baseline:** Phase 2E closed on `main` at `8cc26905009183cdd1098945c5ac82b45c789b93` after PR #129 / issue #128  
-**Gate status (2026-12-27):** Gate A cleared for XIST daily through Yahoo Finance (#132, #141; PR #143). Gate B (Phase 3A) met with the offline mock (#133); no AI vendor is activated. Gates C, D and F not started; of Gate E only the stored crypto candles exist.  
+**Gate status (2026-12-27):** Gate A cleared for XIST daily through Yahoo Finance (#132, #141; PR #143). Gate B (Phase 3A) met with the offline mock (#133); no AI vendor is activated. Of Gate C the normalized news contract exists with an offline fake (#223); no source is chosen. Gates D and F not started; of Gate E only the stored crypto candles exist.  
 **Execution mode:** Paper trading only
 
 ## 1. Purpose
