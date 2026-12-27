@@ -582,6 +582,7 @@ trading-tool/
 │   │   ├── validation.py         # strict daily OHLCV validation (Gate A)
 │   │   ├── freshness.py, diagnostics.py  # candle freshness and provider health
 │   │   ├── history.py            # local candle history for the replay (CSV + manifest)
+│   │   ├── stock_history.py      # daily candles of BIST stocks on disk and their check (#208)
 │   │   ├── smoke_test_twelve_data.py, smoke_test_yahoo_finance.py  # live checks
 │   │   └── providers/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
@@ -869,7 +870,7 @@ mapping (canonical MICs), `RAW`/`SPLIT_ADJUSTED` adjustment mapping, and rejects
 `TOTAL_RETURN` explicitly. A calendar of Borsa Istanbul's holidays, half
 days and exceptional closures, 2013 to 2027, exists as data with a source for every day
 (`trade_tool/market_data/calendars/xist.csv`, read by `trade_tool/market_data/calendar.py`, #203);
-nothing uses it yet. The remaining items below (calendars of other venues, session-aware
+only the check of the stored BIST candles (`stock_history.py`, #208) reads it. The remaining items below (calendars of other venues, session-aware
 freshness/gap derivation, delisting lifecycle, pre-market/after-hours policy) are not implemented
 and remain future equity support work.
 
@@ -2129,7 +2130,7 @@ State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M5    BIST daily      data check, then the maintainer decides the strategy
+M5    BIST daily      the data is checked; the maintainer decides the strategy (DEC-8)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
 ```
@@ -2146,8 +2147,8 @@ The external activation contract is governed by
 change.
 
 Original Phase 2A deferrals remain explicit: no intraday equities and no ETF/INDEX application
-support. An XIST holiday and half-day calendar exists as data (#203) but nothing reads it yet, and
-XNAS and XNYS have none; the static daily session diagnostic is still conservative validation
+support. An XIST holiday and half-day calendar exists as data (#203), read only by the check of the
+stored BIST candles (#208), and XNAS and XNYS have none; the static daily session diagnostic is still conservative validation
 context, not an authoritative exchange calendar. Any implementation for these areas requires a
 separately approved issue; the current delivered application scope must not be described as
 completing every original Phase 2A target.
