@@ -584,6 +584,7 @@ trading-tool/
 │   │   ├── history.py            # local candle history for the replay (CSV + manifest)
 │   │   ├── stock_history.py      # daily candles of BIST stocks on disk and their check (#208)
 │   │   ├── bist_files.py         # official price files of Borsa Istanbul: one history per stock and a check (#231)
+│   │   ├── bist_lists.py         # the exchange's Excel lists and the central bank's table (#242)
 │   │   ├── smoke_test_twelve_data.py, smoke_test_yahoo_finance.py  # live checks
 │   │   └── providers/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
@@ -592,7 +593,7 @@ trading-tool/
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
 │   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
-│   ├── stocks/                   # the daily BIST strategy of DEC-8: engine, rules, signals, judgement, prepared data, command of the rounds (M5); not used by the app
+│   ├── stocks/                   # the daily BIST strategy of DEC-8: engine, rules, signals, judgement, preparation of the data, command of the rounds (M5); not used by the app
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
@@ -2136,7 +2137,7 @@ State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M5    BIST daily      strategy decided (DEC-8), engine, rules and the command of the test done; now the rest of the official data, then the official run
+M5    BIST daily      first strategy (DEC-8) tested on official data and retired; a new idea is open (DEC-16)
 M6    News            the record exists; the source follows from a study (DEC-9)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay

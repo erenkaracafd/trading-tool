@@ -45,7 +45,7 @@ You need Python 3.13 and git.
 git clone https://github.com/erenkaracafd/trading-tool.git
 cd trading-tool
 py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt
+.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt -r requirements-bist.txt
 ```
 
 Then the dashboard, one scan in the terminal and the tests:
@@ -62,7 +62,7 @@ Then the dashboard, one scan in the terminal and the tests:
 git clone https://github.com/erenkaracafd/trading-tool.git
 cd trading-tool
 python3.13 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt
+.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt -r requirements-bist.txt
 ```
 
 Then `.venv/bin/python -m streamlit run app.py`, `.venv/bin/python app.py` and
