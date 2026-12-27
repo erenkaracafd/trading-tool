@@ -98,13 +98,14 @@ M4 AI shadow --> M5 BIST --> M6 News --> M7 AI analysts --> M8 Comparison --> M9
 R  ML research: any time after M1-2, never blocks the rest
 ```
 
-**Where this stands (2026-12-27).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
+**Where this stands (2026-12-28).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
 app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
 for a strategy that has passed its replay. The official test of the BIST strategy
 ended with RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round (DEC-16)
 ([evidence](docs/BIST_STRATEGY_TEST.md)). By DEC-16 the BIST attempts have ended; the last exam was
-never opened. The next step is a decision of the maintainer: US stocks (DEC-11), the machine
-learning research (R1), or neither for now.
+never opened. On 2026-12-28 the maintainer chose US stocks (M10) as the next market. The study of
+the data sources is there ([M10-1](docs/US_STOCK_DATA_SOURCES.md)); next come the source, the
+rules and the limits (DEC-11).
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -175,6 +176,7 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 37 | M5-8 | BIST paper trading | M | high | A BIST version with KEEP; there is none | Closed |
 | 38 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
 | 39 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
+| 40 | M10-1 | Study of data sources for US stocks ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)) | S | low | M5-10 | Done ([PR #250](https://github.com/erenkaracafd/trading-tool/pull/250), [study](docs/US_STOCK_DATA_SOURCES.md)) |
 | 40 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 41 | M7 to M10 | Later milestones | - | - | see section 7 | Outline |
 
@@ -503,7 +505,7 @@ What follows from DEC-1 to DEC-4:
 | DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
 | DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | [The study](docs/NEWS_SOURCES.md) is there. First choice KAP, once its operator agrees in writing; second choice GDELT, free with a credit. No hurry: news help only a strategy that has passed |
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
-| DEC-11 | financial | US stock strategy | M10 | The BIST results are there. First a study of the data: past members of an index, delisted stocks, a licence that allows this use |
+| DEC-11 | financial | US stock strategy: rules, limits, periods, and the data source with its price | M10 | [The study](docs/US_STOCK_DATA_SOURCES.md) is there. Source: Sharadar, one month of the whole history ($39), paid only when the rules are fixed and everything runs on its free sample |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
 | DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy, which DEC-14 puts off | Change pairs only between two runs, because the pairs belong to the rules of a run |
 
@@ -1216,7 +1218,7 @@ evidence](docs/BIST_STRATEGY_TEST.md).
 | M7 AI analysts | M7-1 market analyst in shadow, only for candidates the rules already found. M7-2 agreement report against the baseline. M7-3 post-trade reviewer for closed paper trades | M4-5, M6-4 |
 | M8 Comparison | M8-1 data set that links shadow answers to results, only after the model's training cutoff. M8-2 comparison report: wrong vetoes, wrong approvals, calibration, AI cost. M8-3 evidence report | M7, enough shadow records |
 | M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
-| M10 US stocks | The M5 steps for XNAS and XNYS. The Yahoo adapter covers XIST only, so the data source comes first | M5, DEC-11 |
+| M10 US stocks | M10-1 study of the data sources: done ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)). After DEC-11: a reader for the chosen source, written on its free sample; the rules in the stock engine; the data, the official rounds and the exam; paper trading only after KEEP | M5, DEC-11 |
 
 ### R ML research
 
