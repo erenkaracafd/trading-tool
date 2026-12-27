@@ -590,6 +590,7 @@ trading-tool/
 │   │       ├── twelve_data.py    # TwelveDataProvider (daily equity)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
+│   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
@@ -1577,6 +1578,9 @@ Shadow AI failure:
 
 ## 24. Phase 3B — AI News Analyst Shadow Mode
 
+The normalized news record and provider contract it needs exist in `trade_tool/news/` (#223). No
+source is connected and no analyst exists.
+
 Introduce AI news analysis.
 
 Compare against:
@@ -2130,7 +2134,8 @@ State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M5    BIST daily      the data is checked; the maintainer decides the strategy (DEC-8)
+M5    BIST daily      strategy decided (DEC-8); its engine and rules, then the official files
+M6    News            the record exists; the source follows from a study (DEC-9)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
 ```
