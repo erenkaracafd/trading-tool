@@ -253,6 +253,9 @@ the data: `fc9cc3a49548ce037a759f6f9a17506cc5ec9387332ca5bb6ea54ccd6c386794`.
 - On the 910 dividend days sized from a list, the opening (after the split) plus the dividend is 0.8%
   above the last close in the median, and nine days in ten lie between -0.8% and +3.9%.
 
+So the files before 2016 pass their check, and the first period of DEC-8 starts in 2010. The planning
+chat decided this on 2026-12-27, before any version had run on these data.
+
 ## Limits
 
 - **No capital list of 2008.** A step of more than 20% in 2008 gives a split; a smaller one, as from
