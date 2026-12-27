@@ -99,8 +99,9 @@ R  ML research: any time after M1-2, never blocks the rest
 
 **Where this stands (2026-12-27).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
 app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
-for a strategy that has passed its replay. The BIST strategy is decided (DEC-8), and its code is
-being written. M6-1 and M6-2 need no decision and run beside it.
+for a strategy that has passed its replay. The BIST strategy is decided (DEC-8). Its
+engine and its rules are there; the official files are being read, and the judgement is being
+written. No version has run on real prices yet.
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -162,24 +163,24 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 29 | M4-3 | Loop integration with the mock ([#206](https://github.com/erenkaracafd/trading-tool/issues/206)) | S | high | M2-4, M4-2 | Done ([PR #211](https://github.com/erenkaracafd/trading-tool/pull/211)) |
 | 30 | M4-4 | Phase 3A closeout ([#133](https://github.com/erenkaracafd/trading-tool/issues/133)) | S | low | M4-3 | Done |
 | 31 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3, a strategy that has passed its replay | Decision DEC-6, DEC-7 |
-| 32 | M5-4, M5-5 | Daily stock engine with a separate TRY account ([#226](https://github.com/erenkaracafd/trading-tool/issues/226)) | M | high | M5-3 | In work |
-| 33 | M5-6 | BIST rules B1 to B6 and the daily choice of stocks ([#227](https://github.com/erenkaracafd/trading-tool/issues/227)) | M | high | M5-3 | In work |
-| 34 | M5-9 | Read and check the official files | M | high | M5-3, the files (DEC-15) | Waits for the files |
-| 35 | M5-7 | Figures, judgement, the official run and its report | M | high | M5-4, M5-6, M5-9 | Outline |
+| 32 | M5-4, M5-5 | Daily stock engine with a separate TRY account ([#226](https://github.com/erenkaracafd/trading-tool/issues/226)) | M | high | M5-3 | Done ([PR #234](https://github.com/erenkaracafd/trading-tool/pull/234)) |
+| 33 | M5-6 | BIST rules B1 to B6 and the daily choice of stocks ([#227](https://github.com/erenkaracafd/trading-tool/issues/227)) | M | high | M5-3 | Done ([PR #232](https://github.com/erenkaracafd/trading-tool/pull/232)) |
+| 34 | M5-9 | Read and check the official files ([#231](https://github.com/erenkaracafd/trading-tool/issues/231); index values and sizes of ex-dates follow) | M | high | M5-3, the files (DEC-15) | In work |
+| 35 | M5-7 | Figures and judgement ([#235](https://github.com/erenkaracafd/trading-tool/issues/235)), then the official run and its report | M | high | M5-4, M5-6, M5-9 | In work |
 | 36 | M5-8 | BIST paper trading | M | high | M5-7 with KEEP, the maintainer's approval | Waits |
 | 37 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
-| 38 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | In work |
+| 38 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
 | 39 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 40 | M7 to M10 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
-**The crypto strategy is retired and the BIST strategy is decided** (both 2026-12-27). M5-4 and
-M5-6 write its engine and its rules, M5-9 reads the official files as soon as the maintainer has
-downloaded them, and M5-7 judges. Nobody runs a version on real prices before M5-7. The rest of
-M3, and any trial paper run, follows when the BIST strategy has passed. The plan of the machine
-learning research is written (R0,
-[#148](https://github.com/erenkaracafd/trading-tool/issues/148)).
+**The crypto strategy is retired and the BIST strategy is decided** (both 2026-12-27). The engine
+(M5-4) and the rules (M5-6) are done. M5-9 reads the official files, and M5-7 judges. Nobody runs
+a version on real prices before the official run of M5-7. The rest of M3, and any trial paper run,
+follows when the BIST strategy has passed. The plan of the machine learning research
+([document](docs/ML_RESEARCH_PLAN.md)) and the study of news sources
+([document](docs/NEWS_SOURCES.md)) are written.
 
 ---
 
@@ -342,7 +343,7 @@ pass their check. 2023 to November 2026 is the last exam and runs once.
 
 | Outcome | Condition |
 |---------|-----------|
-| KEEP | In both periods, after costs: profit factor at least 1.20, average R at least +0.10, maximum drawdown in TRY at most 20%, a gain in US dollars, and the gain divided by the maximum drawdown, both in dollars, better than holding the BIST 100. At least 450 closed trades in the first period (250 from 2016 on) and 120 in the second. With the fallback data: profit factor 1.25 and average R +0.12 |
+| KEEP | In both periods, after costs: profit factor at least 1.20, average R at least +0.10, maximum drawdown in TRY at most 20%, a gain in US dollars, and the gain divided by the maximum drawdown, both in dollars, better than holding the BIST 100 with its dividends (return index). At least 450 closed trades in the first period (250 from 2016 on) and 120 in the second. With the fallback data: profit factor 1.25 and average R +0.12 |
 | CHANGE | No version of round 1 meets KEEP in the first period, but the best one has a profit factor of at least 1.10 after costs and a gain in dollars. Then B5 and B6 run |
 | RETIRE | Neither KEEP nor CHANGE after round 1, or no version that meets KEEP in both periods after round 2 |
 
@@ -372,7 +373,8 @@ Decided on 2026-12-27: the official end-of-day files of Borsa Istanbul, with pri
 and capital increases. The maintainer downloads them by hand. Their agreement allows own studies
 only, so the files stay under `storage/` (gitignored), only local programs read them, and
 documents hold figures over many stocks, never rows. Yahoo Finance remains an optional source for
-the analysis on the screen (M5-1) and judges nothing.
+the analysis on the screen (M5-1). It would judge the strategy only as the fallback of DEC-8, and
+only on the maintainer's word.
 
 ### How the planning chat reads these decisions
 
@@ -401,11 +403,12 @@ maintainer corrects them here if one is wrong.
 - A paper run that has its sample but misses PASS is NOT PASSED. Its differences become bug
   issues, and a new run starts.
 
-For DEC-8:
+For DEC-8. The maintainer confirmed six of these readings on 2026-12-27: the exits of B4, the
+drawdown, the best version, the failed exam, the purchase that lapses and day 1 of B3.
 
 - B4 checks both of its exits only on rebalancing days: the first day of a run and every 10th
   trading day after it. In between only the stops act. A held stock that left the list of the day
-  is ranked together with it. (Confirmation asked for.)
+  is ranked together with it.
 - The maximum drawdown is measured on the equity at every close, open positions included, because
   the comparison with the BIST 100 needs the same measure for both.
 - When no version meets KEEP in the first period, the best one is the one with the highest gain
@@ -418,8 +421,8 @@ For DEC-8:
   of that morning. The highest price since the purchase falls together with the stop.
 - Locked at the lower limit means that a stock traded at one single price all day, below the close
   of the day before.
-- Open: does holding the BIST 100 include its dividends? The strategy receives dividends, so the
-  planning chat suggests the return index of the exchange.
+- Holding the BIST 100 includes its dividends, because the strategy receives dividends too. So the
+  comparison uses the return index of the exchange; the filter uses the price index.
 
 What follows from DEC-1 to DEC-4:
 
@@ -442,7 +445,7 @@ What follows from DEC-1 to DEC-4:
 | DEC-5 | project | Where does the counted paper run live? | end of M3 | This PC for the trial. A small server for the counted run if this PC is switched off at night |
 | DEC-6 | project | Which AI vendor and model, and what monthly budget? | M4-5 | Wait for a strategy that has passed its replay. Until then no signal is traded, and nobody can judge an answer about it |
 | DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
-| DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | Decide on the source study M6-2 |
+| DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | [The study](docs/NEWS_SOURCES.md) is there. First choice KAP, once its operator agrees in writing; second choice GDELT, free with a credit. No hurry: news help only a strategy that has passed |
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
 | DEC-11 | financial | US stock strategy | M10 | After the BIST results |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
@@ -1143,15 +1146,15 @@ The rules are in DEC-8, the data in DEC-15. Nobody runs a version on real prices
 | M5-4 | Daily stock engine | [#226](https://github.com/erenkaracafd/trading-tool/issues/226). Decision at the close, fill at the next opening; gaps, the daily price limit, dividends and capital increases. "Close equals next open" holds for crypto, not for stocks. The paper account can use the same code later |
 | M5-5 | Separate TRY account | Part of [#226](https://github.com/erenkaracafd/trading-tool/issues/226): own cash, whole shares and costs, never mixed with the USDT ledger |
 | M5-6 | Rules of DEC-8 | [#227](https://github.com/erenkaracafd/trading-tool/issues/227). B1 to B6 as data, the 30 stocks of each day, the ranking of B4. Nothing later than the close of the day is used |
-| M5-9 | Official files | Reads the files of DEC-15, checks them and gives the engine and the rules their histories. A day may be judged only by what was known on it: the day kinds "thin" and "doubtful" of `stock_history.py` look at later days and must not be used there |
-| M5-7 | Judgement and evidence report | The figures of DEC-8 with the comparison in dollars, then the official run and its report, like M1-8. A daily rate of the US dollar is needed, with a licence that allows this use |
+| M5-9 | Official files | [#231](https://github.com/erenkaracafd/trading-tool/issues/231). All 227 months from January 2008 to November 2026 are there. The files mark the ex-dates; their sizes follow from the files until mid-2018 and from two more lists after it, and the index values are a list of their own. A day may be judged only by what was known on it: the day kinds "thin" and "doubtful" of `stock_history.py` look at later days and must not be used there |
+| M5-7 | Judgement and evidence report | [#235](https://github.com/erenkaracafd/trading-tool/issues/235): the figures of DEC-8 with the comparison in dollars. Then the official run and its report, like M1-8. A daily rate of the US dollar is needed, with a licence that allows this use |
 | M5-8 | BIST paper trading | Needs KEEP in M5-7, M3 and the maintainer's explicit approval. Stocks are analysis-only today |
 
 ### M6 to M10
 
 | Milestone | Issues | Needs |
 |-----------|--------|-------|
-| M6 News | M6-1 news record, provider contract and offline fake: done ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)). M6-2 source study: coverage, licence, limits, history ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)). M6-3 first adapter and local news store. M6-4 news analyst in shadow. M6-5 comparison with the keyword score and the price reaction | M4-3, M5-1, DEC-9 |
+| M6 News | M6-1 news record, provider contract and offline fake: done ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)). M6-2 source study: done ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)). M6-3 first adapter and local news store. M6-4 news analyst in shadow. M6-5 comparison with the keyword score and the price reaction | M4-3, M5-1, DEC-9 |
 | M7 AI analysts | M7-1 market analyst in shadow, only for candidates the rules already found. M7-2 agreement report against the baseline. M7-3 post-trade reviewer for closed paper trades | M4-5, M6-4 |
 | M8 Comparison | M8-1 data set that links shadow answers to results, only after the model's training cutoff. M8-2 comparison report: wrong vetoes, wrong approvals, calibration, AI cost. M8-3 evidence report | M7, enough shadow records |
 | M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
