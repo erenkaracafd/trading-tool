@@ -2,8 +2,8 @@
 
 **Status:** Active architectural contract
 **Current stage:** Phase 2D, Phase 2E and Gate A are closed. The crypto 1H strategy (Financial
-Phase 1) and the first slice of Phase 3A are merged. Next is a replay of the crypto rules, before
-the rest of Phase 3 (§37, §38)
+Phase 1) is retired after its replay. Next are the rest of Phase 3A and the groundwork for BIST
+(§37, §38)
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
 **Phase 2A implementation checkpoint (historical):** `main` at `54c534a0a847d466c94450e69d78d73299460b37` (2026-08-16), 1544 tests passing
@@ -287,7 +287,8 @@ daily workflows:
 * `run_instrument_scan` and the unified scan preserve per-instrument error isolation,
   canonical identity and deterministic resource bounds.
 * Equity search/data-fetch workflows require an environment-supplied
-  `TWELVE_DATA_API_KEY` and compose their provider/service route explicitly; there is
+  `TWELVE_DATA_API_KEY`, except XIST analysis on the command line with
+  `--equity-provider yahoo`. They compose their provider/service route explicitly; there is
   no silent provider fallback. Local watchlist list/add/remove operations do not fetch.
 * Watchlist state remains in `watchlist.json`; equity analysis does not invoke
   sentiment or execution and never writes `trades.json`.
@@ -583,7 +584,7 @@ trading-tool/
 │   │       ├── ccxt_history.py   # paged download of closed candles for history.py
 │   │       ├── twelve_data.py    # TwelveDataProvider (daily equity)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
-│   ├── ai/                       # Phase 3A1: offline schemas, provider contract, mock
+│   ├── ai/                       # Phase 3A (offline): schemas, mock, shadow service, audit store
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
@@ -1477,9 +1478,10 @@ Loss does not automatically mean a bad decision.
 
 ## 22. Phase 3A — AI Infrastructure and Shadow Foundation
 
-**Status: in progress** (#133). Delivered by #144 / PR #145: `schemas.py`, `provider.py`
-and `mock_provider.py`, offline only. Not built yet: the `DISABLED`/`SHADOW` service
-(#147), durable AI audit, application integration and any vendor adapter.
+**Status: in progress** (#133). Delivered by #144 / PR #145: `schemas.py`, `provider.py` and
+`mock_provider.py`; by #147 / PR #198: `service.py` (the `DISABLED`/`SHADOW` service); by #199 /
+PR #201: `audit.py` (the durable AI audit). All offline and not imported by the app. Not built
+yet: application integration and any vendor adapter.
 
 Target package:
 
@@ -1489,6 +1491,7 @@ trade_tool/ai/
 ├── provider.py
 ├── prompts.py
 ├── service.py
+├── audit.py
 ├── mock_provider.py
 └── <vendor>_provider.py          # the first vendor is an open decision
 ```
@@ -2013,9 +2016,9 @@ Phase 2C      Deterministic feature/scanner layer            CURRENT PRODUCT SCO
 Phase 2D      Deterministic risk engine                      FINAL CLOSED (#114 / PR #115)
 Phase 2E      Deterministic decision engine                  FINAL CLOSED (#128 / PR #129)
 
-Fin. Phase 1  Crypto 1H trend-breakout strategy (paper)      DELIVERED (PR #150); evaluation in M1 to M3
+Fin. Phase 1  Crypto 1H trend-breakout strategy (paper)      RETIRED 2026-12-27 (PR #150; replay in M1, rounds in M2)
 
-Phase 3A      AI infrastructure + SHADOW foundation          IN PROGRESS (#133; 3A1 delivered, #144 / PR #145)
+Phase 3A      AI infrastructure + SHADOW foundation          IN PROGRESS (#133; delivered: #144, #147, #199)
 Phase 3B      AI news analyst — SHADOW
 Phase 3C      AI market analyst — SHADOW
 Phase 3D      AI post-trade reviewer
@@ -2101,29 +2104,27 @@ unattended issue queue (see Automation Governance below).
 
 ---
 
-## 38. Immediate Next Step — replay of the crypto rules
+## 38. Immediate Next Step — AI shadow and BIST groundwork
 
-State on 2026-12-25 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
+State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
 * Phase 2D and Phase 2E are final-closed. Gate A is cleared for its bounded scope: XIST
   daily candles through Yahoo Finance (#132, #136 and #141 are closed).
-* Phase 3A is in progress under #133. Its offline schema, protocol and mock slice is merged
-  (#144 / PR #145).
-* Financial Phase 1 is merged (PR #150). A replay from 2021 to today decides whether its rules
-  are kept, changed or retired (DEC-1), no longer a verdict after 60 paper trades. A later
-  paper run checks that the app does what the replay does (DEC-3).
+* Financial Phase 1 (PR #150) was judged by a replay from 2021 on. Neither its rules nor any of
+  the six fixed versions meets the limits of DEC-1, so the strategy is retired.
+* Phase 3A is in progress under #133. Its schemas and mock (#144), the shadow service (#147) and
+  the audit store (#199) are merged; the app uses none of it yet.
 
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M0  Base              requirements file, tests on every pull request
-M1  Replay evidence   DEC-1, DEC-2 and DEC-4 in the app; crypto rules on stored Binance candles
-M2  Strategy rounds   six fixed versions, unless the current rules pass
-M3  Paper run         only for a strategy that has passed
-M4  Phase 3A          starts with #147; #148 (ML research) may run beside it
+M2-4  Entries off     the app opens no new crypto positions
+M4    Phase 3A        the shadow service in the loop with the mock provider, then the closeout
+M5    BIST daily      trading calendar and data check, then the maintainer decides the strategy
+M3    Paper run       only for a strategy that has passed its replay
 ```
 
-The replay in M1 reads the public Binance data that the app already uses. It covers the crypto
+The replay reads the public Binance data that the app already uses. It covers the crypto
 part of Gate E and nothing else; every other gate under #130 keeps its conditions. It gives AI
 no authority: the comparison with AI (§27) still follows Phase 3.
 

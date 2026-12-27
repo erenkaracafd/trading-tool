@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `e0502b3` (PR #197, merged 2026-12-27; M2-3, limit orders
-and the command of round 2).
-**Evidence used:** current code and tests, merged history through PR #197, GitHub issue #196, the
-GitHub run of `main` at `e0502b3` and the official round-2 run of #196.
+**Reviewed merged base:** `main` at `abfd0e8` (PR #204, merged 2026-12-27; round 2 of the
+versions).
+**Evidence used:** current code and tests, merged history through PR #204, GitHub issues #147,
+#195 and #199 and the GitHub run of `main` at `abfd0e8`.
 
 | Area | State |
 |------|-------|
@@ -12,8 +12,8 @@ GitHub run of `main` at `e0502b3` and the official round-2 run of #196.
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); the app keeps the 1H rules until M2-4 |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M3-1, M3-4 and M3-6 delivered (#184, #185, #186) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
-| Phase 3A AI foundation | In progress (#133): 3A1 merged (#144 / PR #145); 3A2 (#147) not started |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 and M4-2 delivered (#147, #199); M5-1 delivered for the command line (#195) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Phase 3A AI foundation | In progress (#133): schemas and mock (#144), shadow service (#147) and audit store (#199) merged; the app uses none of it yet (M4-3) |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
@@ -26,10 +26,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `e0502b3` (PR #197), the code base of #196
-  ([GitHub run 52023865296](https://github.com/erenkaracafd/trading-tool/actions/runs/52023865296)):
-  **2,750 passed**. The full-suite evidence for #196 is the run on its pull request's head
-  commit.
+- Full suite on `main` at `abfd0e8` (PR #204)
+  ([GitHub run 52028357236](https://github.com/erenkaracafd/trading-tool/actions/runs/52028357236)):
+  **2,828 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -323,6 +322,44 @@ A reset or a blocked file should never lose a trade record.
   instead of 57.3 s.
 - Unchanged: the `DataFetcher` path and the multi-market analysis scan.
 
+## M4-1: AI shadow service (#147)
+
+- `trade_tool/ai/service.py`: `AIShadowService` asks one injected `AIProvider` about an already
+  built `AIRequest` and checks the answer against it. `DISABLED`, the default, asks and records
+  nothing; `SHADOW` returns accepted, provider error, invalid response or timeout.
+- At most `max_attempts` calls per request (default 2), tried again at once; the first valid
+  answer in time ends the call.
+- The timeout (default 20 s) is handed to the provider, and a later answer is discarded. A
+  provider that hangs is not interrupted: the hard deadline belongs to the network client of a
+  later adapter.
+- One record per call, in memory only (the newest 1,000). Each attempt holds the usage its answer
+  reported, also a discarded one; the record's own usage is that of the accepted answer. Of an
+  error only the class name is kept.
+- Nothing in the app imports the service: paper trading is unchanged, and there is no vendor
+  adapter.
+
+## M4-2: durable AI audit store (#199)
+
+- `trade_tool/ai/audit.py`: `AIAuditStore` appends one JSON line for each shadow call that reached
+  a provider: the call record with its attempts and usage, and for an accepted answer its
+  observation. No snapshot, plan, error text, prompt or key.
+- Writes go under `ai_audit.lock` and are synced to disk. Reading refuses a torn, blank or unknown
+  line with its number.
+- `ai_audit_path` puts `ai_audit.jsonl` beside the ledger (or in `storage/`), like the decision
+  audit. Nothing in the app writes it yet (M4-3).
+
+## M5-1: BIST analysis without a key, command line (#195)
+
+- `--equity-provider` (`twelve-data`, the default, or `yahoo`) chooses the source of
+  `--equity-analyze`, `--equity-watchlist-scan` and `--unified-daily-scan`. Nothing switches
+  sources on its own.
+- With `yahoo` no Twelve Data key is read or passed on. Yahoo serves XIST only: a US stock gets
+  an error of its own and the other lines still appear. `--equity-search` and the option without
+  one of the three commands are refused.
+- Stocks stay analysis-only: no position, no ledger. The dashboard is unchanged (a second issue).
+- Live check on 2026-12-27 without a key: THYAO, ASELS and KCHOL each returned 300 daily candles
+  up to 2026-12-25 (the exchange was closed for the weekend).
+
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
 The maintainer's first set of financial design decisions: crypto 1H, paper trading only. It
@@ -541,7 +578,8 @@ Phase 3A acceptance remain pending; no application AI mode is activated.
     searches EQUITY only with a global limit of 25, and prints exact canonical
     ID, symbol, venue, and display name in deterministic order.
   * `--equity-analyze CANONICAL_ID` (Phase 2A10B): requires a nonblank
-    environment-supplied `TWELVE_DATA_API_KEY`, resolves the exact supplied
+    environment-supplied `TWELVE_DATA_API_KEY`, or `--equity-provider yahoo` for
+    XIST without a key (#195), resolves the exact supplied
     canonical spelling through `instrument_from_canonical_id`, validates that
     it is AssetClass.EQUITY on XIST/XNAS/XNYS, runs one-shot `run_instrument_scan`
     with `Timeframe("1d")`, and prints a concise venue-qualified summary
@@ -554,7 +592,8 @@ Phase 3A acceptance remain pending; no application AI mode is activated.
   * `--equity-watchlist-remove CANONICAL_ID` (Phase 2A10C): removes a canonical ID
     from `WatchlistStore` (fails closed if not found).
   * `--equity-watchlist-scan` (Phase 2A10D): requires a nonblank environment-supplied
-    `TWELVE_DATA_API_KEY`, loads `WatchlistStore`, resolves stored canonical equity
+    `TWELVE_DATA_API_KEY`, or `--equity-provider yahoo` for XIST (#195),
+    loads `WatchlistStore`, resolves stored canonical equity
     IDs, runs `run_instrument_scan` with `Timeframe("1d")`, and prints a venue-qualified
     summary table for all watchlist instruments with per-item error isolation.
   * All equity modes reject combinations with legacy modes, non-default legacy
@@ -683,7 +722,7 @@ Phase 3A acceptance remain pending; no application AI mode is activated.
 |----------|---------------|--------|------------|------------|--------|-------|
 | `CCXT_BINANCE` (CcxtCryptoProvider) | CRYPTO only | BINANCE (SPOT) | `15m`, `1h`, `4h`, `1d` | `RAW` only | Not supported | Intraday-capable; wraps legacy `DataFetcher`; used by the legacy CLI/Streamlit crypto paths |
 | `TWELVE_DATA` (TwelveDataProvider) | EQUITY only | XIST, XNAS, XNYS | `1d` only | `RAW` and `SPLIT_ADJUSTED` mapped; `TOTAL_RETURN` unsupported (explicit error) | Supported inside the adapter; delegated through `MarketDataService.search_instruments` | Daily/EOD only; offline-first (injected HTTP session, no live validation in CI). `DEFAULT_ROUTE_POLICY` is unchanged and has no equity route (equity instruments through the default service still raise `InstrumentNotFoundError`); the Streamlit equity section and explicit CLI equity-search mode compose their services via `build_application_market_data_service` (2A8B), which registers `TWELVE_DATA` when a non-blank `TWELVE_DATA_API_KEY` is supplied |
-| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit composition opt-in, keyless, max 5000 candles, no fallback; representative live smoke passed and bounded Gate A disposition accepted |
+| `YAHOO_FINANCE` (YahooFinanceProvider) | EQUITY only | XIST | `1d` only | `SPLIT_ADJUSTED` only | Unsupported; service equity search returns empty | Explicit opt-in (`--equity-provider yahoo` on the command line, #195), keyless, max 5000 candles, no fallback; representative live smoke passed and bounded Gate A disposition accepted |
 
 The Twelve Data adapter capability reaches the application through the Streamlit equity
 section (2A8C), which can select and scan equities, and through the CLI's
@@ -1244,8 +1283,9 @@ historical section are not current backlog declarations.
 - Merged #141 / PR #142 delivers the Yahoo adapter; #132 representative smoke is
   PASS. The [final disposition](docs/GATE_A_FINAL_DISPOSITION.md) was accepted,
   PR #143 merged and #132 closed on 2026-09-28. Gate A is cleared for that bounded
-  scope; Phase 3A is IN PROGRESS with #144's offline foundation. SHADOW service,
-  audit and integration remain separately planned under #133. #136 was closed on
+  scope; Phase 3A is IN PROGRESS: #144's offline foundation, the shadow service (#147) and
+  its audit store (#199) are merged, and the integration into the loop is M4-3 (#133).
+  #136 was closed on
   2026-12-25 because its provider decision is delivered.
 
 ## Codex repository-native planning and execution

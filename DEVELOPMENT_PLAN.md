@@ -2,8 +2,9 @@
 
 **Dated:** 2026-12-25
 **Base:** `main` at `f1f17c1`
-**Status:** in force since 2026-12-25 (PR #152). DEC-1 to DEC-4 are decided; DEC-5 to DEC-13
-wait until they are needed ([section 4](#4-decisions-the-maintainer-makes))
+**Status:** in force since 2026-12-25 (PR #152). M0, M1 and the rounds of M2 are finished, and the
+crypto strategy is retired. DEC-1 to DEC-4 are decided; DEC-5 to DEC-14 wait until they are needed
+([section 4](#4-decisions-the-maintainer-makes))
 
 This file puts the work after 2026-12-25 in order and cuts it into issues that one
 implementation chat can finish one at a time. It replaces the order of the older plans, not
@@ -12,7 +13,7 @@ their content: `ARCHITECTURE.md`, `EXTERNAL_DATA_INTEGRATION_PLAN.md` and
 ([section 8](#8-what-happened-to-the-older-plans)).
 
 Milestones are called M0 to M10 so that nobody confuses them with the roadmap phases, the
-financial phases or the external-data gates. Decisions are called DEC-1 to DEC-13, because
+financial phases or the external-data gates. Decisions are called DEC-1 to DEC-14, because
 `BUGS.md` already uses D1 to D9.
 
 1. [Starting point](#1-starting-point)
@@ -66,7 +67,8 @@ that count.
 What follows:
 
 1. **History first.** The estimate showed no edge after costs. The tested replay (M1) confirmed
-   this on 2026-12-26: the outcome under DEC-1 is CHANGE, so the versions of M2 come next.
+   this on 2026-12-26 with the outcome CHANGE. On 2026-12-27 both rounds of versions (M2) ended
+   without one that meets the limits of DEC-1, so the strategy is retired.
 2. **The strategy question comes before the paper-run tools.** They are only worth building for
    a strategy that has passed DEC-1, so the strategy rounds (M2) come before the paper run (M3).
 3. **The paper run gets a different job.** Sixty trades cannot tell a good strategy from a
@@ -95,6 +97,10 @@ M4 AI shadow --> M5 BIST --> M6 News --> M7 AI analysts --> M8 Comparison --> M9
 R  ML research: any time after M1-2, never blocks the rest
 ```
 
+**Where this stands (2026-12-27).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. So
+the path goes from M2 to M4 and M5, and the rest of M3 waits for a strategy that has passed its
+replay.
+
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
 | M0 Base | A setup that can be rebuilt, tests on every pull request | A pull request shows a green test run |
@@ -119,7 +125,8 @@ Sizes: **S** is up to about 150 changed lines of production code, **M** up to ab
 Nothing larger is planned; larger work is split.
 
 States: **Ready** is fully described and needs no decision. **Decision** waits for section 4.
-**Outline** becomes a full issue when its milestone comes up. **Done** is merged into `main`.
+**Outline** becomes a full issue when its milestone comes up. **Waits** is described, but needs a
+strategy that has passed its replay. **Done** is merged into `main`.
 
 | Order | ID | Issue | Size | Risk | Needs | State |
 |-------|----|-------|------|------|-------|-------|
@@ -135,33 +142,33 @@ States: **Ready** is fully described and needs no decision. **Decision** waits f
 | 10 | M1-8 | Evidence report for the current rules ([#162](https://github.com/erenkaracafd/trading-tool/issues/162)) | S | low | M1-7 | Done ([PR #181](https://github.com/erenkaracafd/trading-tool/pull/181)) |
 | 11 | M2-1 | Versions as data ([#183](https://github.com/erenkaracafd/trading-tool/issues/183)) | M | medium | M1-8 | Done ([PR #189](https://github.com/erenkaracafd/trading-tool/pull/189)) |
 | 12 | M2-2 | Round 1: V1 to V4 ([#187](https://github.com/erenkaracafd/trading-tool/issues/187)) | S | medium | M2-1 | Done ([PR #190](https://github.com/erenkaracafd/trading-tool/pull/190)) |
-| 13 | M2-3 | Round 2: V5 and V6 ([#192](https://github.com/erenkaracafd/trading-tool/issues/192)) | M | medium | M2-2 | Ready |
-| 14 | M2-4 | Adopt the passing version, or switch entries off | M | high | M2-2 or M2-3 | Outline |
+| 13 | M2-3 | Round 2: V5 and V6 ([#192](https://github.com/erenkaracafd/trading-tool/issues/192), [#196](https://github.com/erenkaracafd/trading-tool/issues/196)) | M | medium | M2-2 | Done ([PR #197](https://github.com/erenkaracafd/trading-tool/pull/197), [PR #204](https://github.com/erenkaracafd/trading-tool/pull/204)) |
+| 14 | M2-4 | Switch crypto entries off ([#202](https://github.com/erenkaracafd/trading-tool/issues/202)) | S | high | M2-3 | Ready |
 | 15 | M3-1 | State folder ([#184](https://github.com/erenkaracafd/trading-tool/issues/184)) | S | high | M0-2 | Done ([PR #188](https://github.com/erenkaracafd/trading-tool/pull/188)) |
-| 16 | M3-2 | Run file with fixed rules | M | high | M3-1 | Ready |
-| 17 | M3-3 | Dashboard observer mode | M | high | M3-2 | Ready |
+| 16 | M3-2 | Run file with fixed rules | M | high | M3-1 | Waits |
+| 17 | M3-3 | Dashboard observer mode | M | high | M3-2 | Waits |
 | 18 | M3-4 | Ledger safety ([#185](https://github.com/erenkaracafd/trading-tool/issues/185)) | S | high | M0-2 | Done ([PR #191](https://github.com/erenkaracafd/trading-tool/pull/191)) |
-| 19 | M3-5 | Coverage report | S | medium | M3-2 | Ready |
+| 19 | M3-5 | Coverage report | S | medium | M3-2 | Waits |
 | 20 | M3-6 | Give up quickly when Binance does not answer ([#186](https://github.com/erenkaracafd/trading-tool/issues/186)) | S | medium | M0-2 | Done ([PR #193](https://github.com/erenkaracafd/trading-tool/pull/193)) |
-| 21 | M3-7 | Paper run criteria | S | medium | M3-2 | Ready |
-| 22 | M3-8 | Paper run guide | S | low | M3-3, M3-4, M3-5, M3-7 | Ready |
-| 23 | M3-9 | Compare a paper run with its replay | M | medium | M1-7, M3-8, 7 days of trial run | Ready |
-| 24 | M4-1 | Shadow service ([#147](https://github.com/erenkaracafd/trading-tool/issues/147)) | M | medium | M0-2 | Ready |
-| 25 | M4-2 to M4-4 | AI audit, loop integration, closeout | S-M | medium | M3-1, M4-1 | Outline |
-| 26 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3 | Decision DEC-6, DEC-7 |
-| 27 | M5-1 to M5-3 | BIST without a key, data check, calendar | S-M | medium | M0-2 | Outline |
-| 28 | M5-4 to M5-8 | BIST replay, portfolio, strategy, paper trading | S-M | high | M1-7, M5-2, M5-3 | Decision DEC-8 |
-| 29 | M6 to M10 | Later milestones | - | - | see section 7 | Outline |
+| 21 | M3-7 | Paper run criteria | S | medium | M3-2 | Waits |
+| 22 | M3-8 | Paper run guide | S | low | M3-3, M3-4, M3-5, M3-7 | Waits |
+| 23 | M3-9 | Compare a paper run with its replay | M | medium | M1-7, M3-8, 7 days of trial run | Waits |
+| 24 | M4-1 | Shadow service ([#147](https://github.com/erenkaracafd/trading-tool/issues/147)) | M | medium | M0-2 | Done ([PR #198](https://github.com/erenkaracafd/trading-tool/pull/198)) |
+| 25 | M4-2 | AI audit store ([#199](https://github.com/erenkaracafd/trading-tool/issues/199)) | S | medium | M3-1, M4-1 | Done ([PR #201](https://github.com/erenkaracafd/trading-tool/pull/201)) |
+| 26 | M5-1 | BIST analysis without a key ([#195](https://github.com/erenkaracafd/trading-tool/issues/195)) | S | medium | M0-2 | Done on the command line ([PR #200](https://github.com/erenkaracafd/trading-tool/pull/200)); the dashboard is an Outline |
+| 27 | M5-3 | XIST calendar ([#203](https://github.com/erenkaracafd/trading-tool/issues/203)) | M | medium | M0-2 | Ready |
+| 28 | M5-2 | BIST data check | S | medium | M5-1, M5-3 | Outline |
+| 29 | M4-3 | Loop integration with the mock | S | high | M2-4, M4-2 | Outline |
+| 30 | M4-4 | Phase 3A closeout | S | low | M4-3 | Outline |
+| 31 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3 | Decision DEC-6, DEC-7 |
+| 32 | M5-4 to M5-8 | BIST replay, portfolio, strategy, paper trading | S-M | high | M1-7, M5-2, M5-3 | Decision DEC-8 |
+| 33 | M6 to M10 | Later milestones | - | - | see section 7 | Outline |
 
-**No idle time.** Nothing in M0 and M1 waits for a decision any more. If a later issue has to
-wait, take the next Ready issue whose needs are merged. M3-1, M3-4 and M3-6 help whatever happens
-to the strategy, and M4-1 runs offline and does not depend on it either.
+**No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
-**If the strategy is retired**, M4-1 and M5-1 to M5-3 come next, and M3 follows when a BIST
-strategy needs a paper run.
-
-A trial paper run may start at any time from a separate checkout. It finds practical problems;
-its result does not count.
+**The strategy is retired** (2026-12-27), so M4-1 to M4-4 and M5-1 to M5-3 come next. None of them
+needs a financial decision. The rest of M3, and any trial paper run, follows when a BIST strategy
+needs it.
 
 ---
 
@@ -225,6 +232,21 @@ risk per trade.
   not exist.
 - **Funding.** The history of funding payments is not part of the test. The report shows an
   estimate, 0.025% of the position size per day held, as information only.
+
+**Outcome (2026-12-27): the strategy is retired.** No set of rules meets the limits in both
+periods. Each cell shows profit factor and average R after costs, and the maximum drawdown:
+
+| Rules | 2021 to 2024 | 2025-01 to 2026-11 | Result |
+|-------|--------------|--------------------|--------|
+| 1H rules of the app | 0.995, +0.009 R, 46.14% | 0.923, -0.024 R, 48.89% | CHANGE |
+| V4, the best of round 1 | 1.353, +0.194 R, 12.52% | 0.902, -0.034 R, 16.87% | NOT KEEP |
+| V5 | 1.316, +0.180 R, 12.20% | 0.911, -0.030 R, 16.28% | NOT KEEP |
+| V6 | 1.297, +0.180 R, 17.85% | 0.893, -0.030 R, 24.54% | NOT KEEP |
+
+V1, V2 and V3 missed a limit in 2021 to 2024 already. From 2025 on, V4, V5 and V6 lose money even
+before costs. All figures are in the
+[evidence report](docs/CRYPTO_1H_REPLAY_EVIDENCE.md) and in the
+[document of the rounds](docs/CRYPTO_STRATEGY_ROUNDS.md).
 
 ### DEC-2 Late entries and missed stops
 
@@ -313,7 +335,8 @@ What follows from them:
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
 | DEC-11 | financial | US stock strategy | M10 | After the BIST results |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
-| DEC-13 | financial | Are the eight crypto pairs still the right ones? | Every 3 months, next in March 2027 | Change pairs only between two runs, because the pairs belong to the rules of a run |
+| DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy (DEC-14) | Change pairs only between two runs, because the pairs belong to the rules of a run |
+| DEC-14 | financial | Does another crypto strategy follow the retired one? If so, with which rules and limits, and which data judge it? | Any new crypto entry | The BIST strategy first. A new idea gets its rules and limits before its first run, as V1 to V6 did. The candles up to November 2026 have judged the retired strategy, so only newer ones test an idea without hindsight |
 
 ---
 
@@ -333,7 +356,8 @@ These add to `CLAUDE.md` and the `/work-issue` skill.
    real risk. New tests go into the file the issue names. Existing tests stay as they are,
    unless the issue names the test that changes.
 7. Something else is wrong? Write it into the handoff for the planning chat. Do not fix it.
-8. Never run V1 to V6 before their issue, not even to try them out. A result cannot be unseen.
+8. Never run a strategy, or a version of one, on real candles before its own issue, not even to
+   try it out. A result cannot be unseen.
 9. Paper trading only. Never stage `trades.json`.
 
 ---
@@ -341,7 +365,7 @@ These add to `CLAUDE.md` and the `/work-issue` skill.
 ## 6. Issues in detail: M0, M1 and M3
 
 These milestones are described in full, because their rules are decided. M2 is an outline in
-section 7: whether it happens depends on the result of M1.
+section 7: whether it happened depended on the result of M1.
 
 **Validation** is the same for every issue: the new tests and the tests of the changed modules
 while working, then the full suite once at the end. From M0-2 on, GitHub runs the full suite.
@@ -963,21 +987,21 @@ of each kind and each verdict, and the trial result is recorded.
 
 ### M2 Strategy rounds
 
-Follows M1-8, unless the current rules reach KEEP. The rules are fixed in DEC-1; this milestone
-only carries them out.
+Followed M1-8, because the current rules did not reach KEEP. The rules are fixed in DEC-1; this
+milestone only carries them out. The rounds are over, and DEC-1 holds their outcome.
 
 | ID | Issue | Content |
 |----|-------|---------|
 | M2-1 | Versions as data | The replay knows V1 to V4 as data, and `--round-1` carries out round 1 without any further choice. V1, V2 and V4 only change existing settings. V3 needs two new entry conditions, optional and off by default. The app itself does not change |
-| M2-2 | Round 1 | V1 to V4 on 2021 to 2024, then the best one on the later period once, if it meets all limits so far. All results go into `docs/CRYPTO_STRATEGY_ROUNDS.md`, bad ones too. Outcome on 2026-12-27: NOT KEEP. V4 meets all limits in 2021 to 2024 and misses two in the later period; round 2 follows |
-| M2-3 | Round 2 | Two issues: limit orders and the command ([#192](https://github.com/erenkaracafd/trading-tool/issues/192)), then the official run. Only if DEC-1 allows it. Needs 1-minute candles of the first 10 or 15 minutes after each signal, to see whether the limit order was filled. V6 is calculated for information |
-| M2-4 | Adopt or switch off | A version with KEEP becomes the app's rule set: settings, timeframe, 15 minutes for 4H entries, texts and documents. If none passes, the app opens no new crypto positions. The change may need two issues |
+| M2-2 | Round 1 | V1 to V4 on 2021 to 2024, then the best one on the later period once, if it meets all limits so far. All results go into `docs/CRYPTO_STRATEGY_ROUNDS.md`, bad ones too. Outcome on 2026-12-27: NOT KEEP. V4 meets all limits in 2021 to 2024 and misses two in the later period, so round 2 followed |
+| M2-3 | Round 2 | Two issues: limit orders and the command ([#192](https://github.com/erenkaracafd/trading-tool/issues/192)), then the official run ([#196](https://github.com/erenkaracafd/trading-tool/issues/196)). It uses 1-minute candles of the first 15 minutes after each signal, to see whether the limit order was filled. V6 is calculated for information. Outcome on 2026-12-27: NOT KEEP. V5 and V6 meet all limits in 2021 to 2024 and miss two in the later period, so the strategy is retired |
+| M2-4 | Switch entries off | [#202](https://github.com/erenkaracafd/trading-tool/issues/202). The app opens no new crypto positions. Signals are still shown and recorded, and open positions run until their stop. The other way, a passing version as the app's rule set, was not needed |
 
 - The first stop stays between 0.5% and 8% of the price. With 4H candles the upper limit will
   apply more often, so the reports show how often it does.
 - The versions were written after the results of 2024 to 2026 were known. Only the counted run
   tests a rule on really new data.
-- If the strategy is retired, M1 keeps its value: the BIST strategy goes through the same replay.
+- The strategy is retired, but M1 keeps its value: the BIST strategy goes through the same replay.
 
 ### M4 AI shadow
 
@@ -985,8 +1009,8 @@ Parent: [#133](https://github.com/erenkaracafd/trading-tool/issues/133).
 
 | ID | Issue | Content |
 |----|-------|---------|
-| M4-1 | Shadow service | [#147](https://github.com/erenkaracafd/trading-tool/issues/147) as written. A local branch `issue-147-shadow-service` already exists. It holds no work and is older than PR #150, so bring it up to the current `main` before starting |
-| M4-2 | AI audit store | Append-only `ai_audit.jsonl` in the state folder: request fingerprints, answer or error, latency, attempts, cost when known. No secrets. Separate from `decision_audit.jsonl` |
+| M4-1 | Shadow service | Done ([#147](https://github.com/erenkaracafd/trading-tool/issues/147)). `trade_tool/ai/service.py` asks one provider about a finished decision and checks the answer. It is off by default, and nothing in the app uses it yet |
+| M4-2 | AI audit store | Done ([#199](https://github.com/erenkaracafd/trading-tool/issues/199)). `trade_tool/ai/audit.py` appends one line per call to `ai_audit.jsonl` in the state folder: fingerprints, answer or error, latency, attempts, usage. No secrets. Separate from `decision_audit.jsonl` |
 | M4-3 | Loop integration with the mock | `--ai-mode disabled` (default) or `shadow`. Runs after the baseline trades are saved, only for cycles with an entry candidate. A failure leaves an audit record and nothing else |
 | M4-4 | Phase 3A closeout | Check against the acceptance list of #133 and close it |
 | M4-5 | First vendor adapter | Needs DEC-6 |
@@ -1003,9 +1027,9 @@ M5-1 to M5-3 need no financial decision and can be done early.
 
 | ID | Issue | Content |
 |----|-------|---------|
-| M5-1 | BIST analysis without a key | The Yahoo adapter is merged, but only its smoke test uses it. The equity commands need `TWELVE_DATA_API_KEY`, whose free XIST access was only meant for the trial symbol THYAO. CLI first, the dashboard as a second issue. Yahoo has no search, so exact IDs are entered |
+| M5-1 | BIST analysis without a key | Done on the command line ([#195](https://github.com/erenkaracafd/trading-tool/issues/195)): `--equity-provider yahoo`. Yahoo has no search, so exact IDs are entered. The dashboard is a second issue |
 | M5-2 | BIST data check | In a trial with 12 large stocks, all returned at least 1,500 daily candles and seven returned 3,500 (from April 2013). For TUPRS, KCHOL, SAHOL and FROTO a request for 2,500 was refused because older rows are invalid. The seven long series contain about 70 days without volume each. Both need a rule before an indicator can be trusted |
-| M5-3 | XIST calendar | Holidays and half days from an official source, stored as data with source and year |
+| M5-3 | XIST calendar | [#203](https://github.com/erenkaracafd/trading-tool/issues/203). Holidays and half days from official sources, stored as data with source and year |
 | M5-4 | Daily replay for stocks | Signal on the closed daily candle, fill at the next open. "Close equals next open" holds for crypto, not for stocks |
 | M5-5 | Separate TRY portfolio | Own cash, currency, lot size and costs, never mixed with the USDT ledger |
 | M5-6 | Strategy from DEC-8 | One issue per group of rules |
@@ -1043,7 +1067,7 @@ Nothing here is scheduled. Each item waits for its reason.
 | Split `trade_tool/streamlit_app.py` (1,399 lines) | Before the next large dashboard feature |
 | Move the history in `PROJECT_STATUS.md` (1,080 lines) into an archive file | When it gets in the way of an issue |
 | SQLite | When a comparison cannot be answered from the JSON files |
-| Compare the modeled cost of 0.08% per fill with real fees and spreads (left open by PR #150) | Before M2-3, because V5 depends on the cost |
+| Compare the modeled cost of 0.08% per fill with real fees and spreads (left open by PR #150) | Before the next crypto strategy. For the retired one it changes nothing: V4 to V6 lose money since 2025 even before costs |
 | Intraday stocks, ETFs and indices, named watchlists, chart-only lookup, macro data (Gate F) | When an approved strategy needs them |
 
 ---
@@ -1061,7 +1085,7 @@ No older plan is deleted. This is how each part was used:
 | Phase 4 | Good content, but it came last | Split: the replay without AI moves to M1, the AI comparison stays in M8 |
 | Phase 5 | Good, careful steps | M9, first step only |
 | Gates A to F | Good rule: no provider before the code that uses it | Kept. A is cleared, B is M4, C is M6, D only if M7 needs it, F is in the backlog. E is done in parts: crypto candles in M1-2, BIST candles in M5-2, news history in M8 |
-| Financial Phases 1 to 3 | Phase 1 is built, 2 and 3 have no design yet | M1 to M3, M5 and M10 |
+| Financial Phases 1 to 3 | Phase 1 was built and is retired after its test, 2 and 3 have no design yet | M1 to M3, M5 and M10 |
 | ML research (#148) | Good, but it needs stored history | R |
 | Left out of PR #150 | Still open | Shadow risk score in M4-6, maker profile in V5 and V6 of DEC-1, cost check in the backlog |
 | Open entries D5 and D6 in `BUGS.md` | No effect on trades by default | D5, the keyword sentiment, is compared in M6-5. D6, fixed offsets in a report text, waits until that text changes |
