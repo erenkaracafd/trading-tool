@@ -591,6 +591,7 @@ trading-tool/
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
 │   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
+│   ├── stocks/                   # the daily BIST strategy of DEC-8: engine, rules, signals (M5); not used by the app
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
@@ -2134,7 +2135,7 @@ State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M5    BIST daily      strategy decided (DEC-8); its engine and rules, then the official files
+M5    BIST daily      strategy decided (DEC-8), engine and rules done; now the official files, then the judgement
 M6    News            the record exists; the source follows from a study (DEC-9)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
