@@ -101,54 +101,64 @@ class YahooFinanceProvider:
         )
 
     def _history(self, symbol: str, limit: int):
-        try:
-            yf = importlib.import_module("yfinance")
-        except ModuleNotFoundError as exc:
-            if exc.name != "yfinance":
-                raise
-            if self._ticker_factory is None:
-                raise ProviderUnavailableError("Install requirements-yahoo.txt to use Yahoo Finance") from exc
-            yf = None
+        return request_history(
+            symbol, ticker_factory=self._ticker_factory,
+            interval="1d", period=f"{max(30, limit * 2)}d", start=None, end=None,
+            prepost=False, actions=False, auto_adjust=False, back_adjust=False,
+            repair=False, keepna=False, rounding=False, timeout=10.0,
+        )
 
-        rate_errors = (yf.exceptions.YFRateLimitError,) if yf is not None else ()
-        missing_errors = (yf.exceptions.YFPricesMissingError, yf.exceptions.YFTzMissingError) if yf is not None else ()
-        data_errors = (yf.exceptions.YFDataException,) if yf is not None else ()
-        network_errors = (requests.exceptions.RequestException,)
-        decode_errors = (json.JSONDecodeError, requests.exceptions.JSONDecodeError)
-        try:
-            curl_errors = importlib.import_module("curl_cffi.requests.exceptions")
-        except ModuleNotFoundError as exc:
-            if exc.name not in ("curl_cffi", "curl_cffi.requests", "curl_cffi.requests.exceptions"):
-                raise
-        else:
-            network_errors += (curl_errors.RequestException,)
 
-        # yfinance's exception visibility is process-global. Serialize the full
-        # factory/history call and restore even on an unknown programming error.
-        with _HISTORY_LOCK:
-            previous = yf.config.debug.hide_exceptions if yf is not None else None
-            try:
-                if yf is not None:
-                    yf.config.debug.hide_exceptions = False
-                factory = self._ticker_factory if self._ticker_factory is not None else yf.Ticker
-                return factory(symbol).history(
-                    interval="1d", period=f"{max(30, limit * 2)}d", start=None, end=None,
-                    prepost=False, actions=False, auto_adjust=False, back_adjust=False,
-                    repair=False, keepna=False, rounding=False, timeout=10.0,
-                )
-            except rate_errors as exc:
-                raise RateLimitError("Yahoo Finance rate limit exceeded") from exc
-            except missing_errors as exc:
-                raise InstrumentNotFoundError("Yahoo Finance instrument has no price/timezone data") from exc
-            except decode_errors as exc:
-                raise InvalidResponseError("Yahoo Finance response decoding failed") from exc
-            except network_errors as exc:
-                raise NetworkError("Yahoo Finance request failed") from exc
-            except data_errors as exc:
-                raise ProviderUnavailableError("Yahoo Finance data unavailable") from exc
-            finally:
-                if yf is not None:
-                    yf.config.debug.hide_exceptions = previous
+def request_history(symbol: str, *, ticker_factory=None, **options):
+    """``Ticker(symbol).history(**options)`` of yfinance, one call at a time.
+
+    yfinance is imported here, on the first call, and its errors are raised as market
+    data errors. ``stock_history`` asks through this function too.
+    """
+    try:
+        yf = importlib.import_module("yfinance")
+    except ModuleNotFoundError as exc:
+        if exc.name != "yfinance":
+            raise
+        if ticker_factory is None:
+            raise ProviderUnavailableError("Install requirements-yahoo.txt to use Yahoo Finance") from exc
+        yf = None
+
+    rate_errors = (yf.exceptions.YFRateLimitError,) if yf is not None else ()
+    missing_errors = (yf.exceptions.YFPricesMissingError, yf.exceptions.YFTzMissingError) if yf is not None else ()
+    data_errors = (yf.exceptions.YFDataException,) if yf is not None else ()
+    network_errors = (requests.exceptions.RequestException,)
+    decode_errors = (json.JSONDecodeError, requests.exceptions.JSONDecodeError)
+    try:
+        curl_errors = importlib.import_module("curl_cffi.requests.exceptions")
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("curl_cffi", "curl_cffi.requests", "curl_cffi.requests.exceptions"):
+            raise
+    else:
+        network_errors += (curl_errors.RequestException,)
+
+    # yfinance's exception visibility is process-global. Serialize the full
+    # factory/history call and restore even on an unknown programming error.
+    with _HISTORY_LOCK:
+        previous = yf.config.debug.hide_exceptions if yf is not None else None
+        try:
+            if yf is not None:
+                yf.config.debug.hide_exceptions = False
+            factory = ticker_factory if ticker_factory is not None else yf.Ticker
+            return factory(symbol).history(**options)
+        except rate_errors as exc:
+            raise RateLimitError("Yahoo Finance rate limit exceeded") from exc
+        except missing_errors as exc:
+            raise InstrumentNotFoundError("Yahoo Finance instrument has no price/timezone data") from exc
+        except decode_errors as exc:
+            raise InvalidResponseError("Yahoo Finance response decoding failed") from exc
+        except network_errors as exc:
+            raise NetworkError("Yahoo Finance request failed") from exc
+        except data_errors as exc:
+            raise ProviderUnavailableError("Yahoo Finance data unavailable") from exc
+        finally:
+            if yf is not None:
+                yf.config.debug.hide_exceptions = previous
 
 
 def _normalize(raw: pd.DataFrame) -> pd.DataFrame:
