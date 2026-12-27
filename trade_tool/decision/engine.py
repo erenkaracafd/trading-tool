@@ -125,6 +125,7 @@ class DecisionEngine:
         timeframe: str = "1h",
         now: Optional[datetime] = None,
         max_entry_delay_minutes: Optional[int] = None,
+        entries_enabled: bool = True,
     ) -> list[DecisionCandidate]:
         """Pure candidate extraction across the given market data universe.
 
@@ -136,6 +137,8 @@ class DecisionEngine:
         When ``max_entry_delay_minutes`` is given, an entry whose signal
         candle (``timeframe`` long) closed more than that many minutes before
         ``now`` is marked as expired, and ``plan_decisions`` blocks it.
+        When ``entries_enabled`` is False, every entry is marked as disabled,
+        and ``plan_decisions`` refuses it.
         """
         candidates: list[DecisionCandidate] = []
         processed_map = dict(last_processed_ts or {})
@@ -261,6 +264,9 @@ class DecisionEngine:
             if scoring_failed:
                 meta["scoring_failed"] = True
                 meta["scoring_error"] = scoring_error
+
+            if not entries_enabled and raw_action in ("OPEN_LONG", "OPEN_SHORT"):
+                meta["entries_disabled"] = True
 
             if max_entry_delay_minutes is not None and raw_action in ("OPEN_LONG", "OPEN_SHORT"):
                 # Counted from the close of the signal candle itself: after a gap
@@ -445,7 +451,24 @@ class DecisionEngine:
                     )
                 continue
 
-            # 2. Entry window over. Checked before every other block: a sentiment
+            # 2. Entries switched off (DEC-1). Checked before every other block, so
+            # the reason is this one also for a vetoed or a too old signal.
+            if cand.metadata.get("entries_disabled") is True:
+                rec = DecisionRecord(
+                    decision_id=cand_id,
+                    timestamp=eval_ts,
+                    symbol=cand.symbol,
+                    action=cand.action,
+                    candidate_type=cand.candidate_type,
+                    outcome=DecisionOutcome.NO_ACTION,
+                    reasons=("BLOCK_ENTRIES_DISABLED",),
+                )
+                planned_decisions.append(
+                    PlannedDecision(candidate=cand, record=rec, approved=False)
+                )
+                continue
+
+            # 3. Entry window over. Checked before every later block: a sentiment
             # veto, for one, would be tried again on the same candle.
             if cand.metadata.get("entry_window_expired") is True:
                 rec = DecisionRecord(
@@ -462,7 +485,7 @@ class DecisionEngine:
                 )
                 continue
 
-            # 3. Sentiment Veto Candidate: auditable record, no execution
+            # 4. Sentiment Veto Candidate: auditable record, no execution
             if cand.metadata.get("sentiment_veto") is True:
                 rec = DecisionRecord(
                     decision_id=cand_id,
@@ -478,7 +501,7 @@ class DecisionEngine:
                 )
                 continue
 
-            # 4. Scanner score failure: fail closed, do not allow alphabetical entry winner
+            # 5. Scanner score failure: fail closed, do not allow alphabetical entry winner
             if cand.metadata.get("scoring_failed") is True:
                 rec = DecisionRecord(
                     decision_id=cand_id,
@@ -495,7 +518,7 @@ class DecisionEngine:
                 continue
 
 
-            # 5. Entry candidates: evaluate against working portfolio capacity and risk limits
+            # 6. Entry candidates: evaluate against working portfolio capacity and risk limits
             side = "LONG" if cand.action == "OPEN_LONG" else "SHORT"
 
             if cand.symbol in working_positions:

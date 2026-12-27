@@ -11,14 +11,14 @@ versions).
 | Phase 2D risk engine | Final-closed (#114 / PR #115) |
 | Phase 2E decision engine | Final-closed (#128 / PR #129) |
 | Gate A market data | Cleared for XIST daily through Yahoo Finance (#132 / PR #143, 2026-09-28) |
-| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); the app keeps the 1H rules until M2-4 |
-| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 and M4-2 delivered (#147, #199); M5-1 delivered for the command line (#195) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
+| Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
+| Development plan | M0 delivered (#153, #154); M1 complete, M1-1 to M1-8 delivered (#155, #156, #157, #158, #159, #160, #161, #162), with the correction #179; M2-1 and M2-2 delivered (#183, #187: round 1 of the versions, NOT KEEP); M2-3 delivered (#192, #196: limit orders, then round 2 of the versions, NOT KEEP); M2-4 delivered (#202); M3-1, M3-4 and M3-6 delivered (#184, #185, #186); M4-1 and M4-2 delivered (#147, #199); M5-1 delivered for the command line (#195) ([DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)) |
 | Phase 3A AI foundation | In progress (#133): schemas and mock (#144), shadow service (#147) and audit store (#199) merged; the app uses none of it yet (M4-3) |
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** M2-4. No version of either round passed, so under the plan the application opens no
-new crypto positions.
+**Next step:** the rest of Phase 3A (M4-3) and the groundwork for BIST (M5). M3, the paper run,
+waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -89,8 +89,8 @@ Paper results no longer hold an entry price that was no longer available (DEC-2)
   again on this candle. Without the settings there is no time limit.
 - `extract_candidates` marks a late candidate and `plan_decisions` blocks it from that mark, so
   the replay of the audit reaches the same plan.
-- Not changed: exits, and `evaluate_and_trade_symbol`, which the app does not call. The 15
-  minutes for 4H candles come with M2-4.
+- Not changed: exits, and `evaluate_and_trade_symbol`, which the app does not call. No version
+  passed the rounds, so the app takes no 4H rules and no 15 minutes for them (M2-4).
 
 ## M1-4: stops on closed candles (#158)
 
@@ -266,9 +266,28 @@ The official run of round 2 of DEC-1 (V5 and V6), made on `e0502b3`.
   average R (-0.030).
 - Of the limit orders, 760 of 805 were filled in 2021-2024 and 334 of 362 in the later period.
 - DEC-1 retires the strategy: no version of either round reaches KEEP, and none is added after a
-  result is known. The application is not changed yet; that is M2-4.
+  result is known. The application carries this out since M2-4 (next section).
 - The figures, the commands that repeat the run and the limits of the method are in the part
   "Round 2" of [docs/CRYPTO_STRATEGY_ROUNDS.md](docs/CRYPTO_STRATEGY_ROUNDS.md).
+
+## M2-4: no new crypto positions (#202)
+
+The application carries out DEC-1 after the rounds.
+
+- `CRYPTO_ENTRIES_ENABLED = False` in `trade_tool/config.py`. The command line (also `--loop`) and
+  the dashboard pass it to `evaluate_and_trade_all` as `entries_enabled`, which is on by default.
+  No option and no switch changes it; an approved new strategy sets it back.
+- An entry signal is still found, ranked and written into the decision audit, and is refused before
+  every other check: reason `BLOCK_ENTRIES_DISABLED`, outcome `NO_ACTION`, not tried again on the
+  same candle. The mark stands in the audit snapshot, so `replay_decision_snapshot` reaches the
+  same plan.
+- Exits are unchanged: stops on closed candles and at the live price, and trailing. An open
+  position of an older ledger is managed until its stop.
+- The command line says it once for each scan; the dashboard shows a notice at the top and in the
+  text about the strategy.
+- Not changed: the replay (it keeps the default, so the documented runs can be repeated), the
+  daily and stock scans (they open nothing), the ledger, the strategy's rules and scorecard, and
+  `evaluate_and_trade_symbol`, which the app does not call.
 
 ## M3-1: state folder (#184)
 
@@ -365,6 +384,9 @@ A reset or a blocked file should never lose a trade record.
 The maintainer's first set of financial design decisions: crypto 1H, paper trading only. It
 is not roadmap Phase 1 (modularization). Changing a value below is a financial decision, not
 an implementation detail.
+
+Retired on 2026-12-27 (M2-4): the app shows the signals of these rules and opens no position from
+them.
 
 | Rule | Value | Code |
 |------|-------|------|
@@ -529,8 +551,9 @@ Phase 3A acceptance remain pending; no application AI mode is activated.
   `CcxtCryptoProvider`, routed via `MarketDataService` with
   `DEFAULT_ROUTE_POLICY` (only the `CCXT_BINANCE` provider is registered).
   Timeframes `15m/1h/4h/1d`. Financial Phase 1 signals apply on `1h` only; the other
-  timeframes open no new positions. The dashboard shows the BTC regime, ADX, EMA200 and
-  the 20-candle levels. Shared-cash paper portfolio persisted in `trades.json`.
+  timeframes open no new positions, and since M2-4 (#202) the `1h` signals open none either. The
+  dashboard shows the BTC regime, ADX, EMA200 and the 20-candle levels. Shared-cash paper
+  portfolio persisted in `trades.json`.
   **Multi-market daily analysis (no execution)** section (Phase 2A8C):
   * explicit **EQUITY search** for supported XIST/XNAS/XNYS results
     (`MarketDataService.search_instruments`, EQUITY only, limit 25);

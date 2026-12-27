@@ -253,6 +253,16 @@ class TrendBreakoutConfig:
 
 TREND_BREAKOUT = TrendBreakoutConfig()
 
+# DEC-1 (DEVELOPMENT_PLAN.md) retired this strategy on 2026-12-27: neither its rules nor any of
+# the six versions met the limits in both periods (docs/CRYPTO_STRATEGY_ROUNDS.md). While this is
+# False the app opens no new crypto positions: signals are still shown and recorded, and open
+# positions are managed until their stop. An approved new strategy sets it back to True.
+CRYPTO_ENTRIES_ENABLED = False
+CRYPTO_ENTRIES_DISABLED_NOTICE = (
+    "New crypto positions are off: the strategy is retired after its test "
+    "(docs/CRYPTO_STRATEGY_ROUNDS.md). Open positions run until their stop."
+)
+
 
 # ---------------------------------------------------------------------------
 # Configuration helper

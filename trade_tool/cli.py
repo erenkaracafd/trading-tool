@@ -10,6 +10,8 @@ import time
 
 from trade_tool.config import (
     CRYPTO_DEFAULT_LIMIT,
+    CRYPTO_ENTRIES_DISABLED_NOTICE,
+    CRYPTO_ENTRIES_ENABLED,
     DEFAULT_LIMIT,
     DEFAULT_TIMEFRAME,
     MIN_PLANNED_RISK_SHARE,
@@ -917,7 +919,10 @@ def run_cli() -> None:
                 timeframe=args.timeframe,
                 freshness_by_symbol=freshness_by_symbol,
                 trailing_stop=TREND_BREAKOUT,
+                entries_enabled=CRYPTO_ENTRIES_ENABLED,
             )
+            if not CRYPTO_ENTRIES_ENABLED:
+                print(CRYPTO_ENTRIES_DISABLED_NOTICE)
 
             for sym, is_fresh in freshness_by_symbol.items():
                 if not is_fresh:
