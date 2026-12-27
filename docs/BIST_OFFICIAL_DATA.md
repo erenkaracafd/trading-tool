@@ -108,14 +108,172 @@ all from the old form. There the limit of a session was counted from its base pr
 the last close. In 99.8% of the rows of that form the base price is within 0.7% of the average
 price of the day before. So an unexplained move is not always an error.
 
+## The data of the test
+
+    python -m trade_tool.stocks.prepare --source <folder of the lists>
+
+This makes the data that the rounds of the BIST versions read, `storage/history/bist_test/` (not in
+the repository), from the histories above and the maintainer's lists. It was made on 2026-12-27 for
+issue #242. No signal, return or result of a trading rule was computed. Install the two readers of
+Excel files once: `python -m pip install -r requirements-bist.txt`.
+
+### Sources
+
+| File | Content |
+| --- | --- |
+| `serart<YYYYMM>.zip`, later `serart_M_<YYYYMM>.zip` | the exchange's capital increases of a year up to that month |
+| `degoran<YYYYMM>.zip`, later `degoran_M_<YYYYMM>.zip` | the exchange's valuation ratios at the end of that month: market value and net cash dividend |
+| `EVDS_BIST100_USDTRY.csv` | BIST 100 price and return index and the dollar rate. Source: Central Bank of the Republic of Türkiye, EVDS |
+
+Each zip holds one Excel file (the newest ratio list also a readme). Columns are found by their
+names, in any case and place. A code goes to its newest name through the joins above. An event that
+stands in two lists counts once; if they differ, the later list counts. A missing column, a text
+where a number belongs or a date that is no date stops the command with the file, the sheet and the
+row, never the content.
+
+The capital increases of every year from 2009 on are needed (each list up to December, the last one
+up to the last month of the prices), and the ratios of every year with a dividend day that needs
+them. A missing list stops the command. Nothing is written then.
+
+### Result
+
+`market.csv` and `stocks/<CODE>.csv`, as `trade_tool/stocks/data.py` describes: every share that was
+in the BIST 100 on at least one day since 2010, with all its rows since 2008. Prices, volume and
+value are those of the exchange; `member` is the membership of the day. `market.csv` holds every
+day with a trade. The dollar of a day is the first rate dated after the day, because the bank dates
+a rate with the business day after its announcement.
+
+### Splits
+
+An event counts on the first row of a share on or after its ex-day. With P the last close, D the
+dividend of the day, r and s the new shares with rights and their price, b the bonus and stock
+dividend shares (all per share) and a the decrease of the capital:
+
+    split = (P - D) x (1 - a) x (1 + r + b) / (P - D + (1 - a) x r x s)
+
+Rights count as sold at their theoretical value and the money reinvested. Rights that cost no less
+than a share without them, (P - D) / ((1 - a)(1 + b)), are worth nothing. A capital increase without
+rights for shareholders changes nothing.
+
+r, b and a are the percentages of the list. Where a percentage is empty, its amount counts, divided
+by the capital before: by the whole of it for a, and for new shares by what the decreases of the row
+leave of it (by the whole when they leave nothing).
+
+A decrease counts with a rights issue on the same day. A decrease alone, with neither rights nor
+bonus shares, counts only when the opening is nearer to P / (1 - a) than to P: own shares that are
+cancelled leave the price where it is, a decrease that covers losses raises it. With bonus shares and
+no rights it does not count.
+
+On three kinds of days the split is read from the prices:
+
+- A demerger, named by the lists from 2014, when the opening is beyond the price limit of the last
+  close: the split is (P - D) divided by the opening.
+- A row of the old form without a base price that opens beyond the limit, as on a first day of
+  trading without limits or after a demerger: the split is P divided by the opening, there is no
+  dividend, and the list of that day is not used. The check marks it.
+- A step of more than 20% in the old form on a day without an event, a base price that far from the
+  last average price: it is no dividend, and the split is that average price divided by the base
+  price. The check marks it.
+
+The sheets of 2009 to 2013 count in thousand TRY and have no column for demergers. A decrease and the
+rights on what is left of the capital can stand in two rows, one with a number after the code; these
+make one event.
+
+### Dividends
+
+Gross TRY per share of the day before.
+
+- Up to 2018-05-31 from the base price B of the price file: D = L + (1 - a) r s - B (1 - a)(1 + r + b),
+  with L the last average price in the old form and the last close in the new one. In the old form it
+  counts when B is more than 0.6% below its value without a dividend (1% on a day with an event) and
+  the gap is at least 0.01 TRY. In the new form it counts on a day with code 06, when B shows one.
+- From 2018-06-01, and on days with code 06 whose base is missing or not adjusted, from the ratio
+  list: the net total of the year divided by (1 - tax), less what is already known of that year,
+  divided by the number of shares on the day. The tax is 15% to 2021, 10% from 2022 to 2024 and 15%
+  from 2025 (decrees 4936 of 2021-12-22 and 9286 of 2024-12-22), and none for a trade name that ends
+  in "YATIRIM ORTAKLIĞI A.Ş.".
+- The shares are the market value divided by the last close at the end of the list's month, taken
+  back through the later events of the capital lists, those without rights included. The list is the
+  last one of the year in which the code stands. Several days of one year without an amount get equal
+  parts, which the check marks. A day without an amount gets 0 and is listed.
+
+In the ratio lists both figures are those of the code. A company with several listed classes has
+them for each class (checked on İş Bankası, Kardemir and Adana Çimento); for a company with one
+listed code they cover its whole capital, unlisted groups included. So the share count follows the
+company's row of a capital increase, and the share's own row only where there is none. The readme of
+the list of November 2026 says what the net dividend is: the net cash dividend that is proposed,
+decided or paid within the financial year, from the net amount per listed share. So a total can hold
+a dividend that was not paid yet.
+
+The lists to 2025 count in thousand TRY, the list of November 2026 in TRY; only the two figures
+together are used, so the unit changes no result. Each list is still checked: a market value divided
+by the last close is a capital, as a share is 1 TRY of it, and is compared with the capital of the
+capital lists, in the middle of all codes. A list in neither TRY nor thousand TRY stops the command.
+
+### The check of the data
+
+`check.json` and `check.md` beside the data hold names, dates, counts and relative sizes only:
+splits and dividends per year; every row whose close is still beyond the price limit after split and
+dividend; base against theoretical price; events without a row within ten trading days; codes 01 or
+03 without an event; openings without a base price and large steps without an event, with the split
+taken from them; demergers; events where the company's row and the share's row give another share
+count; and the SHA-256 of every input file and of the result.
+
+### What it found
+
+29 lists, the table and the 749 price histories gave 282 shares over 4,747 trading days. SHA-256 of
+the data: `fc9cc3a49548ce037a759f6f9a17506cc5ec9387332ca5bb6ea54ccd6c386794`.
+
+- 682 days with a split: 447 from bonus shares, 164 from rights, 14 from both, 6 from a decrease
+  alone, 5 from a decrease with rights, 7 with rights worth nothing, 1 demerger (POLHO 2025-09-16),
+  12 openings without a base price and 26 large steps without an event.
+- 1,900 days with a dividend: 988 sized from the prices, 645 from a list, 265 in equal parts and 2
+  without an amount, whose total in the list is 0 (CLEBI 2021-01-04, TKFEN 2021-01-05).
+- 79 days still beyond the price limit, 32 of them of BIST 100 members. 74 are moves of at most 30%
+  in the old form, where each session had its own limit. The other five: OYAKC 2020-05-21 (a
+  merger), QNBTR 2025-09-03 (after a halt), and DEVA 2020-04-27, DOAS 2022-11-14 and 2023-08-24,
+  where the dividend from the list does not fit the day's move.
+- Base against theoretical price: 323 days within 1%, 9 further off: ISCTR 2010-02-24, EREGL
+  2011-03-15 and 2012-04-30, SELEC 2010-05-31, SARKY 2012-05-31, and four decreases alone that the
+  opening does not show although the base price carries them (GLYHO 2014-08-01 and 2015-10-28, AKFEN
+  2015-01-22, NTHOL 2017-06-21).
+- No event without a row. One day with code 03 and no event (CEMTS 2017-06-28; the price moved by
+  less than 1%).
+- 12 openings without a base price: TRENJ 2008-02-15, KUTPO 2008-08-08, TAVHL 2009-01-30, AKGRT
+  2010-01-14, AFYON 2010-01-18 and 2010-04-30, TEHOL 2011-03-01, CEMAS 2011-11-14, TRENJ
+  2012-01-30, TRMET 2012-02-03, GSRAY 2012-06-18, MUTLU 2013-07-24. Eight of them have an event in a
+  list, which is not used.
+- 26 large steps without an event: 24 in 2008, before the first capital list, CLEBI 2009-03-23 and
+  MGROS 2009-08-04.
+- 6 decreases alone count: ISYHO 2009-09-09, OZGYO 2009-10-02, TEKTU 2010-03-02, NTHOL 2010-12-03,
+  IHLGM 2011-05-24 and LOGO 2024-12-23. The last is close: the opening was 2.8% above the last
+  close, where 2.6% decides. Nine others do not count.
+- 36 events where the company's row and the share's row give another share count. The company's row
+  counts: the market values of the ratio lists before the events match it, not the share's row.
+- On the 910 dividend days sized from a list, the opening (after the split) plus the dividend is 0.8%
+  above the last close in the median, and nine days in ten lie between -0.8% and +3.9%.
+
+So the files before 2016 pass their check, and the first period of DEC-8 starts in 2010. The planning
+chat decided this on 2026-12-27, before any version had run on these data.
+
 ## Limits
 
+- **No capital list of 2008.** A step of more than 20% in 2008 gives a split; a smaller one, as from
+  a small bonus or rights issue, stands as a dividend. All of them lie before the first year of a
+  test.
+- **A list gives the dividend of a year, not of a day.** Several days of a year get equal parts, which
+  can miss the real ones. An installment paid in January may be in the total of the year before, and
+  the newest list may hold payments that are announced and not yet made.
+- **The totals of 2020 are higher than what was paid in that year.** A law of April 2020 limited the
+  payments of the year, so the list holds amounts that companies had decided and paid later.
+- **A small decrease alone can be judged wrongly,** as the opening decides it (LOGO 2024-12-23).
 - **After 2015-11-30 a rename is read from two facts only.** The first row of a new code has no
   previous close there. So a code that starts on the day after another one ended, near its price,
   is taken as a rename. A rename with one trading day or more in between is not seen.
 - **The size of a corporate action is missing after May 2018.** From 2015-11-30 to 2018-05-31 the
   previous close is adjusted on most days with a code (509 of 542 rows). After that it is the plain
-  last close, so these files say that a day is an ex-date, but not how large the step is.
+  last close, so these files say that a day is an ex-date, but not how large the step is. The data
+  of the test takes it from the lists.
 - **No index values.** The files say which shares are in BIST 100 and BIST 30, but not where the
-  indexes closed.
+  indexes closed. The data of the test takes them from the bank's table.
 - **The calendar starts in 2013.** The days of 2008 to 2012 are not compared with anything.
