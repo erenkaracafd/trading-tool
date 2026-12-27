@@ -14,7 +14,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 - Python 3 in the project-local `.venv` (currently 3.13). No build or packaging step: no `pyproject.toml`, `setup.py` or pytest config.
 - `requirements.txt` (pinned runtime packages): numpy, pandas, ccxt (core); requests (sentiment, Twelve Data); streamlit, plotly (dashboard only).
-- `requirements-dev.txt`: pinned pytest, pytest-cov. `requirements-yahoo.txt`: pinned yfinance (optional, imported lazily).
+- `requirements-dev.txt`: pinned pytest, pytest-cov. `requirements-yahoo.txt`: pinned yfinance (optional, imported lazily). `requirements-bist.txt`: pinned readers of Excel files (openpyxl, xlrd), for the exchange's lists and their tests.
 
 ## Layout
 
@@ -28,20 +28,20 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `risk/`: deterministic risk engine (ATR sizing, portfolio caps, precision; ALLOW/REDUCE/BLOCK).
   - `decision/`: deterministic decision engine, its models, append-only JSONL audit.
   - `execution.py`, `stops.py`, `models.py`, `locking.py`: paper executor, PnL/stop math, records, file locks.
-  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions, the XIST trading calendar (`calendar.py`, `calendars/xist.csv`), the stored BIST candles and their check (`stock_history.py`), the reader of the official BIST price files (`bist_files.py`); adapters in `providers/`; two live smoke-test modules.
+  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions, the XIST trading calendar (`calendar.py`, `calendars/xist.csv`), the stored BIST candles and their check (`stock_history.py`), the readers of the official BIST price files (`bist_files.py`) and lists (`bist_lists.py`); adapters in `providers/`; two live smoke-test modules.
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
   - `ai/`: Phase 3A (schemas, provider contract, mock, shadow service, audit store, observer of the scan loop); only the command line imports it, for `--ai-mode shadow`.
   - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
-  - `stocks/`: the daily BIST strategy of DEC-8 (engine with its own TRY account, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds); nothing in the app uses it yet, and no version runs on real prices before its own issue (M5-7).
+  - `stocks/`: the daily BIST strategy of DEC-8 (engine with its own TRY account, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds); nothing in the app uses it. Round 1 retired B1 to B4 on 2026-12-27; a new version never runs on real prices before its own issue.
 - `tests/`: flat pytest suite with `conftest.py`.
-- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the plan of the machine learning research; the study of news sources; older status records.
+- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the evidence of the BIST test; the plan of the machine learning research; the study of news sources; older status records.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
 - `.agents/`, `.codex/`, `tools/automation/`: Codex skills/agents and the old orchestrator; that automation is no longer used.
 
 ## Commands (PowerShell, repo root; POSIX venv: `.venv/bin/python`)
 
-- Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt`.
+- Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt -r requirements-bist.txt`.
 - Dashboard: `.venv\Scripts\python.exe -m streamlit run app.py`. In its multi-market section, "Stock prices from" chooses Yahoo Finance to analyse BIST (XIST) stocks without a key.
 - CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`. `--equity-provider yahoo` lets `--equity-analyze`, `--equity-watchlist-scan` and `--unified-daily-scan` analyse BIST (XIST) stocks without a key. `--ai-mode shadow` asks the offline mock about each cycle with an entry signal and records the answer; trades are not affected.
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive). It copies the ledger to `trades.<UTC time>.archive.json` first.
@@ -50,7 +50,8 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 - Minutes after each signal, for round 2 (network, public Binance data): `.venv\Scripts\python.exe -m trade_tool.replay.entry_minutes`. Reads the stored 4H history and writes `storage/history/entry_minutes_15m.csv`; a later run adds only the missing windows.
 - BIST candles and their check (network, Yahoo Finance): `.venv\Scripts\python.exe -m trade_tool.market_data.stock_history --symbols THYAO ASELS` (or `--symbols-file <file>`, one per line). Writes `storage/history/xist/` (gitignored); each run replaces a stock's file; `--offline` checks the stored files again. The official check is `docs/BIST_DATA_CHECK.md`.
 - Official BIST price files (offline, downloaded by the maintainer): `.venv\Scripts\python.exe -m trade_tool.market_data.bist_files --source <folder>`. Writes one CSV per stock and a check to `storage/history/bist/` (gitignored). The exchange allows own studies only: no row, price or volume of these files goes into the repository, an issue or a chat. What they hold: `docs/BIST_OFFICIAL_DATA.md`.
-- BIST rounds and last exam (offline, reads the prepared data in `storage/history/bist_test/`): `.venv\Scripts\python.exe -m trade_tool.stocks --round-1` (with `--first-year 2016` for the shorter first period), `--round-2` after CHANGE, `--exam` after EXAM. Writes to `storage/replay/bist/` (gitignored); each step runs once. No version runs on real prices before the official run of M5-7.
+- Data of the BIST test (offline): `.venv\Scripts\python.exe -m trade_tool.stocks.prepare --source <folder>`. Adds the exchange's lists and the central bank's table and writes `storage/history/bist_test/` (gitignored), under the same rule.
+- BIST rounds and last exam (offline, reads the prepared data in `storage/history/bist_test/`): `.venv\Scripts\python.exe -m trade_tool.stocks --round-1` (with `--first-year 2016` for the shorter first period), `--round-2` after CHANGE, `--exam` after EXAM. Writes to `storage/replay/bist/` (gitignored); each step runs once. The official round 1 is `docs/BIST_STRATEGY_TEST.md`. Nothing may run on the years from 2023 on before a version may sit the last exam.
 - Tests: `.venv\Scripts\python.exe -m pytest -q` (full suite); focused: append `tests/<file>.py`.
 - GitHub runs the full suite on every pull request to `main` and every push to `main` (`.github/workflows/tests.yml`). Which runs count as evidence: the testing policy in `AGENTS.md`.
 - Live smoke tests (network), run with the venv Python: `-m trade_tool.market_data.smoke_test_yahoo_finance` (keyless), `-m trade_tool.market_data.smoke_test_twelve_data` (needs `TWELVE_DATA_API_KEY`).
