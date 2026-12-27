@@ -99,7 +99,8 @@ def test_old_form_sessions_become_one_row(tmp_path):
         old_row("02.01.2015", 1, series="V", code="AAAAW"),  # not the ordinary share
         untraded("05.01.2015", 1, member="H"),
         old_row("05.01.2015", 2, low="8", high="9", close="8.5", wap="8.2", member="H"),
-        old_row("06.01.2015", 1, close="8.6", wap="8.3", member="H"), untraded("06.01.2015", 2, member="H"),
+        old_row("06.01.2015", 1, close="8.6", wap="8.3", base="8.7", member="H"),
+        untraded("06.01.2015", 2, member="H"),
         old_row("07.01.2015", 2, member="H"),  # a day with one session
         untraded("08.01.2015", 1), untraded("08.01.2015", 2),  # no trade: no row
     ], OLD_NAMES)
@@ -115,7 +116,7 @@ def test_old_form_sessions_become_one_row(tmp_path):
         "open_marked": "0",
     }
     assert rows[1] | {"low": "8.0", "close": "8.5", "open": "8.2", "open_marked": "1"} == rows[1]
-    assert rows[2] | {"close": "8.6", "wap": "8.3", "volume": "100"} == rows[2]
+    assert rows[2] | {"close": "8.6", "wap": "8.3", "volume": "100", "base": "8.7"} == rows[2]  # the file's base
     assert rows[3]["bist100"] == "0"
     assert not (tmp_path / "out" / "AAAAW.csv").exists()
 
@@ -136,12 +137,14 @@ def test_volume_without_a_price_counts_but_gives_no_price(tmp_path):
 def test_the_opening_price_and_its_replacement_in_both_forms(tmp_path):
     zipped(tmp_path, "201511", {
         "BISTECH_Oncesi_PP_GUNSONUFIYATHACIM.M.201511.csv": text(
-            OLD_NAMES, [old_row("02.11.2015", 1, code="BBBB", opening="0", wap="10.3")]),
+            OLD_NAMES, [old_row("02.11.2015", 1, code="BBBB", opening="0", wap="10.3", member="H")]),
         "PP_GUNSONUFIYATHACIM.M.201511.csv": text(NEW_NAMES, [new_row("2015-11-30", opening="0", wap="10.4")])})
     month_file(tmp_path, "201512", [new_row("2015-12-01", opening="10.1")])
     assert run(tmp_path) == 0
     assert [(row["open"], row["open_marked"]) for row in share(tmp_path, "AAAA")] == [("10.4", "1"), ("10.1", "0")]
     assert [(row["open"], row["open_marked"]) for row in share(tmp_path, "BBBB")] == [("10.3", "1")]
+    year = checked(tmp_path)["years"]["2015"]
+    assert (year["marked_openings"], year["marked_openings_bist100"]) == (2, 1)
 
 
 def test_the_form_changes_inside_one_month_and_each_form_has_its_base(tmp_path):
@@ -170,7 +173,8 @@ def test_a_renamed_code_is_joined_and_only_then(tmp_path):
         rows.extend(new_row(days[n], code=code, close=close, previous=previous if i == 0 else close)
                     for i, n in enumerate(numbers))
 
-    trade("AAAA", [0, 1, 2], "5")
+    trade("AAAA", [0, 1], "4")
+    trade("AAAA", [2], "5")  # its last close counts
     trade("BBBB", [8, 9], "5", previous="5")  # six trading days later: joined
     trade("CCCC", [0, 1, 2], "7")
     trade("DDDD", [9, 10], "7", previous="7")  # seven trading days later: not joined
@@ -400,11 +404,13 @@ def test_in_the_old_form_a_base_far_from_the_average_price_explains_a_move(tmp_p
         ("AAAA", "base"), ("BBBB", "none")]
 
 
-def test_before_2013_the_price_limits_of_2013_are_used(tmp_path):
+def test_before_2013_the_price_limits_of_2013_are_used_and_no_calendar(tmp_path):
     month_file(tmp_path, "201201", [old_row("02.01.2012", 2, close="10"),
                                     old_row("03.01.2012", 1, close="11.5", high="12")], OLD_NAMES)
     assert run(tmp_path) == 0
     assert checked(tmp_path)["moves"] == []
+    year = checked(tmp_path)["years"]["2012"]
+    assert (year["calendar_days"], year["missing"], year["extra"]) == (None, [], [])
 
 
 def test_a_code_that_ends_is_listed(tmp_path):
