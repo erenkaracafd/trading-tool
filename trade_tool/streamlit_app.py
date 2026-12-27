@@ -14,6 +14,8 @@ import pandas as pd
 
 from trade_tool.config import (
     CRYPTO_DEFAULT_LIMIT,
+    CRYPTO_ENTRIES_DISABLED_NOTICE,
+    CRYPTO_ENTRIES_ENABLED,
     DEFAULT_LIMIT,
     MIN_PLANNED_RISK_SHARE,
     STORAGE_PATH,
@@ -179,7 +181,7 @@ def _cache_age(fetched_at, *, now: datetime) -> timedelta | None:
     return age if age >= timedelta(0) else None
 
 
-def _regime_line(data: dict) -> str | None:
+def _regime_line(data: dict, entries_enabled: bool = True) -> str | None:
     """BTC regime of the last closed candle and which entries it allows."""
     regimes = sorted({str(get_confirmed_row(df)["btc_regime"]) for df in data.values()})
     if not regimes:
@@ -189,9 +191,12 @@ def _regime_line(data: dict) -> str | None:
         REGIME_BEAR: "only SHORT breakouts can open",
         REGIME_TIMEFRAME_OFF: f"no new positions, the strategy trades {TREND_BREAKOUT.timeframe} candles only",
     }
-    return "**BTC regime (last closed candle):** " + "; ".join(
+    line = "**BTC regime (last closed candle):** " + "; ".join(
         f"{regime} — {allowed.get(regime, 'no new positions')}" for regime in regimes
     )
+    if not entries_enabled:
+        line += ". But the strategy is retired: no new position opens in any regime."
+    return line
 
 
 def _radar_price(value) -> float:
@@ -303,7 +308,7 @@ def run_streamlit_app() -> None:
                                                          value=cfg.sentiment_reject_threshold, step=0.05)
 
     st.sidebar.markdown("---")
-    st.sidebar.caption(
+    strategy_text = (
         "Crypto 1H trend breakout. LONG: BTC regime BULL (BTC close > EMA400 and EMA100 > EMA400), "
         "close above the prior 20-candle high, close > EMA200, ADX14 > 20.\n\n"
         "SHORT: BTC regime BEAR (BTC close < EMA400 and EMA100 < EMA400), close below the prior "
@@ -312,6 +317,9 @@ def run_streamlit_app() -> None:
         "best price since entry. Sentiment veto is off by default (score is logged only).\n\n"
         "All decisions evaluate ONLY on confirmed closed candles to prevent repainting."
     )
+    if not CRYPTO_ENTRIES_ENABLED:
+        strategy_text = f"{CRYPTO_ENTRIES_DISABLED_NOTICE}\n\n{strategy_text}"
+    st.sidebar.caption(strategy_text)
 
     if st.sidebar.button("🗑️ Reset Simulated Portfolio", width="stretch"):
         reset_executor = TradeExecutor(cfg, storage_path=STORAGE_PATH, live=False)
@@ -327,7 +335,11 @@ def run_streamlit_app() -> None:
 
     st.title("📡 Trade Tool — Multi-Asset Long/Short Radar & Portfolio Manager")
     st.caption(f"Data source: Binance (public API via ccxt) · scanning {len(WATCHLIST)} symbols · {timeframe} · "
-               f"decisions confirmed on closed candles only · long & short enabled · BTC trend regime filter")
+               f"decisions confirmed on closed candles only · "
+               f"{'long & short enabled' if CRYPTO_ENTRIES_ENABLED else 'no new positions'} · "
+               f"BTC trend regime filter")
+    if not CRYPTO_ENTRIES_ENABLED:
+        st.warning(CRYPTO_ENTRIES_DISABLED_NOTICE)
 
     # --- Persistent executor & sentiment analyzer (loaded once per session) --
     if "executor" not in st.session_state:
@@ -417,6 +429,7 @@ def run_streamlit_app() -> None:
         timeframe=timeframe,
         freshness_by_symbol=freshness_by_symbol,
         trailing_stop=TREND_BREAKOUT,
+        entries_enabled=CRYPTO_ENTRIES_ENABLED,
     )
     print_radar_summary(data, errors, executor, sentiment_data, fng)  # also log to terminal
 
@@ -518,7 +531,7 @@ def run_streamlit_app() -> None:
     elif data:
         st.success("24/7 crypto timeframe freshness: all successfully fetched symbols are fresh.")
 
-    regime_line = _regime_line(data)
+    regime_line = _regime_line(data, entries_enabled=CRYPTO_ENTRIES_ENABLED)
     if regime_line:
         st.markdown(regime_line)
 

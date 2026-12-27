@@ -47,6 +47,7 @@ def scan(live_price):
 
 cli.gather_sentiment = lambda *args, **kwargs: ({}, {})
 cli.print_radar_summary = lambda *args, **kwargs: None
+cli.CRYPTO_ENTRIES_ENABLED = True  # off in the app since DEC-1; this cycle needs an entry
 sys.argv = ["app.py"]
 for live_price in (100.0, 90.0):
     cli.run_scan = scan(live_price)

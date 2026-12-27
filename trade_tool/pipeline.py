@@ -560,6 +560,7 @@ def evaluate_and_trade_all(
     audit_store: Optional[DecisionAuditStore] = None,
     net_external_cashflow_today: float = 0.0,
     trailing_stop: Optional[TrendBreakoutConfig] = None,
+    entries_enabled: bool = True,
 ) -> list[TradeRecord]:
 
     """Run deterministic decision engine and execution across the whole watchlist.
@@ -584,6 +585,10 @@ def evaluate_and_trade_all(
     ``max_entry_delay_minutes`` also limits entries: one whose signal candle
     closed longer ago than that, by the executor's clock, is refused. Entries
     are booked at the live price of this cycle.
+
+    With ``entries_enabled`` False no position is opened: an entry signal is
+    still ranked and audited, refused with ``BLOCK_ENTRIES_DISABLED`` and not
+    tried again on the same candle. Exits are the same as with entries on.
     """
     if not data:
         return []
@@ -617,6 +622,7 @@ def evaluate_and_trade_all(
         max_entry_delay_minutes=(
             trailing_stop.max_entry_delay_minutes if trailing_stop is not None else None
         ),
+        entries_enabled=entries_enabled,
     )
 
     live_prices = {sym: float(get_live_row(df)["close"]) for sym, df in data.items()}
