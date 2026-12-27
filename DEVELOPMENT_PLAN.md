@@ -1,9 +1,11 @@
 # Development Plan
 
-**Dated:** 2026-12-25 **Base:** `main` at `f1f17c1` **Status:** in force since 2026-12-25 (PR
-#152). M0, M1 and the rounds of M2 are finished, and the crypto strategy is retired; round 1 of
-the BIST versions retired that strategy too. DEC-1 to DEC-4, DEC-8, DEC-14 and DEC-15 are decided;
-the others wait until they are needed ([section 4](#4-decisions-the-maintainer-makes))
+**Dated:** 2026-12-25
+**Base:** `main` at `f1f17c1`
+**Status:** in force since 2026-12-25 (PR #152). M0, M1 and the rounds of M2 are finished, and the
+crypto strategy is retired; round 1 of the BIST versions retired that strategy too. DEC-1 to
+DEC-4, DEC-8, DEC-14 and DEC-15 are decided; the others wait until they are needed
+([section 4](#4-decisions-the-maintainer-makes))
 
 This file puts the work after 2026-12-25 in order and cuts it into issues that one
 implementation chat can finish one at a time. It replaces the order of the older plans, not
