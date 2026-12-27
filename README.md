@@ -18,8 +18,8 @@ passed, so the strategy is retired.
 The app opens no new crypto positions at present. It still shows and records the signals, and it
 still manages positions that are already open.
 
-- [Evidence for the rules](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)
-- [The six other versions](docs/CRYPTO_STRATEGY_ROUNDS.md)
+The evidence: [the rules](docs/CRYPTO_1H_REPLAY_EVIDENCE.md) and
+[the six other versions](docs/CRYPTO_STRATEGY_ROUNDS.md).
 
 Next on the [plan](DEVELOPMENT_PLAN.md) is a daily strategy for Borsa Istanbul: data checks, a
 replay and then paper trading.
@@ -48,21 +48,11 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt
 ```
 
-The dashboard (stop it with Ctrl+C):
+Then the dashboard, one scan in the terminal and the tests:
 
 ```powershell
-.venv\Scripts\python.exe -m streamlit run app.py
-```
-
-One scan in the terminal:
-
-```powershell
+.venv\Scripts\python.exe -m streamlit run app.py   # stop it with Ctrl+C
 .venv\Scripts\python.exe app.py
-```
-
-The tests:
-
-```powershell
 .venv\Scripts\python.exe -m pytest -q
 ```
 
