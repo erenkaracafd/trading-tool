@@ -4,7 +4,8 @@ Made on 2026-12-27 for issue [#148](https://github.com/erenkaracafd/trading-tool
 for research, not a strategy: nothing here trades, no package is installed and no model is trained. The settings
 below are research settings. The maintainer can change them before R1 starts, not after a result is known.
 
-**No research issue starts before the maintainer has decided on the data source** (part 10).
+**No research issue starts before the maintainer has decided on the data source** (part 10). The figures below come
+from Yahoo candles that are already stored: a first estimate, to be repeated with the chosen source.
 
 ## 1. The question
 
@@ -34,8 +35,8 @@ carry such a test, and how to test without looking ahead.
 - **Rows from 2016 on,** because the openings before look different: the median gap from a close to the next open was
   0.7% to 1.1% in 2013 to 2015 and 0.3% to 0.5% from 2016 to 2022 ([data check](BIST_DATA_CHECK.md), BIST 100).
 
-Rows from 2016 to 2022. "No candle", "Jump" and "Upper limit" count rows without a target; "Spread" is the standard
-deviation of one day's gross returns, median over the days.
+Rows from 2016 to 2022, a first estimate. "No candle", "Jump" and "Upper limit" count rows without a target;
+"Spread" is the standard deviation of one day's gross returns, median over the days.
 
 | Year | Rows | With a target | No candle | Jump | Upper limit | Ones | Positive after costs | Spread |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -47,8 +48,7 @@ deviation of one day's gross returns, median over the days.
 | 2021 | 22,962 | 22,859 | 65 | 5 | 33 | 46.6% | 46.0% | 5.4% |
 | 2022 | 24,037 | 23,197 | 313 | 5 | 30 | 47.1% | 57.2% | 6.5% |
 
-In 2022, 492 more rows have no target because it would reach into 2023, which stays closed. The share of ones is
-below one half because a stock must beat the median by the costs.
+In 2022, 492 more rows have no target (it would reach into 2023). A 1 needs the median plus 0.30%, so under half are 1.
 
 ## 3. Features
 
@@ -80,8 +80,8 @@ good); calm stocks (standard deviation of 20 sessions, low is good).
   0.02 or 100 trees at 0.05. Fixed seed, no early stopping on the judged year.
 
 Few fixed settings, because a long search on noisy data finds luck. All 11 are reported, also the bad ones; the best
-of them looks better than it is, and only the exam shows how much. A small PyTorch network comes only afterwards and
-counts only if one of the 11 met the limits and it beats that one. As an exercise it may be built, on 2019 to 2022.
+looks better than it is, and only the exam shows how much. A small PyTorch network comes only afterwards and counts
+only if one of the 11 met the limits and it beats that one. As an exercise it may be built, judged on 2019 to 2022.
 
 ## 6. Time
 
@@ -94,11 +94,10 @@ counts only if one of the 11 met the limits and it beats that one. As an exercis
 
 A training row is dropped when its target reaches into the judged year.
 
-**The exam** is January 2023 to the last full month, with the recipe frozen and a new fit at each new year. It takes
-one recipe: of those that meet every limit, the one with the highest mean rank correlation. It is opened once, and
-only when the recipe is committed, the strategy versions of DEC-8 are fixed in the plan (the baselines would show how
-simple rules did in the test years) and the maintainer says yes. If the BIST strategy has been judged on these years
-before, the report says so.
+**The exam** is January 2023 to the last full month: one frozen recipe (of those that meet every limit, the one with
+the highest mean rank correlation), a new fit each year. It opens once, after the recipe is committed, the strategy
+versions of DEC-8 are fixed in the plan (the baselines show how simple rules did then) and the maintainer says yes.
+The report says whether the BIST strategy was judged on these years before.
 
 ## 7. Measures and limits to go on
 
@@ -112,8 +111,8 @@ On 2019 to 2022, a model must meet all four:
 - The log loss is below that of the constant in at least three of the four years. A table of predicted against
   observed share goes with it.
 
-**Why 0.03.** Scores with a known rank correlation were made from the real returns of 2019 to 2022 and noise (the
-normal score of each day's return ranks, weighted, plus normal noise), 200 draws each:
+**Why 0.03.** Scores with a known rank correlation were made from the returns of 2019 to 2022 (a first estimate) and
+noise (the normal score of each day's return ranks, weighted, plus normal noise), 200 draws each:
 
 | Rank correlation | Ten best minus all | After 0.30% | Draws that meet the third limit |
 | ---: | ---: | ---: | ---: |
@@ -125,9 +124,8 @@ normal score of each day's return ranks, weighted, plus normal noise), 200 draws
 At 0.03 the ten best only just cover the costs, so the third limit is the stricter one: with a true 0.03 it is met in
 3 of 10 draws of noise, with 0.04 in almost 9 of 10.
 
-**The noise.** For one day (98 stocks in the median), random scores give a rank correlation with a standard deviation
-of 0.10 (95% between -0.20 and 0.20). The mean of 199 weekly days, about 200 weeks, has 0.0071 (95% within ±0.014).
-A rule whose ranking changes slowly can be noisier: the second limit draws blocks for that.
+**The noise.** Random scores give a rank correlation with a standard deviation of 0.10 for one day of 98 stocks, and
+0.0071 for the mean of 199 weekly days (95% within ±0.014). A slowly changing rule can be noisier, hence the blocks.
 
 **Not met:** stop, write the result, the exam stays closed. **Met in the exam too,** with the same limits: a useful
 signal and a new question for the maintainer, never a trade.
@@ -142,51 +140,56 @@ signal and a new question for the maintainer, never a trade.
 
 The first test needs new day kinds, because those of the data check look ahead: "thin" uses the 10 trading days before
 and after a day, and "doubtful" the next used day. R1 must give a day its kind from the days up to and with it. With
-the 20 days before, 1,135 stock days of 2016 to 2022 change between thin and not thin. This plan uses the old kinds.
+the 20 days before, 1,135 stock days of 2016 to 2022 change between thin and not. The figures use the old kinds.
 
 ## 9. Repeatable
 
-- One frozen copy of the candles for the whole research, because a split changes all earlier prices at the next
-  download.
-- Per run one line in `storage/research/runs.jsonl` (gitignored): fingerprint of the candles (from the SHA-256 in the
-  manifests), of the calendar and of the recipe, commit, seeds, versions and all figures.
-- In the repository only the summary: never candles, tables or model files.
+- One frozen copy of the data for the whole research: a later download can differ (Yahoo rewrites prices at a split).
+- Per run one line in `storage/research/runs.jsonl` (gitignored): fingerprints of the candles (SHA-256 of the
+  manifests), calendar and recipe, commit, seeds, versions, all figures. In the repository only the summary.
 
 ## 10. Data and permission
 
-**What exists.** Daily open, high, low, close, volume, dividends and splits of 611 listed stocks from Yahoo Finance
-through yfinance, downloaded on 2026-12-27 for issue #222 (none failed), with the kinds of the days and the jumps. The
-[data check](BIST_DATA_CHECK.md) describes BIST 100; its part on all listed stocks comes with #222.
+**Stored today:** daily prices, volume, dividends and splits of 611 listed stocks from Yahoo Finance through yfinance,
+downloaded on 2026-12-27 for issue #222; the [data check](BIST_DATA_CHECK.md) describes BIST 100. Missing: companies
+that left the exchange (survivors only), a second source, openings before 2016 like the later ones, capital increases
+within the daily limit that Yahoo does not record, the tax on dividends.
 
-**What is missing.** Companies that left the exchange (the research sees survivors only), a second source, openings
-before 2016 that fit the later ones, capital increases that Yahoo does not record and that stay within the daily
-limit, the tax on dividends.
+**What the terms say** (read on 2026-12-27; my reading, not legal advice):
 
-**What the terms say** (read on 2026-12-27; my reading of the wording, not legal advice):
-
-- The [Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) (last updated 11 December
-  2026), section 2, "Member conduct", forbid collecting data from Yahoo's services by automated means "for any
-  purpose without our express, prior permission". yfinance is such a means.
-- The [notice of yfinance](https://pypi.org/project/yfinance/) says that it is not affiliated with Yahoo, sends the
-  reader to Yahoo's terms and calls the API meant for personal use. It gives no permission.
+- The [Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) (updated 11 December 2026),
+  section 2, "Member conduct", forbid collecting data from Yahoo's services by automated means "for any purpose
+  without our express, prior permission". yfinance is such a means; its
+  [own notice](https://pypi.org/project/yfinance/) calls the API meant for personal use and gives no permission.
 - The [Copyright and Disclaimer Notice](https://www.borsaistanbul.com/en/copyright-and-disclaimer-notice) of Borsa
-  Istanbul allows no copying or storing of its information without its written consent. Its
-  [end-of-day data](https://www.borsaistanbul.com/en/data/data-dissemination) goes out through licensed vendors, and
-  [history is sold](https://www.borsaistanbul.com/en/data/historical-data-sales). The member lists of the data check
-  come from this site.
+  Istanbul allows no copying or storing of its information without its written consent. The data check takes its
+  member lists from that site.
 
-On 2026-09-17 the maintainer chose Yahoo Finance through yfinance for personal, research and paper use and accepted
-its licensing risk ([#136](https://github.com/erenkaracafd/trading-tool/issues/136),
-[Gate A disposition](GATE_A_FINAL_DISPOSITION.md)). That decision does not mention the ban on automated collection,
-so the maintainer is asked to decide again. No research issue starts before the answer. No paid data and no key are
-planned.
+On 2026-09-17 the maintainer chose Yahoo through yfinance for personal, research and paper use and accepted its
+licensing risk ([#136](https://github.com/erenkaracafd/trading-tool/issues/136),
+[Gate A disposition](GATE_A_FINAL_DISPOSITION.md)), without a word on automated collection.
+
+**The planning chat proposes the exchange's own DataStore instead: Yahoo's terms speak against the present source.**
+It read the pages and the agreement on 2026-12-27 without signing in. No link: the agreement bars links to it.
+
+- Share market, file *Gün Sonu Fiyat ve İşlem Hacmi Bilgileri* (end-of-day prices and volumes): one a month, from
+  before September 2008 to November 2026, each shown at 0 TL. It needs an account that only the maintainer can open.
+- Its fields, for each share of the day (so of companies that left later too): date, code, market, in BIST 100 and 30,
+  previous close, open, low, high, close and average price, traded value and quantity, reference price, gross
+  settlement, trading halt. The reference price should show capital increases and dividends exactly; a file has to prove it.
+- Its agreement allows the user's own studies only: no sharing or publishing of the data, no robots or collecting
+  software on the account, and the exchange can ask for copies and analyses to be deleted. So the files are downloaded
+  by hand and read only by local programs, with no raw row in the repository or a chat and only figures over many
+  stocks in documents.
+
+**The maintainer decides the source before R1a;** no research issue starts before. No paid data and no key.
 
 ## 11. Computer
 
 A laptop with an RTX 5060 (8 GB) and 12 GB of memory.
 
-- **Size:** 261,141 rows from 2016 to 2026-12-25 (rows from 2023 on are only counted: no return of theirs was
-  computed). With 16 columns of 8 bytes this is about 33 MB. All but the optional network runs on the processor.
+- **Size:** first estimate: 261,141 rows from 2016 to 2026-12-25 (rows from 2023 on are only counted, no return of
+  theirs was computed), about 33 MB with 16 columns of 8 bytes. All but the optional network runs on the processor.
 - **Ready builds for Python 3.13 on Windows** (official pages, 2026-12-27; nothing installed): yes for
   [scikit-learn 1.10.0](https://pypi.org/project/scikit-learn/#files), for
   [LightGBM 4.7.0](https://pypi.org/project/lightgbm/#files) (one build for every Python 3) and for
@@ -198,9 +201,9 @@ A laptop with an RTX 5060 (8 GB) and 12 GB of memory.
 
 ## 12. Later: a local language model (Qwen with LoRA)
 
-A separate question: does it explain a finished analysis better than a template? It predicts no price. First needed: the
-decision that explanations are wanted (M7), checked examples, a blind comparison with the template and the untrained
-model, licence and memory need from official pages, and no test on days that the model may have read about.
+It predicts no price; the question is whether it explains a finished analysis better than a template. First needed: the
+decision for explanations (M7), checked examples, a blind comparison with the template and the untrained model, licence
+and memory from official pages, and no test on days that the model may have read about.
 
 ## 13. The next issues
 
@@ -214,8 +217,7 @@ maintainer has said yes to R1. Each later issue needs its own yes.
 - Done when: the table is built from the frozen copy with day kinds that use no later day, and the measures of the
   baselines for 2019 to 2022 are written.
 - Tests: those of part 8, and one that nothing in `trade_tool` imports `research`.
-- The place fits the architecture: research reads stored candles and asks no provider (section 3.1), the directory
-  comes only with an approved need (section 3.5), and the app never depends on it.
+- The place fits the architecture: no provider call (section 3.1), an approved need (3.5), the app never depends on it.
 
 **R1b: the 11 models.**
 
