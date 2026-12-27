@@ -1,14 +1,16 @@
-# BIST strategy: round 1 of the versions
+# BIST strategy: round 1 and the last round
 
-**Result of 2026-12-27: RETIRE.** None of the versions B1 to B4 meets every limit of DEC-8 in 2010 to 2022, and
-the best one has no gain in dollars. So round 2 does not run, and the last exam (2023 to November 2026) was
-not opened. No version has traded after 2022.
+**The BIST attempts have ended.** Round 1 (DEC-8) and the last round (DEC-16) both ended with RETIRE on
+2026-12-27. The last exam, 2023 to November 2026, was never opened.
+
+**Round 1.** None of the versions B1 to B4 meets every limit of DEC-8 in 2010 to 2022, and
+the best one has no gain in dollars. So round 2 did not run. No version has traded after 2022.
 
 The rules, the periods and the limits were fixed in [DEC-8](../DEVELOPMENT_PLAN.md#dec-8-bist-strategy) before any
 version ran on real prices. The data are the official files of the exchange and the index and dollar table of
 the central bank ([data](BIST_OFFICIAL_DATA.md)). This page holds figures over many trades only.
 
-## The run
+## Round 1: the run
 
 - `python -m trade_tool.stocks --round-1`, commit `9be4899`, code not modified.
 - Data: 282 stocks, 4,747 trading days, SHA-256 `fc9cc3a49548ce037a759f6f9a17506cc5ec9387332ca5bb6ea54ccd6c386794`.
@@ -108,7 +110,51 @@ in it.
 - Purchases fill at the opening price and stops at their price. The costs of 0.15% stand for commission and slippage.
 - The amounts of some dividends are estimates ([limits](BIST_OFFICIAL_DATA.md#limits)).
 
-## What follows
+## The last round
 
-The BIST paper run (M5-8) does not start. Whether there is a new BIST idea, and what the idle money does in it, is a
-decision of the maintainer (DEC-16). Its rules have to be fixed before anything runs.
+After round 1 the maintainer decided one last try ([DEC-16](../DEVELOPMENT_PLAN.md#dec-16-the-last-try-for-bist)), written
+down before it ran: B1 and B2 with unchanged rules, idle money in dollars without interest, 0.25% for each
+conversion on top of the 0.15% for each purchase and sale, and every limit in dollars.
+
+- `python -m trade_tool.stocks --last-round`, commit `6be2153`, code not modified, the same data as in round 1.
+
+| | B1 | B2 | Limit |
+| --- | ---: | ---: | --- |
+| Closed trades | 1,071 | 683 | at least 450 |
+| Profit factor | 1.163 | 1.097 | at least 1.20 |
+| Average R | +0.1101 | +0.0995 | at least +0.10 |
+| Maximum drawdown | 38.4% | 40.2% | at most 35% |
+| Gain | +61.7% | +40.6% | above 0% |
+| Gain per drawdown | 1.61 | 1.01 | above the BIST 100: 0.22 |
+| Profit factor at half the cost | 1.31 | 1.20 | - |
+| Profit factor at double the cost | 0.93 | 0.92 | - |
+
+**Result: RETIRE.** Both versions miss the profit factor and the drawdown, B2 also the average R. By DEC-16 this ends
+the BIST attempts for good, and the exam stays closed.
+
+What it shows:
+
+- The idle lira was the reason for the losses of round 1: with dollars in its place B1 gained 62% and B2 41%, against
+  15% of the BIST 100 with its dividends, and fell about half as far as the index.
+- The rules themselves earn too little. After all costs a trade of B1 brings +0.11 R with a standard error of 0.06, and at
+  double the cost both versions lose.
+- The worst fall of B1 lasted from January 2013 to November 2016, that of B2 from January 2013 to January 2017.
+
+| Year | B1 | B2 | BIST 100 |
+| --- | ---: | ---: | ---: |
+| 2010 | +5% | +8% | +25% |
+| 2011 | -3% | -9% | -35% |
+| 2012 | +13% | +12% | +64% |
+| 2013 | -11% | -9% | -27% |
+| 2014 | +6% | -5% | +17% |
+| 2015 | -22% | -20% | -31% |
+| 2016 | -9% | -5% | -7% |
+| 2017 | +53% | +48% | +42% |
+| 2018 | -10% | -8% | -41% |
+| 2019 | +17% | +7% | +15% |
+| 2020 | +13% | +14% | +5% |
+| 2021 | -21% | -24% | -28% |
+| 2022 | +46% | +53% | +118% |
+
+(Change in dollars.) The planning chat calculated the last round again with its own engine, rules and judgement: the
+same trades, figures and conclusion, without a difference.
