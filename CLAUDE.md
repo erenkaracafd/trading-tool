@@ -28,14 +28,14 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `risk/`: deterministic risk engine (ATR sizing, portfolio caps, precision; ALLOW/REDUCE/BLOCK).
   - `decision/`: deterministic decision engine, its models, append-only JSONL audit.
   - `execution.py`, `stops.py`, `models.py`, `locking.py`: paper executor, PnL/stop math, records, file locks.
-  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions, the XIST trading calendar (`calendar.py`, `calendars/xist.csv`), the stored BIST candles and their check (`stock_history.py`); adapters in `providers/`; two live smoke-test modules.
+  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions, the XIST trading calendar (`calendar.py`, `calendars/xist.csv`), the stored BIST candles and their check (`stock_history.py`), the reader of the official BIST price files (`bist_files.py`); adapters in `providers/`; two live smoke-test modules.
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
   - `ai/`: Phase 3A (schemas, provider contract, mock, shadow service, audit store, observer of the scan loop); only the command line imports it, for `--ai-mode shadow`.
   - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
-  - `stocks/`: the daily BIST strategy of DEC-8 (engine with its own TRY account, rules B1 to B6, signals); nothing in the app uses it yet, and no version runs on real prices before its own issue (M5-7).
+  - `stocks/`: the daily BIST strategy of DEC-8 (engine with its own TRY account, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds); nothing in the app uses it yet, and no version runs on real prices before its own issue (M5-7).
 - `tests/`: flat pytest suite with `conftest.py`.
-- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; the plan of the machine learning research; the study of news sources; older status records.
+- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the plan of the machine learning research; the study of news sources; older status records.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
 - `.agents/`, `.codex/`, `tools/automation/`: Codex skills/agents and the old orchestrator; that automation is no longer used.
 
@@ -49,6 +49,8 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 - Replay report (offline, reads `storage/history/`): `.venv\Scripts\python.exe -m trade_tool.replay --from 2021-01-01 --to 2024-12-31`. Prints a summary and writes Markdown and JSON to `storage/replay/` (gitignored). `--evidence`, `--round-1` and `--round-2` repeat the official runs of M1-8, M2-2 and M2-3; their results are in `docs/CRYPTO_1H_REPLAY_EVIDENCE.md` and `docs/CRYPTO_STRATEGY_ROUNDS.md`. The rounds also need the 4H history, and round 2 the minutes below. A new set of rules never runs on real candles before its own issue.
 - Minutes after each signal, for round 2 (network, public Binance data): `.venv\Scripts\python.exe -m trade_tool.replay.entry_minutes`. Reads the stored 4H history and writes `storage/history/entry_minutes_15m.csv`; a later run adds only the missing windows.
 - BIST candles and their check (network, Yahoo Finance): `.venv\Scripts\python.exe -m trade_tool.market_data.stock_history --symbols THYAO ASELS` (or `--symbols-file <file>`, one per line). Writes `storage/history/xist/` (gitignored); each run replaces a stock's file; `--offline` checks the stored files again. The official check is `docs/BIST_DATA_CHECK.md`.
+- Official BIST price files (offline, downloaded by the maintainer): `.venv\Scripts\python.exe -m trade_tool.market_data.bist_files --source <folder>`. Writes one CSV per stock and a check to `storage/history/bist/` (gitignored). The exchange allows own studies only: no row, price or volume of these files goes into the repository, an issue or a chat. What they hold: `docs/BIST_OFFICIAL_DATA.md`.
+- BIST rounds and last exam (offline, reads the prepared data in `storage/history/bist_test/`): `.venv\Scripts\python.exe -m trade_tool.stocks --round-1` (with `--first-year 2016` for the shorter first period), `--round-2` after CHANGE, `--exam` after EXAM. Writes to `storage/replay/bist/` (gitignored); each step runs once. No version runs on real prices before the official run of M5-7.
 - Tests: `.venv\Scripts\python.exe -m pytest -q` (full suite); focused: append `tests/<file>.py`.
 - GitHub runs the full suite on every pull request to `main` and every push to `main` (`.github/workflows/tests.yml`). Which runs count as evidence: the testing policy in `AGENTS.md`.
 - Live smoke tests (network), run with the venv Python: `-m trade_tool.market_data.smoke_test_yahoo_finance` (keyless), `-m trade_tool.market_data.smoke_test_twelve_data` (needs `TWELVE_DATA_API_KEY`).
