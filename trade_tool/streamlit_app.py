@@ -878,10 +878,11 @@ def run_streamlit_app() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Multi-market daily analysis (Phase 2A8C) — equity search, canonical-ID
-# watchlist, and explicit daily analysis.  Analysis-only by construction:
-# this section never calls ``gather_sentiment``, ``evaluate_and_trade_all``,
-# or ``TradeExecutor``, and never writes ``trades.json``.
+# Multi-market daily analysis (Phase 2A8C) — equity search or a typed Borsa
+# Istanbul code, canonical-ID watchlist, and explicit daily analysis.
+# Analysis-only by construction: this section never calls ``gather_sentiment``,
+# ``evaluate_and_trade_all``, or ``TradeExecutor``, and never writes
+# ``trades.json``.
 # ---------------------------------------------------------------------------
 
 # Widget keys whose stale session state must be dropped when their options
@@ -895,6 +896,23 @@ _EQUITY_SELECT_WIDGET_KEYS = (
 
 _EQUITY_SCAN_UNIVERSE_WIDGET_KEY = "equity_scan_universe_select"
 _EQUITY_SCAN_UNIVERSE_OPTIONS_KEY = "equity_scan_universe_options"
+# The options the browser's selection belongs to; unlike the key above, no reset drops it.
+_EQUITY_SCAN_UNIVERSE_SHOWN_KEY = "equity_scan_universe_shown"
+
+# Where stock prices come from: the session chooses, nothing switches on its own.
+_EQUITY_SOURCE_WIDGET_KEY = "equity_price_source"
+_TWELVE_DATA_CHOICE = "Twelve Data (Borsa Istanbul and US, needs a key)"
+_YAHOO_CHOICE = "Yahoo Finance (Borsa Istanbul only, no key)"
+# The words of the command line for a stock that Yahoo does not serve.
+_YAHOO_XIST_ONLY = "Yahoo Finance serves Borsa Istanbul (XIST) stocks only"
+# The results held in the session, and the source they came from.
+_EQUITY_RESULTS_SOURCE_KEY = "equity_results_source"
+_EQUITY_RESULT_KEYS = (
+    "equity_search_results",
+    "equity_search_error",
+    "equity_direct_analysis",
+    "equity_analysis",
+)
 
 
 def _reset_equity_select_widgets(st) -> None:
@@ -916,17 +934,36 @@ def _equity_instrument_label(canonical_id: str, instrument) -> str:
     return f"{instrument.symbol} ({instrument.venue}) — {canonical_id}"
 
 
-def _sanitize_equity_message(message: object, api_key: str) -> str:
+def _sanitize_equity_message(message: object, api_key: str | None) -> str:
     """Keep the environment-only API key out of provider-facing UI text."""
+    if not api_key or not api_key.strip():
+        return str(message)
     return str(message).replace(api_key, "[redacted]")
+
+
+def _add_to_watchlist(
+    st, store: WatchlistStore, canonical_id: str, watchlist_ids: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Persist one exact canonical ID and return the watchlist as it is afterwards."""
+    try:
+        watchlist_ids = store.add(canonical_id)
+    except WatchlistStoreError as exc:
+        st.error(f"Could not add {canonical_id} to the watchlist: {exc}")
+        return watchlist_ids
+    st.session_state.pop("equity_analysis", None)
+    _reset_equity_scan_universe(st)
+    _reset_equity_select_widgets(st)
+    st.success(f"Added {canonical_id} to the watchlist.")
+    return watchlist_ids
 
 
 def _render_multi_market_section(st, go, cfg) -> None:
     """Render the equity search / watchlist / daily-analysis section.
 
-    Scope is advertised truthfully: EQUITY only, venues XIST/XNAS/XNYS via
-    Twelve Data, daily (1d) end-of-day candles only.  No execution, no
-    sentiment, no trades.json writes.
+    Scope is advertised truthfully: EQUITY only, daily (1d) end-of-day candles
+    only.  Stock prices come from the source chosen in the session: Twelve Data
+    (XIST/XNAS/XNYS, needs a key) or Yahoo Finance (XIST only, no key).  No
+    execution, no sentiment, no trades.json writes.
     """
     st.markdown("---")
     st.header("🌍 Multi-market & unified daily analysis (no execution)")
@@ -937,31 +974,54 @@ def _render_multi_market_section(st, go, cfg) -> None:
         "are not available yet."
     )
 
+    price_source = st.radio(
+        "Stock prices from",
+        (_TWELVE_DATA_CHOICE, _YAHOO_CHOICE),
+        key=_EQUITY_SOURCE_WIDGET_KEY,
+    )
+    use_yahoo = price_source == _YAHOO_CHOICE
+    stock_source = "Yahoo Finance" if use_yahoo else "Twelve Data"
+
+    # A result of the other source must not appear under this one's name.
+    if st.session_state.get(_EQUITY_RESULTS_SOURCE_KEY, stock_source) != stock_source:
+        for key in _EQUITY_RESULT_KEYS:
+            st.session_state.pop(key, None)
+    st.session_state[_EQUITY_RESULTS_SOURCE_KEY] = stock_source
+
     # The API key is read from the environment only here, at the UI
     # composition boundary, and handed to the deterministic composition
-    # factory.  It is never displayed, logged, persisted, or included in
-    # an exception.
+    # factory when Twelve Data is chosen.  It is never displayed, logged,
+    # persisted, or included in an exception.
     twelve_data_api_key = os.environ.get("TWELVE_DATA_API_KEY")
-    equity_enabled = (
+    has_twelve_data_key = (
         isinstance(twelve_data_api_key, str) and bool(twelve_data_api_key.strip())
     )
+    equity_enabled = use_yahoo or has_twelve_data_key
 
     if not equity_enabled:
         st.info(
             "Twelve Data API key not configured — equity search and live equity data are "
             "disabled. Bounded Binance crypto daily analysis is available below. Set the "
-            "TWELVE_DATA_API_KEY environment variable and restart the app to enable equities. "
+            "TWELVE_DATA_API_KEY environment variable and restart the app to enable equities, "
+            f'or choose "{_YAHOO_CHOICE}" above for Borsa Istanbul stocks without a key. '
             "The crypto radar above is unaffected."
         )
 
     # --- application market-data composition (deterministic factory, #33) ----
+    # One cached service for each source, so neither answers for the other.
     @st.cache_resource
     def _get_application_market_data_service():
         return build_application_market_data_service(
-            twelve_data_api_key=twelve_data_api_key if equity_enabled else None,
+            twelve_data_api_key=twelve_data_api_key if has_twelve_data_key else None,
         )
 
-    service = _get_application_market_data_service()
+    @st.cache_resource
+    def _get_yahoo_market_data_service():
+        # No key is passed on: the factory refuses one beside Yahoo.
+        return build_application_market_data_service(xist_equity_provider="YAHOO_FINANCE")
+
+    service = (_get_yahoo_market_data_service() if use_yahoo
+               else _get_application_market_data_service())
 
     # --- watchlist (existing store + safe default path; fails closed) --------
     store = WatchlistStore()
@@ -979,8 +1039,51 @@ def _render_multi_market_section(st, go, cfg) -> None:
             f"Watchlist could not be loaded and was left untouched: {watchlist_error}"
         )
 
-    # --- equity search & direct analysis (only when API key is active) --------
-    if equity_enabled:
+    # --- a typed Borsa Istanbul code (Yahoo Finance, which has no search) -----
+    if use_yahoo:
+        with st.form("equity_code_form"):
+            code = st.text_input(
+                "Borsa Istanbul stock code, for example THYAO", key="equity_code_input"
+            )
+            code_analyze_submitted = st.form_submit_button(
+                "Analyze (daily)", key="equity_code_analyze"
+            )
+            code_add_submitted = st.form_submit_button(
+                "Add to watchlist", key="equity_code_add"
+            )
+
+        if code_analyze_submitted or code_add_submitted:
+            if code_analyze_submitted:
+                st.session_state.pop("equity_direct_analysis", None)
+            # Spaces around the code are removed and it is written in capitals.
+            # Nothing else is changed or guessed.
+            symbol = code.strip().upper()
+            code_instrument = None
+            if not symbol:
+                st.error("Enter a Borsa Istanbul stock code, for example THYAO.")
+            else:
+                canonical_id = f"EQUITY:XIST:{symbol}"
+                try:
+                    code_instrument = instrument_from_canonical_id(canonical_id)
+                except ValueError as exc:
+                    st.error(f"{canonical_id} is not a valid ID: {exc}")
+            if code_instrument is not None and code_analyze_submitted:
+                direct_data, direct_errors = run_instrument_scan(
+                    [code_instrument], Timeframe("1d"), DEFAULT_LIMIT, cfg, service
+                )
+                st.session_state["equity_direct_analysis"] = {
+                    "instrument": code_instrument,
+                    "data": direct_data,
+                    "errors": direct_errors,
+                }
+            if (code_instrument is not None and code_add_submitted
+                    and watchlist_error is None):
+                watchlist_ids = _add_to_watchlist(
+                    st, store, code_instrument.canonical_id, watchlist_ids
+                )
+
+    # --- equity search & direct analysis (Twelve Data, when its key is set) ----
+    elif has_twelve_data_key:
         with st.form("equity_search_form"):
             query = st.text_input(
                 "Search equities (symbol or company name)", key="equity_search_query"
@@ -1021,8 +1124,8 @@ def _render_multi_market_section(st, go, cfg) -> None:
         search_results = st.session_state.get("equity_search_results")
         if search_results:
             st.caption(
-                f"{len(search_results)} search result(s) — add one to the watchlist "
-                "to keep its exact canonical ID."
+                f"{len(search_results)} search result(s) from {stock_source} — add one "
+                "to the watchlist to keep its exact canonical ID."
             )
             st.dataframe(
                 pd.DataFrame([
@@ -1086,18 +1189,10 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 )
 
             if add_submitted and add_selection and watchlist_error is None:
-                try:
-                    watchlist_ids = store.add(add_selection)
-                    st.session_state.pop("equity_analysis", None)
-                    _reset_equity_scan_universe(st)
-                    _reset_equity_select_widgets(st)
-                    st.success(f"Added {add_selection} to the watchlist.")
-                except WatchlistStoreError as exc:
-                    st.error(
-                        f"Could not add {add_selection} to the watchlist: {exc}"
-                    )
+                watchlist_ids = _add_to_watchlist(st, store, add_selection, watchlist_ids)
 
-        # --- direct result (session-cached; independent of watchlist state) ---
+    # --- direct result (session-cached; independent of watchlist state) -------
+    if equity_enabled:
         direct_analysis = st.session_state.get("equity_direct_analysis")
         if direct_analysis is not None:
             direct_instrument = direct_analysis["instrument"]
@@ -1110,7 +1205,8 @@ def _render_multi_market_section(st, go, cfg) -> None:
                 live_row = get_live_row(direct_df)
                 confirmed_row = get_confirmed_row(direct_df)
                 status = SignalGenerator.evaluate(confirmed_row, None)
-                st.subheader("Selected search result · daily analysis")
+                chosen_by = "Entered code" if use_yahoo else "Selected search result"
+                st.subheader(f"{chosen_by} · daily analysis · {stock_source}")
                 st.dataframe(
                     pd.DataFrame([{
                         "Canonical ID": direct_canonical_id,
@@ -1137,7 +1233,7 @@ def _render_multi_market_section(st, go, cfg) -> None:
                     height=400,
                     template="plotly_dark",
                     title=(f"{direct_instrument.symbol} ({direct_instrument.venue}) — "
-                           f"{direct_canonical_id} · daily close"),
+                           f"{direct_canonical_id} · daily close · {stock_source}"),
                     margin=dict(l=10, r=10, t=40, b=10),
                 )
                 st.plotly_chart(
@@ -1197,6 +1293,8 @@ def _render_multi_market_section(st, go, cfg) -> None:
                     for canonical_id, msg in unresolvable.items()
                 )
             )
+    elif use_yahoo:
+        st.caption("Watchlist is empty — enter a code above and add it.")
     else:
         st.caption("Watchlist is empty — search and add an equity above.")
 
@@ -1239,15 +1337,24 @@ def _render_multi_market_section(st, go, cfg) -> None:
     # only "what this request analyzes" and is never written to either state
     # file.  Options retain persisted watchlist order and exact canonical IDs.
     if equity_enabled:
-        scan_options = tuple(
+        watchlist_stocks = tuple(
             canonical_id
             for canonical_id in watchlist_ids
             if (
                 canonical_id in resolved_by_id
                 and resolved_by_id[canonical_id].asset_class is AssetClass.EQUITY
-                and resolved_by_id[canonical_id].venue in {"XIST", "XNAS", "XNYS"}
             )
         )
+        served_venues = {"XIST"} if use_yahoo else {"XIST", "XNAS", "XNYS"}
+        scan_options = tuple(
+            canonical_id
+            for canonical_id in watchlist_stocks
+            if resolved_by_id[canonical_id].venue in served_venues
+        )
+        if use_yahoo:
+            unserved = [cid for cid in watchlist_stocks if cid not in scan_options]
+            if unserved:
+                st.info(f"Not scanned: {', '.join(unserved)}. {_YAHOO_XIST_ONLY}.")
         previous_scan_options = st.session_state.get(
             _EQUITY_SCAN_UNIVERSE_OPTIONS_KEY
         )
@@ -1259,10 +1366,21 @@ def _render_multi_market_section(st, go, cfg) -> None:
             st.session_state.pop(_EQUITY_SCAN_UNIVERSE_WIDGET_KEY, None)
         st.session_state[_EQUITY_SCAN_UNIVERSE_OPTIONS_KEY] = scan_options
 
+        # New options select all of them.  The browser keeps its old selection when
+        # only the options change (a stock added since would stay unselected), so the
+        # value is then set here, and no default is given beside it.
+        shown = st.session_state.get(_EQUITY_SCAN_UNIVERSE_SHOWN_KEY, scan_options)
+        st.session_state[_EQUITY_SCAN_UNIVERSE_SHOWN_KEY] = scan_options
+        if shown == scan_options:
+            initial_selection = {"default": list(scan_options)}
+        else:
+            st.session_state[_EQUITY_SCAN_UNIVERSE_WIDGET_KEY] = list(scan_options)
+            initial_selection = {}
+
         selected_scan_ids = st.multiselect(
             "Scan universe (session only)",
             options=list(scan_options),
-            default=list(scan_options),
+            **initial_selection,
             format_func=lambda cid: _equity_instrument_label(
                 cid, resolved_by_id.get(cid)
             ),
@@ -1333,6 +1451,12 @@ def _render_multi_market_section(st, go, cfg) -> None:
                     f"Scan universe is bounded at 100 instruments; {analysis['excluded_count']} instrument(s) were excluded from this analysis."
                 )
             data = analysis["data"]
+            sources = []
+            if any(not cid.startswith("CRYPTO:") for cid in analysis["canonical_ids"]):
+                sources.append(f"stock prices from {stock_source}")
+            if any(cid.startswith("CRYPTO:") for cid in analysis["canonical_ids"]):
+                sources.append("crypto prices from Binance")
+            st.caption(f"Source of this analysis: {', '.join(sources)}.")
             rows = []
             for canonical_id, df in data.items():
                 instrument = resolved_by_id.get(canonical_id)
@@ -1420,7 +1544,11 @@ def _render_multi_market_section(st, go, cfg) -> None:
                     fig.update_layout(
                         height=400,
                         template="plotly_dark",
-                        title=f"{title_symbol} — {chart_selection} · daily close",
+                        title=(
+                            f"{title_symbol} — {chart_selection} · daily close · "
+                            + ("Binance" if chart_selection.startswith("CRYPTO:")
+                               else stock_source)
+                        ),
                         margin=dict(l=10, r=10, t=40, b=10),
                     )
                     st.plotly_chart(fig, width="stretch")
