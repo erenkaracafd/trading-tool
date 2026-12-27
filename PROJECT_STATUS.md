@@ -13,12 +13,12 @@
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
-| BIST strategy | Retired on 2026-12-27: round 1 of B1 to B4 on the official data of 2010 to 2022 ended with RETIRE ([evidence](docs/BIST_STRATEGY_TEST.md)). The last exam (2023 to November 2026) was not opened. A new idea is a decision of the maintainer (DEC-16) |
+| BIST strategy | Retired on 2026-12-27: round 1 of B1 to B4 on the official data of 2010 to 2022 ended with RETIRE ([evidence](docs/BIST_STRATEGY_TEST.md)). The last exam (2023 to November 2026) was not opened. One last try is decided: B1 and B2 with the idle money in dollars (DEC-16, #245) |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the maintainer decides whether there is a new BIST idea (DEC-16). M3, the paper run, waits for a
+**Next step:** the dollar account and the last round of B1 and B2 (M5-10, #245). M3, the paper run, waits for a
 strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
