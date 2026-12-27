@@ -4,12 +4,15 @@ Trade Tool — Multi-Asset Long/Short Trading Radar & Portfolio Manager
 
 A modular technical-analysis and paper-trading tool that:
   - Scans a fixed crypto watchlist on Binance via ccxt (public endpoints, no
-    API key needed) and trades it on paper with the Phase 1 strategy: a closed
-    1H candle beyond the previous 20-candle high (LONG) or low (SHORT), on the
-    right side of EMA(200), with ADX(14) above 20. Only completed candles are
-    evaluated, to prevent repainting
-  - Allows LONG entries only in a BULL and SHORT entries only in a BEAR BTC
-    regime (EMA100/EMA400); any other state opens no new positions
+    API key needed) for the signals of the Phase 1 strategy: a closed 1H candle
+    beyond the previous 20-candle high (LONG) or low (SHORT), on the right side
+    of EMA(200), with ADX(14) above 20. Only completed candles are evaluated,
+    to prevent repainting
+  - Finds LONG entry signals only in a BULL and SHORT entry signals only in a
+    BEAR BTC regime (EMA100/EMA400); any other state gives none
+  - Opens no new crypto positions: the strategy was retired after its test
+    (DEC-1, docs/CRYPTO_STRATEGY_ROUNDS.md). Signals are shown and recorded,
+    and open positions are managed until their stop
   - Runs a simulated $1,000 shared-cash account across up to
     `max_concurrent_positions` positions, sized by a deterministic risk engine
     (equity at risk, ATR stop distance, exposure caps, daily realized-loss
