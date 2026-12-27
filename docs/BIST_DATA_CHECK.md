@@ -1,6 +1,9 @@
 # BIST daily candles: check of the data
 
 Two parts: BIST 100 (issue #208) and all listed stocks (issue #222). These are facts for DEC-8.
+On 2026-12-27 the maintainer chose the official end-of-day files of Borsa Istanbul as the source of
+every result that counts. The figures of this document come from Yahoo Finance candles stored before
+that decision, so they show what to expect and judge no strategy.
 The document recommends nothing and holds no result of any trading rule.
 
 ## BIST 100
@@ -429,8 +432,9 @@ Stocks of today's lists that were not listed yet are missing: today's BIST 100 h
 stocks with a change a day in 2016 and 83 in 2022.
 
 The figures of the tables of the most traded stocks and of the averages come from a script that
-does not go into the repository. The planning chat has its own and compares the results before
-publishing.
+does not go into the repository. The planning chat compared them with a program of its own on 575 of
+the 611 stocks: the averages are equal where the 36 added stocks play no part and differ by less
+than 1 point a year otherwise, and the jumps of the BIST 100 stocks are the same.
 
 ### Companies that left the exchange
 
