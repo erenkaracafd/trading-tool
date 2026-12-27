@@ -99,7 +99,8 @@ R  ML research: any time after M1-2, never blocks the rest
 
 **Where this stands (2026-12-27).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
 app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
-for a strategy that has passed its replay.
+for a strategy that has passed its replay. The BIST strategy is decided (DEC-8), and its code is
+being written. M6-1 and M6-2 need no decision and run beside it.
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -126,7 +127,7 @@ Nothing larger is planned; larger work is split.
 
 States: **Ready** is fully described and needs no decision. **Decision** waits for section 4.
 **Outline** becomes a full issue when its milestone comes up. **Waits** is described, but needs a
-strategy that has passed its replay. **Done** is merged into `main`.
+strategy that has passed its replay. **In work** has a session. **Done** is merged into `main`.
 
 | Order | ID | Issue | Size | Risk | Needs | State |
 |-------|----|-------|------|------|-------|-------|
@@ -161,15 +162,24 @@ strategy that has passed its replay. **Done** is merged into `main`.
 | 29 | M4-3 | Loop integration with the mock ([#206](https://github.com/erenkaracafd/trading-tool/issues/206)) | S | high | M2-4, M4-2 | Done ([PR #211](https://github.com/erenkaracafd/trading-tool/pull/211)) |
 | 30 | M4-4 | Phase 3A closeout ([#133](https://github.com/erenkaracafd/trading-tool/issues/133)) | S | low | M4-3 | Done |
 | 31 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3, a strategy that has passed its replay | Decision DEC-6, DEC-7 |
-| 32 | M5-4 to M5-8 | BIST replay, portfolio, strategy, paper trading | S-M | high | M1-7, M5-2, M5-3 | Decision DEC-8 |
-| 33 | M6 to M10 | Later milestones | - | - | see section 7 | Outline |
+| 32 | M5-4, M5-5 | Daily stock engine with a separate TRY account ([#226](https://github.com/erenkaracafd/trading-tool/issues/226)) | M | high | M5-3 | In work |
+| 33 | M5-6 | BIST rules B1 to B6 and the daily choice of stocks ([#227](https://github.com/erenkaracafd/trading-tool/issues/227)) | M | high | M5-3 | In work |
+| 34 | M5-9 | Read and check the official files | M | high | M5-3, the files (DEC-15) | Waits for the files |
+| 35 | M5-7 | Figures, judgement, the official run and its report | M | high | M5-4, M5-6, M5-9 | Outline |
+| 36 | M5-8 | BIST paper trading | M | high | M5-7 with KEEP, the maintainer's approval | Waits |
+| 37 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
+| 38 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | In work |
+| 39 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
+| 40 | M7 to M10 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
-**The strategy is retired** (2026-12-27), so M4-1 to M4-4 and M5-1 to M5-3 come first. None of
-them needed a financial decision, and all are done. **DEC-8 is due now:** M5-4 to M5-8 wait
-for it. The rest of M3, and any trial paper run, follows when a BIST strategy needs it. Meanwhile R0
-([#148](https://github.com/erenkaracafd/trading-tool/issues/148)) can be done.
+**The crypto strategy is retired and the BIST strategy is decided** (both 2026-12-27). M5-4 and
+M5-6 write its engine and its rules, M5-9 reads the official files as soon as the maintainer has
+downloaded them, and M5-7 judges. Nobody runs a version on real prices before M5-7. The rest of
+M3, and any trial paper run, follows when the BIST strategy has passed. The plan of the machine
+learning research is written (R0,
+[#148](https://github.com/erenkaracafd/trading-tool/issues/148)).
 
 ---
 
@@ -283,6 +293,87 @@ stays free. Reason: a very small position adds little and can block a full-size 
 1% risk, this would have skipped about 5% of the entries in the estimate. At 0.5%, cash runs short
 less often.
 
+### DEC-8 BIST strategy
+
+Decided on 2026-12-27, before any of these rules ran on real prices.
+
+**Stocks.** At the close of every trading day: of the stocks that are in the BIST 100 on that day,
+the 30 with the highest median traded value over the last 60 trading days. A stock that leaves
+this list is not bought any more, but an open position keeps its own exits. If the official files
+(DEC-15) cannot be used, the same choice is made from all listed stocks, and a stock whose price
+level jumps is left out for 200 trading days after its last jump.
+
+**Direction and market filter.** Purchases only. A new one only while the BIST 100 closes above
+its 200-day average. When it does not, open positions stay as they are, with their stops.
+
+**Versions.** At most two rounds with six fixed versions. No version is added after a result is
+known. For all of them: a first stop nearer than 2% of the price becomes 2%, and one farther than
+15% means no purchase on that day.
+
+| Version | Round | Purchase | First stop | Trailing stop | Other exits, size |
+|---------|-------|----------|------------|---------------|-------------------|
+| B1 | 1 | Close above the high of the 10 days before and above EMA50, ADX14 above 18, volume above its 20-day average | 2.0 x ATR14 | 2.5 x ATR14 | - |
+| B2 | 1 | Close above the high of the 20 days before and above EMA100, ADX14 above 18 | 2.5 x ATR14 | 3.5 x ATR14 | - |
+| B3 | 1 | Close above EMA200, EMA50 above EMA200, RSI(5) below 35, close above the opening | 2.0 x ATR14 | 2.5 x ATR14 | Sold at the close of the 20th trading day |
+| B4 | 1 | Every 10 trading days: close above SMA100, the best by the return of 60 days divided by the deviation of the last 20 daily returns | 2.5 x ATR14 | 3.0 x ATR14 | Every 10 trading days: sold when no longer among the best 15 or below SMA100. Each position gets 10% of the equity |
+| B5 | 2 | The best version of round 1, with the 100-day average of the BIST 100 as the filter | | | |
+| B6 | 2 | The best version of round 1, with both stops 0.5 x ATR14 wider, or for B4 with 20 trading days in place of 10 | | | |
+
+**Fills.** The decision is made at the close and the purchase at the next opening. Size and first
+stop use that real price. There is no purchase when the stock opens more than 3% above the last
+close or at its upper limit. A stop that is reached sells at the stop price, or at the opening
+price when the stock opens below it. A stock that is locked at its lower limit all day is sold on
+the next day, and a suspended one at the opening of the day on which it trades again.
+
+**Risk.** 0.5% of the equity per trade, at most 10 positions, at most 15% of the equity in one
+stock and 100% in all, no credit. After a day with a loss of 5% there is no purchase on the next
+day. An entry with less than 35% of the planned risk is skipped; for B4, one with less cash than
+3.5% of the equity. When there are more signals than free places, B1 and B2 first take the stock
+that is the least ATR above the broken high, B3 the one with the lowest RSI(5). Ties go to the
+higher volume against its 20-day average, then to the higher median traded value.
+
+**Costs, dividends, cash.** 0.15% for each purchase and each sale. A dividend counts after 15%
+tax, and the stop falls by its gross amount. Indicators use prices that are adjusted for capital
+increases but not for dividends. Cash earns nothing. The account starts each period with 100,000
+TRY, apart from the crypto account, and buys whole shares only.
+
+**Periods.** The versions compete in 2010 to 2022, or in 2016 to 2022 if the older files do not
+pass their check. 2023 to November 2026 is the last exam and runs once.
+
+| Outcome | Condition |
+|---------|-----------|
+| KEEP | In both periods, after costs: profit factor at least 1.20, average R at least +0.10, maximum drawdown in TRY at most 20%, a gain in US dollars, and the gain divided by the maximum drawdown, both in dollars, better than holding the BIST 100. At least 450 closed trades in the first period (250 from 2016 on) and 120 in the second. With the fallback data: profit factor 1.25 and average R +0.12 |
+| CHANGE | No version of round 1 meets KEEP in the first period, but the best one has a profit factor of at least 1.10 after costs and a gain in dollars. Then B5 and B6 run |
+| RETIRE | Neither KEEP nor CHANGE after round 1, or no version that meets KEEP in both periods after round 2 |
+
+The best version is the one with the highest gain divided by maximum drawdown, in dollars, among
+those that meet every limit in the first period. Only this one sits the last exam. If none meets
+them, the exam does not run.
+
+- Why the members of the day: today's members are the winners of the past. In 2016 to 2022 their
+  plain average did 5.5 to 29.7 points a year better than the most traded stocks of the time.
+- Why at most 15% and not 8% as in crypto: with 2.5 x ATR14, 8% would have shortened the stop on
+  about every second day.
+- Why the limit of 3% at the opening: running after a gap makes the stop wide and the reward
+  small.
+- Why dollars: gains in TRY hide inflation. From January 2016 to December 2026 the BIST 100 rose
+  15.7-fold in TRY and fell by 11% in dollars.
+- Why 2022 belongs to the first period: it was an exceptional year and would make the exam easy.
+
+### DEC-14 The next crypto strategy
+
+Decided on 2026-12-27: crypto rests. A new idea is tried only when at least 6 to 12 months of
+candles after November 2026 exist, because the older ones have been seen and cannot test an idea
+blindly. DEC-13, the pairs, waits with it.
+
+### DEC-15 The data that judge the BIST strategy
+
+Decided on 2026-12-27: the official end-of-day files of Borsa Istanbul, with prices, index values
+and capital increases. The maintainer downloads them by hand. Their agreement allows own studies
+only, so the files stay under `storage/` (gitignored), only local programs read them, and
+documents hold figures over many stocks, never rows. Yahoo Finance remains an optional source for
+the analysis on the screen (M5-1) and judges nothing.
+
 ### How the planning chat reads these decisions
 
 The decisions leave some details to the reader. These readings are used in the issues; the
@@ -310,7 +401,27 @@ maintainer corrects them here if one is wrong.
 - A paper run that has its sample but misses PASS is NOT PASSED. Its differences become bug
   issues, and a new run starts.
 
-What follows from them:
+For DEC-8:
+
+- B4 checks both of its exits only on rebalancing days: the first day of a run and every 10th
+  trading day after it. In between only the stops act. A held stock that left the list of the day
+  is ranked together with it. (Confirmation asked for.)
+- The maximum drawdown is measured on the equity at every close, open positions included, because
+  the comparison with the BIST 100 needs the same measure for both.
+- When no version meets KEEP in the first period, the best one is the one with the highest gain
+  divided by maximum drawdown among those with enough trades.
+- A version that passes the first period and fails the exam retires the strategy. Round 2 is only
+  for a first round without a passing version.
+- A purchase that lapses because of a gap is not replaced by the next stock. For B3 the day of the
+  purchase is day 1. The loss of a day counts closed trades, as in the crypto account.
+- The gap of 3% is measured from the last close after subtracting a dividend or a capital increase
+  of that morning. The highest price since the purchase falls together with the stop.
+- Locked at the lower limit means that a stock traded at one single price all day, below the close
+  of the day before.
+- Open: does holding the BIST 100 include its dividends? The strategy receives dividends, so the
+  planning chat suggests the return index of the exchange.
+
+What follows from DEC-1 to DEC-4:
 
 - **The counted run needs a computer that is always on.** Of 40 trades, only two may differ. In
   the estimate, nine hours off every night cost a quarter of the trades. This makes DEC-5 more
@@ -331,13 +442,11 @@ What follows from them:
 | DEC-5 | project | Where does the counted paper run live? | end of M3 | This PC for the trial. A small server for the counted run if this PC is switched off at night |
 | DEC-6 | project | Which AI vendor and model, and what monthly budget? | M4-5 | Wait for a strategy that has passed its replay. Until then no signal is traded, and nobody can judge an answer about it |
 | DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
-| DEC-8 | financial | BIST strategy: stocks, entry and exit rules, long only or not, risk limits, costs, starting cash in TRY, and how success is measured | M5-4 | Due now: [the data check](docs/BIST_DATA_CHECK.md) is there. Do not judge by gains in TRY alone: from January 2016 to December 2026 the BIST 100 rose 15.7-fold in TRY and fell by 11% in USD |
 | DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | Decide on the source study M6-2 |
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
 | DEC-11 | financial | US stock strategy | M10 | After the BIST results |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
-| DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy (DEC-14) | Change pairs only between two runs, because the pairs belong to the rules of a run |
-| DEC-14 | financial | Does another crypto strategy follow the retired one? If so, with which rules and limits, and which data judge it? | Any new crypto entry | The BIST strategy first. A new idea gets its rules and limits before its first run, as V1 to V6 did. The candles up to November 2026 have judged the retired strategy, so only newer ones test an idea without hindsight |
+| DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy, which DEC-14 puts off | Change pairs only between two runs, because the pairs belong to the rules of a run |
 
 ---
 
@@ -1024,24 +1133,25 @@ answers from its first hour.
 
 ### M5 BIST daily
 
-M5-1 to M5-3 need no financial decision and can be done early.
+The rules are in DEC-8, the data in DEC-15. Nobody runs a version on real prices before M5-7.
 
 | ID | Issue | Content |
 |----|-------|---------|
 | M5-1 | BIST analysis without a key | Done on the command line ([#195](https://github.com/erenkaracafd/trading-tool/issues/195), `--equity-provider yahoo`) and on the dashboard ([#207](https://github.com/erenkaracafd/trading-tool/issues/207), "Stock prices from"). Yahoo has no search, so exact codes are entered |
-| M5-2 | BIST data check | Done ([#208](https://github.com/erenkaracafd/trading-tool/issues/208)). [The document](docs/BIST_DATA_CHECK.md) covers the 100 stocks of BIST 100: 66 can be used from 2013, 26 from their later first row, 8 only from their last jump in the price level (none of them in BIST 30). Opening prices before 2016 look different from those since. One source only; capital increases within the daily price limit stay invisible, and dividends are not in the prices |
+| M5-2 | BIST data check | Done ([#208](https://github.com/erenkaracafd/trading-tool/issues/208)). [The document](docs/BIST_DATA_CHECK.md) covers the 100 stocks of BIST 100: 66 can be used from 2013, 26 from their later first row, 8 only from their last jump in the price level (none of them in BIST 30). Opening prices before 2016 look different from those since. One source only; capital increases within the daily price limit stay invisible, and dividends are not in the prices. The second part ([#222](https://github.com/erenkaracafd/trading-tool/issues/222)) covers all 611 listed stocks and shows what today's list does to an average |
 | M5-3 | XIST calendar | Done ([#203](https://github.com/erenkaracafd/trading-tool/issues/203)). Every holiday, half day and exceptional closure of Borsa Istanbul from 2013 to 2027 with its official source, in `trade_tool/market_data/calendars/xist.csv` |
-| M5-4 | Daily replay for stocks | Signal on the closed daily candle, fill at the next open. "Close equals next open" holds for crypto, not for stocks |
-| M5-5 | Separate TRY portfolio | Own cash, currency, lot size and costs, never mixed with the USDT ledger |
-| M5-6 | Strategy from DEC-8 | One issue per group of rules |
-| M5-7 | Evidence report | Like M1-8 |
-| M5-8 | BIST paper trading | Needs M3 and the maintainer's explicit approval. Stocks are analysis-only today |
+| M5-4 | Daily stock engine | [#226](https://github.com/erenkaracafd/trading-tool/issues/226). Decision at the close, fill at the next opening; gaps, the daily price limit, dividends and capital increases. "Close equals next open" holds for crypto, not for stocks. The paper account can use the same code later |
+| M5-5 | Separate TRY account | Part of [#226](https://github.com/erenkaracafd/trading-tool/issues/226): own cash, whole shares and costs, never mixed with the USDT ledger |
+| M5-6 | Rules of DEC-8 | [#227](https://github.com/erenkaracafd/trading-tool/issues/227). B1 to B6 as data, the 30 stocks of each day, the ranking of B4. Nothing later than the close of the day is used |
+| M5-9 | Official files | Reads the files of DEC-15, checks them and gives the engine and the rules their histories. A day may be judged only by what was known on it: the day kinds "thin" and "doubtful" of `stock_history.py` look at later days and must not be used there |
+| M5-7 | Judgement and evidence report | The figures of DEC-8 with the comparison in dollars, then the official run and its report, like M1-8. A daily rate of the US dollar is needed, with a licence that allows this use |
+| M5-8 | BIST paper trading | Needs KEEP in M5-7, M3 and the maintainer's explicit approval. Stocks are analysis-only today |
 
 ### M6 to M10
 
 | Milestone | Issues | Needs |
 |-----------|--------|-------|
-| M6 News | M6-1 news record, provider contract and offline fake. M6-2 source study: coverage, licence, limits, history. M6-3 first adapter and local news store. M6-4 news analyst in shadow. M6-5 comparison with the keyword score and the price reaction | M4-3, M5-1, DEC-9 |
+| M6 News | M6-1 news record, provider contract and offline fake: done ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)). M6-2 source study: coverage, licence, limits, history ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)). M6-3 first adapter and local news store. M6-4 news analyst in shadow. M6-5 comparison with the keyword score and the price reaction | M4-3, M5-1, DEC-9 |
 | M7 AI analysts | M7-1 market analyst in shadow, only for candidates the rules already found. M7-2 agreement report against the baseline. M7-3 post-trade reviewer for closed paper trades | M4-5, M6-4 |
 | M8 Comparison | M8-1 data set that links shadow answers to results, only after the model's training cutoff. M8-2 comparison report: wrong vetoes, wrong approvals, calibration, AI cost. M8-3 evidence report | M7, enough shadow records |
 | M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
@@ -1051,8 +1161,8 @@ M5-1 to M5-3 need no financial decision and can be done early.
 
 | ID | Issue | Content |
 |----|-------|---------|
-| R0 | Feasibility and experiment plan | [#148](https://github.com/erenkaracafd/trading-tool/issues/148), after M1-2 for crypto history and M5-2 for BIST history |
-| R1 | First simple model | Offline only, judged on the validation period like every other idea |
+| R0 | Feasibility and experiment plan | [#148](https://github.com/erenkaracafd/trading-tool/issues/148). The plan is written: which stocks beat the median of the day over five sessions, with simple rules as the yardstick |
+| R1 | First simple model | Offline only, judged on the validation period like every other idea. Needs the official files (M5-9) and the maintainer's yes |
 | R2 | Result | Continue or stop |
 
 ### Backlog

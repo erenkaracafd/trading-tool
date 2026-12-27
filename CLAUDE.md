@@ -32,6 +32,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
   - `ai/`: Phase 3A (schemas, provider contract, mock, shadow service, audit store, observer of the scan loop); only the command line imports it, for `--ai-mode shadow`.
+  - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
 - `tests/`: flat pytest suite with `conftest.py`.
 - `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; older status records.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
