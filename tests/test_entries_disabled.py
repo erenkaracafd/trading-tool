@@ -154,18 +154,19 @@ def test_without_the_argument_the_freed_place_is_taken_as_before():
 
 
 @pytest.mark.parametrize(
-    "now, sentiment, fresh",
+    "side, now, sentiment, fresh",
     [
-        (_utc(10, 11), None, True),
-        (_utc(10, 1), {BTC: {"sentiment_score": -0.5}}, True),
-        (_utc(10, 1), None, False),
+        ("long", _utc(10, 11), None, True),
+        ("long", _utc(10, 1), {BTC: {"sentiment_score": -0.5}}, True),
+        ("long", _utc(10, 1), None, False),
+        ("short", _utc(10, 1), None, True),  # nothing else would hold it back
     ],
-    ids=["signal-too-old", "sentiment-veto", "stale-data"],
+    ids=["signal-too-old", "sentiment-veto", "stale-data", "short-signal"],
 )
-def test_the_refusal_comes_before_every_other_check_and_is_final(now, sentiment, fresh):
+def test_the_refusal_comes_before_every_other_check_and_is_final(side, now, sentiment, fresh):
     executor = TradeExecutor(StrategyConfig(enable_sentiment_filter=True), storage_path=None, clock=_Clock())
     executor.clock.now = now
-    data = {BTC: _frame(signal="long")}  # its signal candle closed at 10:00
+    data = {BTC: _frame(signal=side)}  # its signal candle closed at 10:00
     store = DecisionAuditStore("decision_audit.jsonl")
 
     for _ in range(2):  # the second cycle is on the same candle
