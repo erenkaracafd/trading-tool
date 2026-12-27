@@ -589,7 +589,11 @@ def evaluate_and_trade_all(
     With ``entries_enabled`` False no position is opened: an entry signal is
     still ranked and audited, refused with ``BLOCK_ENTRIES_DISABLED`` and not
     tried again on the same candle. Exits are the same as with entries on.
+
+    ``executor.last_cycle_audit`` is left with the audit of this cycle, and with
+    None when there was none.
     """
+    executor.last_cycle_audit = None  # a scan without data must leave no older cycle behind
     if not data:
         return []
 
@@ -965,6 +969,7 @@ def evaluate_and_trade_all(
         planned_plan=plan,
         final_plan=final_plan,
     )
+    executor.last_cycle_audit = cycle_audit
     store_to_use = audit_store
     if store_to_use is None and hasattr(executor, "storage_path") and executor.storage_path:
         try:

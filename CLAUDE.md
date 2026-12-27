@@ -1,6 +1,6 @@
 # Claude Code Project Instructions
 
-Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. Only the crypto 1H strategy opens paper positions; daily and equity scans are analysis-only. Direction: provider-agnostic, multi-market analysis and decision platform.
+Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. The app opens no new positions at present: the crypto 1H strategy is retired (DEC-1, `CRYPTO_ENTRIES_ENABLED` in `config.py`), its signals are shown and recorded, and open positions run until their stop. Daily and equity scans are analysis-only. Direction: provider-agnostic, multi-market analysis and decision platform.
 
 ## How work is organized
 
@@ -28,10 +28,10 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `risk/`: deterministic risk engine (ATR sizing, portfolio caps, precision; ALLOW/REDUCE/BLOCK).
   - `decision/`: deterministic decision engine, its models, append-only JSONL audit.
   - `execution.py`, `stops.py`, `models.py`, `locking.py`: paper executor, PnL/stop math, records, file locks.
-  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions; adapters in `providers/`; two live smoke-test modules.
+  - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions, the XIST trading calendar (`calendar.py`, `calendars/xist.csv`); adapters in `providers/`; two live smoke-test modules.
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
-  - `ai/`: Phase 3A offline parts (schemas, provider contract, mock, shadow service, audit store); not imported by the app.
+  - `ai/`: Phase 3A (schemas, provider contract, mock, shadow service, audit store, observer of the scan loop); only the command line imports it, for `--ai-mode shadow`.
 - `tests/`: flat pytest suite with `conftest.py`.
 - `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
@@ -41,7 +41,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 - Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt`.
 - Dashboard: `.venv\Scripts\python.exe -m streamlit run app.py`.
-- CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`. `--equity-provider yahoo` lets `--equity-analyze`, `--equity-watchlist-scan` and `--unified-daily-scan` analyse BIST (XIST) stocks without a key.
+- CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`. `--equity-provider yahoo` lets `--equity-analyze`, `--equity-watchlist-scan` and `--unified-daily-scan` analyse BIST (XIST) stocks without a key. `--ai-mode shadow` asks the offline mock about each cycle with an entry signal and records the answer; trades are not affected.
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive). It copies the ledger to `trades.<UTC time>.archive.json` first.
 - Candle history for the replay (network, public Binance data): `.venv\Scripts\python.exe -m trade_tool.market_data.history --from 2020-10-01 --timeframe 1h` (or `4h`). Writes `storage/history/` (gitignored) under the current directory; a later run adds only missing candles.
 - Replay report (offline, reads `storage/history/`): `.venv\Scripts\python.exe -m trade_tool.replay --from 2021-01-01 --to 2024-12-31`. Prints a summary and writes Markdown and JSON to `storage/replay/` (gitignored). `--evidence`, `--round-1` and `--round-2` repeat the official runs of M1-8, M2-2 and M2-3; their results are in `docs/CRYPTO_1H_REPLAY_EVIDENCE.md` and `docs/CRYPTO_STRATEGY_ROUNDS.md`. The rounds also need the 4H history, and round 2 the minutes below. A new set of rules never runs on real candles before its own issue.
@@ -66,7 +66,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 - `EXTERNAL_DATA_INTEGRATION_PLAN.md`: external-data gates and secret rules. `PHASE_2A0_DESIGN.md`: multi-market data contract.
 - `AGENTS.md`: its testing policy and review rules are authoritative here too; the Codex workflow in it is no longer used.
 - `trades.json`: protected paper-trading state. Tests must not change it; never commit or overwrite local paper-state changes. The app writes to the local copy, so it normally shows as modified; that does not block work.
-- Runtime, gitignored: `storage/decision_audit.jsonl` (append-only audit), `trades.json.lock`, `watchlist.json`.
+- Runtime, gitignored: `storage/decision_audit.jsonl` (append-only audit), `storage/ai_audit.jsonl` (only with `--ai-mode shadow`), `trades.json.lock`, `watchlist.json`.
 
 ## Before changing code
 
