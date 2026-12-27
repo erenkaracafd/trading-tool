@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `6be2153` (merged 2026-12-27; the dollar account of the stock engine).
-**Evidence used:** current code and tests, merged history through PR #247, GitHub issues #224 to
-#245, the GitHub run of `main` at `6be2153` and the official runs of the BIST versions.
+**Dated:** 2026-12-28
+**Reviewed merged base:** `main` at `5c4e770` (merged 2026-12-28; the study of data sources for US stocks).
+**Evidence used:** current code and tests, merged history through PR #250, GitHub issues #224 to
+#249, the GitHub run of `main` at `6be2153` and the official runs of the BIST versions.
 
 | Area | State |
 |------|-------|
@@ -14,12 +14,13 @@
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
+| US stocks (M10) | Chosen as the next market on 2026-12-28. Data sources studied (#249, [study](docs/US_STOCK_DATA_SOURCES.md)); source, rules, limits and periods wait for DEC-11 |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** a decision of the maintainer: US stocks (DEC-11), the machine learning research (R1), or neither
-for now. M3, the paper run, waits for a strategy that has passed its replay.
+**Next step:** DEC-11, the rules of the US stock strategy and its data source. The machine learning research (R1)
+still needs the maintainer's yes. M3, the paper run, waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
