@@ -21,6 +21,6 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install requirements
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt -r requirements-bist.txt
       - name: Run the test suite
         run: python -m pytest -q
