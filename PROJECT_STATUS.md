@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `9be4899` (merged 2026-12-27; the data of the BIST test).
-**Evidence used:** current code and tests, merged history through PR #243, GitHub issues #224 to
-#242, the GitHub run of `main` at `9be4899` and the official round 1 of the BIST versions.
+**Reviewed merged base:** `main` at `6be2153` (merged 2026-12-27; the dollar account of the stock engine).
+**Evidence used:** current code and tests, merged history through PR #247, GitHub issues #224 to
+#245, the GitHub run of `main` at `6be2153` and the official runs of the BIST versions.
 
 | Area | State |
 |------|-------|
@@ -13,13 +13,13 @@
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
-| BIST strategy | Retired on 2026-12-27: round 1 of B1 to B4 on the official data of 2010 to 2022 ended with RETIRE ([evidence](docs/BIST_STRATEGY_TEST.md)). The last exam (2023 to November 2026) was not opened. One last try is decided: B1 and B2 with the idle money in dollars (DEC-16, #245) |
+| BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the dollar account and the last round of B1 and B2 (M5-10, #245). M3, the paper run, waits for a
-strategy that has passed its replay.
+**Next step:** a decision of the maintainer: US stocks (DEC-11), the machine learning research (R1), or neither
+for now. M3, the paper run, waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -27,9 +27,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `9be4899`
-  ([GitHub run 52150524215](https://github.com/erenkaracafd/trading-tool/actions/runs/52150524215)):
-  **3,392 passed**.
+- Full suite on `main` at `6be2153`
+  ([GitHub run 52165272640](https://github.com/erenkaracafd/trading-tool/actions/runs/52165272640)):
+  **3,442 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -472,6 +472,16 @@ signal that is tried again on the same candle is asked about again.
   the first period starts in 2010.
 - Official round 1, 2010 to 2022: RETIRE. B1 has a profit factor of 2.14 and +0.353 R in lira, but loses 54% in
   dollars, because most of its account lay idle in lira ([evidence](docs/BIST_STRATEGY_TEST.md)).
+
+## M5-10: dollar account and last round (#245)
+
+- `engine.run` keeps its account in US dollars when it gets the dollar rates: prices, stops and every rule stay in
+  TRY; cash, equity, risk, costs, dividends and results are dollars at one rate a day, and each change of
+  money has a cost. Without the rates every result is what it was.
+- `report.py` judges a dollar run by the limits of DEC-16, and `python -m trade_tool.stocks --last-round` runs B1 and
+  B2 on 2010 to 2022.
+- Official last round: RETIRE. B1 gained 62% in dollars against 15% of the BIST 100, but with a profit factor of 1.163
+  and a drawdown of 38% ([evidence](docs/BIST_STRATEGY_TEST.md)).
 
 ## M6-1: news record and provider contract (#223)
 

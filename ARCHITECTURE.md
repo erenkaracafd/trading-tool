@@ -2137,7 +2137,7 @@ State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M5    BIST daily      first strategy (DEC-8) tested on official data and retired; a new idea is open (DEC-16)
+M5    BIST daily      strategy tested on official data and retired (DEC-8, DEC-16); engine, data and judgement stay
 M6    News            the record exists; the source follows from a study (DEC-9)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
