@@ -152,18 +152,32 @@ dividend shares (all per share) and a the decrease of the capital:
     split = (P - D) x (1 - a) x (1 + r + b) / (P - D + (1 - a) x r x s)
 
 Rights count as sold at their theoretical value and the money reinvested. Rights that cost no less
-than a share without them, (P - D) / ((1 - a)(1 + b)), are worth nothing. A decrease counts only
-with a rights issue on the same day. A capital increase without rights for shareholders changes
-nothing. A demerger counts only when the opening is beyond the price limit of the last close; the
-split is then (P - D) divided by the opening.
+than a share without them, (P - D) / ((1 - a)(1 + b)), are worth nothing. A capital increase without
+rights for shareholders changes nothing.
 
-The sheets of 2009 to 2013 differ:
+r, b and a are the percentages of the list. Where a percentage is empty, its amount counts, divided
+by the capital before: by the whole of it for a, and for new shares by what the decreases of the row
+leave of it (by the whole when they leave nothing).
 
-- They have no column for demergers. So a decrease without rights counts like a demerger, when the
-  opening is beyond the limit.
-- Their percentages of bonus shares are at times empty, so the amounts are used.
-- A decrease and the rights on what is left of the capital can stand in two rows, one with a number
-  after the code. These make one event.
+A decrease counts with a rights issue on the same day. A decrease alone, with neither rights nor
+bonus shares, counts only when the opening is nearer to P / (1 - a) than to P: own shares that are
+cancelled leave the price where it is, a decrease that covers losses raises it. With bonus shares and
+no rights it does not count.
+
+On three kinds of days the split is read from the prices:
+
+- A demerger, named by the lists from 2014, when the opening is beyond the price limit of the last
+  close: the split is (P - D) divided by the opening.
+- A row of the old form without a base price that opens beyond the limit, as on a first day of
+  trading without limits or after a demerger: the split is P divided by the opening, there is no
+  dividend, and the list of that day is not used. The check marks it.
+- A step of more than 20% in the old form on a day without an event, a base price that far from the
+  last average price: it is no dividend, and the split is that average price divided by the base
+  price. The check marks it.
+
+The sheets of 2009 to 2013 count in thousand TRY and have no column for demergers. A decrease and the
+rights on what is left of the capital can stand in two rows, one with a number after the code; these
+make one event.
 
 ### Dividends
 
@@ -186,55 +200,70 @@ Gross TRY per share of the day before.
 In the ratio lists both figures are those of the code. A company with several listed classes has
 them for each class (checked on İş Bankası, Kardemir and Adana Çimento); for a company with one
 listed code they cover its whole capital, unlisted groups included. So the share count follows the
-company's row of a capital increase, and the share's own row only where there is none. The lists to
-2025 count in thousand TRY, the list of November 2026 in TRY; only the two figures together are used,
-so the unit changes no result.
+company's row of a capital increase, and the share's own row only where there is none. The readme of
+the list of November 2026 says what the net dividend is: the net cash dividend that is proposed,
+decided or paid within the financial year, from the net amount per listed share. So a total can hold
+a dividend that was not paid yet.
+
+The lists to 2025 count in thousand TRY, the list of November 2026 in TRY; only the two figures
+together are used, so the unit changes no result. Each list is still checked: a market value divided
+by the last close is a capital, as a share is 1 TRY of it, and is compared with the capital of the
+capital lists, in the middle of all codes. A list in neither TRY nor thousand TRY stops the command.
 
 ### The check of the data
 
 `check.json` and `check.md` beside the data hold names, dates, counts and relative sizes only:
 splits and dividends per year; every row whose close is still beyond the price limit after split and
 dividend; base against theoretical price; events without a row within ten trading days; codes 01 or
-03 without an event; steps of the old form above 20% without an event; demergers; events where the
-company's row and the share's row give another share count; and the SHA-256 of every input file and
-of the result.
+03 without an event; openings without a base price and large steps without an event, with the split
+taken from them; demergers; events where the company's row and the share's row give another share
+count; and the SHA-256 of every input file and of the result.
 
 ### What it found
 
 29 lists, the table and the 749 price histories gave 282 shares over 4,747 trading days. SHA-256 of
-the data: `097688d3f3817f00bb7a23b97add5a569b0debdb51674cb0474f89e76169a6f9`.
+the data: `fc9cc3a49548ce037a759f6f9a17506cc5ec9387332ca5bb6ea54ccd6c386794`.
 
-- 651 days with a capital event that counts: 448 bonus, 168 rights, 14 both, 6 a decrease with
-  rights, 8 demergers and 7 with rights worth nothing.
-- 1,926 days with a dividend: 1,014 sized from the prices, 645 from a list, 265 in equal parts and 2
-  without an amount (CLEBI 2021-01-04, TKFEN 2021-01-05).
-- 83 days still beyond the price limit, 34 of them of BIST 100 members. 73 are moves of at most 30%
-  in the old form, where each session had its own limit. The other ten:
-  - AFYON 2010-01-18: the list gives a bonus of 2400%, the price fell to about a quarter only, so
-    the close stands 494% above the theoretical price. AFYON 2010-04-30: -50% with no event and no
-    base price.
-  - TRENJ 2008-02-15, KUTPO 2008-06-12 and 2008-08-08: 2008, before the first capital list.
-  - OYAKC 2020-05-21 (a merger) and QNBTR 2025-09-03 (after a halt).
-  - DEVA 2020-04-27 and DOAS 2022-11-14, 2023-08-24: the dividend from the list does not fit the
-    day's move.
-- Base against theoretical price: 319 days within 1%, 13 further off (in the check).
-- No event without a row. One day with code 03 and no event (CEMTS 2017-06-28).
-- 26 steps of the old form above 20% without an event: 24 in 2008 and 2 in 2009 (CLEBI
-  2009-03-23, MGROS 2009-08-04). Each counts as a dividend.
-- 8 demergers: ISYHO 2009-09-09, OZGYO 2009-10-02, AKGRT 2010-01-14, TEKTU 2010-03-02,
-  NTHOL 2010-12-03, IHLGM 2011-05-24, MUTLU 2013-07-24, POLHO 2025-09-16. ISYHO, OZGYO, TEKTU,
-  NTHOL and IHLGM are decreases without rights of the old sheets: the base price of the exchange
-  was the last price divided by (1 - a), and the price followed.
+- 682 days with a split: 447 from bonus shares, 164 from rights, 14 from both, 6 from a decrease
+  alone, 5 from a decrease with rights, 7 with rights worth nothing, 1 demerger (POLHO 2025-09-16),
+  12 openings without a base price and 26 large steps without an event.
+- 1,900 days with a dividend: 988 sized from the prices, 645 from a list, 265 in equal parts and 2
+  without an amount, whose total in the list is 0 (CLEBI 2021-01-04, TKFEN 2021-01-05).
+- 79 days still beyond the price limit, 32 of them of BIST 100 members. 74 are moves of at most 30%
+  in the old form, where each session had its own limit. The other five: OYAKC 2020-05-21 (a
+  merger), QNBTR 2025-09-03 (after a halt), and DEVA 2020-04-27, DOAS 2022-11-14 and 2023-08-24,
+  where the dividend from the list does not fit the day's move.
+- Base against theoretical price: 323 days within 1%, 9 further off: ISCTR 2010-02-24, EREGL
+  2011-03-15 and 2012-04-30, SELEC 2010-05-31, SARKY 2012-05-31, and four decreases alone that the
+  opening does not show although the base price carries them (GLYHO 2014-08-01 and 2015-10-28, AKFEN
+  2015-01-22, NTHOL 2017-06-21).
+- No event without a row. One day with code 03 and no event (CEMTS 2017-06-28; the price moved by
+  less than 1%).
+- 12 openings without a base price: TRENJ 2008-02-15, KUTPO 2008-08-08, TAVHL 2009-01-30, AKGRT
+  2010-01-14, AFYON 2010-01-18 and 2010-04-30, TEHOL 2011-03-01, CEMAS 2011-11-14, TRENJ
+  2012-01-30, TRMET 2012-02-03, GSRAY 2012-06-18, MUTLU 2013-07-24. Eight of them have an event in a
+  list, which is not used.
+- 26 large steps without an event: 24 in 2008, before the first capital list, CLEBI 2009-03-23 and
+  MGROS 2009-08-04.
+- 6 decreases alone count: ISYHO 2009-09-09, OZGYO 2009-10-02, TEKTU 2010-03-02, NTHOL 2010-12-03,
+  IHLGM 2011-05-24 and LOGO 2024-12-23. The last is close: the opening was 2.8% above the last
+  close, where 2.6% decides. Nine others do not count.
 - 36 events where the company's row and the share's row give another share count. The company's row
   counts: the market values of the ratio lists before the events match it, not the share's row.
+- On the 910 dividend days sized from a list, the opening (after the split) plus the dividend is 0.8%
+  above the last close in the median, and nine days in ten lie between -0.8% and +3.9%.
 
 ## Limits
 
-- **No capital list of 2008.** Its bonus and rights issues stand as dividends. All of them lie before
-  the first year of a test.
-- **A list gives the dividend of a year, not of a day.** Several days of a year get equal parts. An
-  installment paid in January may be in the total of the year before, and the newest list may hold
-  payments that are announced and not yet made.
+- **No capital list of 2008.** A step of more than 20% in 2008 gives a split; a smaller one, as from
+  a small bonus or rights issue, stands as a dividend. All of them lie before the first year of a
+  test.
+- **A list gives the dividend of a year, not of a day.** Several days of a year get equal parts, which
+  can miss the real ones. An installment paid in January may be in the total of the year before, and
+  the newest list may hold payments that are announced and not yet made.
+- **The totals of 2020 are higher than what was paid in that year.** A law of April 2020 limited the
+  payments of the year, so the list holds amounts that companies had decided and paid later.
+- **A small decrease alone can be judged wrongly,** as the opening decides it (LOGO 2024-12-23).
 - **After 2015-11-30 a rename is read from two facts only.** The first row of a new code has no
   previous close there. So a code that starts on the day after another one ended, near its price,
   is taken as a rename. A rename with one trading day or more in between is not seen.

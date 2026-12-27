@@ -1,7 +1,7 @@
 """The prepared data of the official files, on made-up lists and prices with made-up codes.
 
-One made-up market is put together once: six shares with the events of the rules, and one that is
-never in the BIST 100. Every price, volume and amount in it is 100 or more, so that none of them can
+One made-up market is put together once: seven shares with the events of the rules, and one that
+is never in the BIST 100. Every price, volume and amount in it is 100 or more, so that none of them can
 hide among the counts and relative sizes of the check.
 """
 
@@ -27,6 +27,7 @@ from trade_tool.stocks import data, prepare
 
 P = 100.0  # every made-up price is a multiple of this
 CAPITAL = 77_000_000.0
+K = 10_000  # the ratio lists count shares in these, and a share is 1 TL of the capital lists
 
 # Trading days: the old form to November 2015, the new one after it, dividends from the list from June 2018.
 D = [date(2010, 3, day) for day in (1, 2, 3, 4, 5)]
@@ -90,19 +91,19 @@ def title(code):
     return f"{code} SANAYİ A.Ş." if code != "YOAA" else "YOAA YATIRIM ORTAKLIĞI A.Ş."
 
 
-def event(code, day, rights=0.0, price=0.0, bonus=0.0, decrease=0.0, merged=0.0, restricted=0.0):
+def event(code, day, rights=0.0, price=0.0, bonus=0.0, decrease=0.0, merged=0.0, restricted=0.0, capital=CAPITAL):
     """The rows of one event, the company's and the listed share's; percentages in, amounts follow."""
-    left = CAPITAL * (1 - decrease / 100)
+    left = capital * (1 - decrease / 100)
     share = {
-        "Payın Kodu": code, "Ticaret Ünvanı": title(code), "Özellik": "Eski", "Önceki Sermaye (TL)": CAPITAL,
+        "Payın Kodu": code, "Ticaret Ünvanı": title(code), "Özellik": "Eski", "Önceki Sermaye (TL)": capital,
         "Sermaye Azaltımı (%)": decrease, "Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (%)": merged,
         "Rüçhan Hakkı Kullandırılarak (%)": rights, "Pay Satış Fiyatı (TL)": price * P or None,
         "Hak Kullanım Başlangıç Tarihi": f"{day:%d.%m.%Y}", "İç Kaynaklardan (%)": bonus,
         "Rüçhan Hakkı Kullandırılarak (TL)": left * rights / 100, "İç Kaynaklardan (TL)": left * bonus / 100,
-        "Sermaye Azaltımı (TL)": CAPITAL * decrease / 100,
+        "Sermaye Azaltımı (TL)": capital * decrease / 100,
     }
     company = share | {"Payın Kodu": None, "Özellik": None, "Hak Kullanım Başlangıç Tarihi": None,
-                       "Rüçhan Hakkı Kullandırılmadan (TL)": CAPITAL * restricted / 100}
+                       "Rüçhan Hakkı Kullandırılmadan (TL)": capital * restricted / 100}
     return [company, share]
 
 
@@ -145,7 +146,8 @@ def price_history(folder, code, days, start, changes, member=True):
         close = change["close"] * P if "close" in change else close
         wap = change["wap"] * P if "wap" in change else close
         old = day < date(2015, 11, 30)
-        base = change["base"] * P if "base" in change else (before_wap if old else before_close)
+        base = change.get("base", (before_wap if old else before_close) / P)
+        base = None if base is None else base * P
         opening = change["open"] * P if "open" in change else close
         volume = 7_000_000 + number
         rows.append(Day(day, opening, max(opening, close), min(opening, close), close, volume, volume * close,
@@ -180,7 +182,8 @@ def make_market(folder):
         L[1]: {"close": 5.35, "ex": "06"},                                # from the list
     })
     price_history(history, "BBBB", DAYS, 20, {
-        D[2]: {"close": 14, "base": 14},                                  # a step with no event
+        D[2]: {"close": 14, "base": 14},                                  # a step of 30% with no event
+        D[4]: {"close": 12.6, "base": 12.6},                              # one of 10% is a dividend
         E[0]: {"close": 20},                                              # and a move beyond the limit
         E[2]: {"close": 18, "base": 18},                                  # rights worth nothing, with a dividend
         E[4]: {"member": False},                                          # out of the index for a day
@@ -198,17 +201,32 @@ def make_market(folder):
     })
     price_history(history, "EEEE", DAYS, 30, {E[3]: {"close": 20, "base": 20}, Z[0]: {"ex": "06"}})  # was EOLD
     price_history(history, "YOAA", DAYS, 10, {L[2]: {"close": 9.5, "ex": "06"}})
+    price_history(history, "GGGG", DAYS, 20, {
+        D[1]: {"open": 10, "close": 10, "base": None, "ex": "06"},        # opens without a base and a limit
+        D[3]: {"open": 9, "close": 9, "base": None, "wap": 8.8},          # no base, within the limit
+        D[4]: {"close": 6, "base": 6},                                    # a step of a third with no event
+        E[3]: {"open": 10, "close": 10, "base": 10},                      # a decrease alone and a dividend
+        N[1]: {"open": 12, "close": 11, "base": 12.5},                    # a decrease alone: the opening counts
+        N[2]: {"open": 17, "close": 5.5, "base": 5.5},                    # a decrease with a bonus
+        L[1]: {"open": 12},                                               # no base, but the new form
+    })                                                                    # and on N[3] a decrease moves nothing
     price_history(history, "FFFF", FILLER + L, 10, {}, member=False)
     (history / "check.json").write_text(json.dumps({"joins": [{"old": "EOLD", "new": "EEEE"}]}))
 
+    aaaa = 800 * K  # its shares before the increase of July 2018
     events = {
-        2010: event("AAAA", D[2], bonus=100),
-        2011: event("AAAA", FILLER[0], restricted=10),                    # days before the share trades again
-        2015: event("AAAA", E[2], rights=50, price=1) + event("BBBB", E[2], rights=50, price=19)
-        + event("CCCC", E[2], rights=100, price=1, decrease=50) + event("CCCC", E[4], decrease=40)
-        + event("EOLD", E[3], bonus=50),
-        2016: event("DDDD", N[1], decrease=30, merged=30) + event("DDDD", N[3], decrease=10, merged=10),
-        2018: event("AAAA", L[3], restricted=25) + named("YOAA")
+        2010: event("AAAA", D[2], bonus=100, capital=aaaa / 1.5 / 1.1 / 2)
+        + event("GGGG", D[1], rights=100, price=1) + event("GGGG", D[3], rights=100, price=8),
+        2011: event("AAAA", FILLER[0], restricted=10, capital=aaaa / 1.5 / 1.1),  # days before it trades again
+        2015: event("AAAA", E[2], rights=50, price=1, capital=aaaa / 1.5) + event("BBBB", E[2], rights=50, price=19)
+        + event("CCCC", E[2], rights=100, price=1, decrease=50, capital=500 * K / 0.6)
+        + event("CCCC", E[4], decrease=40, capital=500 * K / 0.6)
+        + event("EOLD", E[3], bonus=50, capital=10 * K / 1.5) + event("GGGG", E[3], decrease=50),
+        2016: event("DDDD", N[1], decrease=30, merged=30, capital=200 * K / 0.9 / 0.7)
+        + event("DDDD", N[3], decrease=10, merged=10, capital=200 * K / 0.9)
+        + event("GGGG", N[1], decrease=20) + event("GGGG", N[2], decrease=50, bonus=100)
+        + event("GGGG", N[3], decrease=50),
+        2018: event("AAAA", L[3], restricted=25, capital=aaaa) + named("YOAA")
         + [{"Payın Kodu": "FFFF", "Özellik": "Eski", "Hak Kullanım Başlangıç Tarihi": "no date"}],
     }
     for year in range(2009, 2019):
@@ -216,16 +234,18 @@ def make_market(folder):
     capital_list(source, "201901")
 
     last = {"AAAA": 5.35, "CCCC": 9.95, "DDDD": 6.2, "YOAA": 9.5}
-    ratio_list(source, "201612", {"CCCC": (500 * 10.35 * P, 500 * 0.15 * P * 0.85), "AAAA": (900 * 5.7 * P, None)})
-    ratio_list(source, "201808", {"DDDD": (200 * last["DDDD"] * P, 200 * 0.1 * P * 0.85),
-                                  "AAAA": (1000 * last["AAAA"] * P, 800 * 0.9 * P * 0.85)})  # an older total
+    ratio_list(source, "201612",
+               {"CCCC": (500 * K * 10.35 * P, 500 * K * 0.15 * P * 0.85), "AAAA": (800 * K * 5.7 * P, None)})
+    ratio_list(source, "201808", {"DDDD": (200 * K * last["DDDD"] * P, 200 * K * 0.1 * P * 0.85),
+                                  "AAAA": (1000 * K * last["AAAA"] * P, 800 * K * 0.9 * P * 0.85)})  # an older total
     ratio_list(source, "201812", {
         # 800 shares until the increase of July, 1000 after it; 0.10 a share is already known.
-        "AAAA": (1000 * last["AAAA"] * P, 800 * (0.1 + 0.25) * P * 0.85),
-        "CCCC": (500 * last["CCCC"] * P, 500 * 0.4 * P * 0.85),
-        "YOAA": (100 * last["YOAA"] * P, 100 * 0.5 * P),                  # no tax
+        "AAAA": (1000 * K * last["AAAA"] * P, 800 * K * (0.1 + 0.25) * P * 0.85),
+        "CCCC": (500 * K * last["CCCC"] * P, 500 * K * 0.4 * P * 0.85),
+        "YOAA": (100 * K * last["YOAA"] * P, 100 * K * 0.5 * P),          # no tax
     })
-    newest_ratio_list(source, "201901", {"AAAA": (1000 * 535.0, None), "EEEE": (10 * 20 * P, 10 * 0.2 * P * 0.85)})
+    newest_ratio_list(source, "201901",
+                      {"AAAA": (1000 * K * 535.0, None), "EEEE": (10 * K * 20 * P, 10 * K * 0.2 * P * 0.85)})
     table_file(source, table_rows())
     return source, history
 
@@ -266,7 +286,15 @@ def test_each_ex_day_has_its_split_and_dividend_and_gives_the_theoretical_price(
     cases = [
         ("AAAA", D[2], 2.0, 0, 10),                                       # bonus
         ("AAAA", E[2], 8.5 * 1.5 / 9, 1.5, 6),                            # rights and a dividend, old form
-        ("BBBB", D[2], 1.0, 6, 14),                                       # a step with no event
+        ("BBBB", D[2], 20 / 14, 0, 14),                                   # a large step with no event
+        ("BBBB", D[4], 1.0, 1.4, 12.6),                                   # a small one
+        ("GGGG", D[1], 2.0, 0, 10),                                       # not the ratio of the list
+        ("GGGG", D[3], 20 / 18, 0, 9),                                    # the ratio of the list
+        ("GGGG", D[4], 8.8 / 6, 0, 9 * 6 / 8.8),                         # the step from the average price
+        ("GGGG", E[3], 0.5, 1, 10),                                       # a decrease that the opening shows
+        ("GGGG", N[1], 0.8, 0, 12.5),
+        ("GGGG", N[2], 2.0, 0, 5.5),                                      # with a bonus it does not count
+        ("GGGG", N[3], 1.0, 0, 5.5),                                      # own shares: the price stays
         ("BBBB", E[2], 1.0, 2, 18),                                       # rights worth nothing
         ("CCCC", E[2], 10 / 10.5, 0, 10.5),                               # decrease with rights
         ("CCCC", E[4], 1.0, 0, 10.5),                                     # decrease without rights
@@ -300,7 +328,7 @@ def test_each_ex_day_has_its_split_and_dividend_and_gives_the_theoretical_price(
 
 def test_the_folder_holds_the_shares_of_the_index_and_the_figures_of_the_day(market):
     market_data = result(market)[0]
-    assert sorted(market_data.stocks) == ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE", "YOAA"]  # FFFF never was
+    assert sorted(market_data.stocks) == ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE", "GGGG", "YOAA"]  # FFFF never was
     assert market_data.days == sorted(set(DAYS + FILLER))
     assert of(market_data.index, D[0]).tolist() == [100, 200, 101]      # the dollar rate of the next date
     assert of(market_data.index, D[4]).usd_try == 999                  # also one on a Saturday
@@ -315,17 +343,19 @@ def test_the_check_says_how_every_step_is_explained(market):
     lists = {name: [(item["code"], item["day"]) for item in items] for name, items in check["lists"].items()}
     assert lists["demergers"] == [("DDDD", N[1].isoformat())]
     assert lists["beyond_limit"] == [("BBBB", E[0].isoformat())]
-    assert lists["old_steps_without_an_event"] == [("BBBB", D[2].isoformat())]
+    assert lists["openings_without_a_base"] == [("GGGG", D[1].isoformat())]
+    assert lists["old_steps_without_an_event"] == [("BBBB", D[2].isoformat()), ("GGGG", D[4].isoformat())]
     assert lists["codes_without_an_event"] == [("CCCC", N[0].isoformat())]
     assert lists["events_without_a_row"] == [("AAAA", FILLER[0].isoformat())]
     assert lists["dividends_missing"] == [("CCCC", Z[1].isoformat())]
     assert lists["dividends_in_equal_parts"] == [("CCCC", L[1].isoformat()), ("CCCC", L[3].isoformat())]
     assert lists["share_counts_differ"] == [("AAAA", FILLER[0].isoformat()), ("AAAA", L[3].isoformat())]
     assert lists["base_differs"] == [("AAAA", E[2].isoformat()), ("BBBB", E[2].isoformat()),
-                                     ("CCCC", N[3].isoformat())]
+                                     ("GGGG", E[3].isoformat()), ("CCCC", N[3].isoformat())]
     assert lists["shares_without_a_trade_name"] == []
-    assert check["years"]["2015"] == {"dividends": {"prices": 2},
-                                      "splits": {"bonus": 1, "decrease+rights": 1, "rights": 1,
+    assert check["years"]["2010"]["splits"] == {"bonus": 1, "opening": 1, "rights": 1, "step": 2}
+    assert check["years"]["2015"] == {"dividends": {"prices": 3},
+                                      "splits": {"bonus": 1, "decrease": 1, "decrease+rights": 1, "rights": 1,
                                                  "rights worth nothing": 1}}
     assert check["years"]["2018"]["dividends"] == {"equal parts": 2, "list": 3, "prices": 1}
     assert check["counts"]["base_agrees"] > 0
@@ -360,7 +390,7 @@ def test_the_same_input_gives_the_same_bytes_and_no_price_reaches_the_check(mark
     (True, 100.0, 99.99, False, 0.01),
 ])
 def test_when_a_base_below_the_last_price_is_a_dividend(new_form, close, base, event_that_day, amount):
-    nothing = bist_lists.Event("AAAA", N[1], 0.0, False, 0.0, 0.0, 0.0, 1.0, 1.0, False)  # changes no share count
+    nothing = bist_lists.Event("AAAA", N[1], 0.0, False, 0.0, 0.0, 0.0, 1.0, 1.0, False, CAPITAL)  # changes nothing
     before = Day(N[0], close, close, close, close, 1, 1.0, True, False if new_form else None, "", None, close,
                  False, None)
     row = before._replace(day=N[1], ex_codes="06" if new_form else "", base=base, wap=None)
@@ -377,15 +407,25 @@ def test_the_tax_withheld_from_a_dividend(year, name, rate):
     assert prepare.tax_rate(year, name) == rate
 
 
+def test_a_list_of_ratios_is_compared_with_the_capital_before_a_later_increase():
+    doubled = bist_lists.Event("AAAA", N[1], 0.0, False, 0.0, 0.0, 1.0, 2.0, 2.0, False, 2_000_000.0)
+    ratios = {(2015, 12): {"AAAA": bist_lists.Ratio(5.0 * 1_000_000 / 1000, 1.0)}}  # 1 000 000 shares then
+    lists = bist_lists.Lists({"AAAA": [doubled]}, {}, ratios, set(), {})
+    prepare.check_units(lists, {"AAAA": (["2015-12-31"], ["5.0"])})
+    with pytest.raises(BistFileError, match="2015-12: market value / close is 0.0005 times"):
+        prepare.check_units(lists._replace(events={"AAAA": [doubled._replace(shares=1.0)]}),
+                            {"AAAA": (["2015-12-31"], ["5.0"])})
+
+
 # Reading the lists.
 
-def test_older_sheets_two_rows_of_one_day_amounts_for_the_bonus_and_no_column_for_demergers(tmp_path):
+def test_older_sheets_two_rows_of_one_day_an_empty_percentage_and_no_column_for_demergers(tmp_path):
     header = ["KOD", "HİSSE", "ÖNCSER", "BDL", "BDLY", "RHKDAN", "BIRDEV", "İÇK", "İÇKY", "ITEM", "ITEMY",
               "SERAZALTIM", "SERAZALTIMY", "RHKTB", "RHKF"]
 
     def row(code, previous, day, rights=0.0, cut=0.0, bonus=0.0, price=0.0):
-        return [code, "MADE UP", previous, previous * rights / 100, rights, 0.0, 0.0, bonus * previous / 100, 0.0, 0.0,
-                0.0, previous * cut / 100, cut, day, price]
+        return [code, "MADE UP", previous, previous * rights / 100, rights, 0.0, 0.0, bonus * previous / 100, None,
+                0.0, 0.0, previous * cut / 100, cut, day, price]
 
     sheet = [["SERMAYE"], header,
              row("AAAA2", 1000.0, date(2010, 3, 3), cut=80),
@@ -400,8 +440,30 @@ def test_older_sheets_two_rows_of_one_day_amounts_for_the_bonus_and_no_column_fo
     assert (both.decrease, both.rights, both.price, both.demerger) == (0.8, 1.0, P, False)
     assert both.shares == pytest.approx(0.4) and len(events["AAAA"]) == 1
     assert events["BBBB"][0].bonus == pytest.approx(0.3)
+    assert events["BBBB"][0].capital == pytest.approx(1000 * 1000.0 * 1.3)  # these sheets count in thousand TL
     alone = events["CCCC"][0]
-    assert alone.demerger and alone.decrease == 0.4 and alone.day == date(2010, 3, 5)
+    assert not alone.demerger and alone.decrease == 0.4 and alone.day == date(2010, 3, 5)
+
+
+def test_a_percentage_that_is_left_empty_comes_from_the_amount(tmp_path):
+    plain = event("AAAA", date(2014, 5, 5), rights=100, price=1, bonus=20, decrease=50)
+    empty = event("BBBB", date(2014, 5, 5), rights=100, price=1, bonus=20, decrease=50)
+    for row in empty:
+        row["Sermaye Azaltımı (%)"] = row["Rüçhan Hakkı Kullandırılarak (%)"] = row["İç Kaynaklardan (%)"] = None
+    # A decrease of more than the capital: the new shares are measured against the capital before.
+    whole = event("CCCC", date(2014, 5, 5), decrease=150)[1] | {
+        "İç Kaynaklardan (%)": None, "İç Kaynaklardan (TL)": 2 * CAPITAL}
+    taken = event("DDDD", date(2014, 5, 5))[1] | {
+        "Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (%)": None,
+        "Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (TL)": CAPITAL / 4}
+    capital_list(tmp_path, "201412", plain + empty + [whole, taken])
+    events = bist_lists.read_lists(tmp_path, lambda code: code).events
+    for code in ("AAAA", "BBBB"):
+        found = events[code][0]
+        assert (found.decrease, found.rights, found.bonus) == pytest.approx((0.5, 1.0, 0.2)), code
+        assert found.capital == pytest.approx(CAPITAL * 0.5 * 2.2), code
+    assert (events["CCCC"][0].decrease, events["CCCC"][0].bonus) == pytest.approx((1.5, 2.0))
+    assert events["DDDD"][0].demerger and events["DDDD"][0].shares == pytest.approx(0.75)
 
 
 def test_a_later_list_counts_and_headers_are_found_in_any_case_and_place(tmp_path):
@@ -435,7 +497,7 @@ def test_a_later_list_counts_and_headers_are_found_in_any_case_and_place(tmp_pat
     (lambda c: table_file(c, table_rows()[:-1]), "no dollar rate after 2019-01-08"),
     (lambda c: table_file(c, table_rows() + table_rows()[:1]), "an unknown date or number, or a day twice"),
     (lambda c: table_file(c, table_rows() + [(date(2019, 2, 1), "secret", 1, 1)]), "an unknown date or number"),
-    (lambda c: ratio_list(c, "201812", {"AAAA": (1000 * 535.0, 10_000_000_000.0)}),
+    (lambda c: ratio_list(c, "201812", {"AAAA": (1000 * K * 535.0, 10_000_000_000.0)}),
      "AAAA 2018-07-03: a dividend that is not below the last close"),
     (lambda c: capital_list(c, "201512", [event("AAAA", E[2])[1] | {"Önceki Sermaye (TL)": 0}]),
      "row 5: Önceki Sermaye (TL) is missing or less than what is taken from it"),
@@ -447,6 +509,9 @@ def test_a_later_list_counts_and_headers_are_found_in_any_case_and_place(tmp_pat
      "row 6: a second, different event of AAAA on 2015-03-04"),
     (lambda c: ratio_list(c, "201812", {"AAAA": (1000.0, 2000.0), "AAAA.E": (1000.0, 3000.0)}),
      "a second row for AAAA"),
+    (lambda c: ratio_list(c, "201812", {"AAAA": (10_000 * K * 535.0, 1000.0)}),
+     "ratios of 2018-12: market value / close is 0.01 times the capital, neither TRY nor thousand TRY"),
+    (lambda c: ratio_list(c, "201812", {"YOAA": (1000.0, 2000.0)}), "2018-12: no code to compare the unit"),
     (lambda c: (c / bist_lists.TABLE_NAME).unlink(), "EVDS_BIST100_USDTRY.csv: not in the folder"),
     (lambda c: (c / bist_lists.TABLE_NAME).write_text("Tarih;TP_MK_F_BILESIK;TP_MK_G_BILESIK\n"),
      "the header lacks TP_DK_USD_A_YTL"),

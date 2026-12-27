@@ -33,31 +33,41 @@ _NO_FIGURE = ("vy", "-", "---")  # the exchange writes VY ("veri yok") where it 
 
 
 class _Layout(NamedTuple):
-    """The columns of a list of capital increases, by the names in its header."""
+    """The columns of a list of capital increases, by the names in its header. A part of an event is
+    a pair: its percentage and its amount."""
 
     code: str
     title: Optional[str]  # the trade name; the old sheets have a short name only
     previous: str  # the capital before
-    decrease: str  # %
-    merged: Optional[str]  # % taken by a merger, an acquisition or a demerger
-    rights: str  # %
+    decrease: tuple
+    merged: Optional[tuple]  # what a merger, an acquisition or a demerger takes
+    rights: tuple
     price: str  # of a right; the first of two columns of this name
     day: str  # the ex-day
-    bonus: tuple  # internal resources and stock dividend: % from 2014 on, amounts before
-    added: tuple  # what a row adds to the capital, in the unit of ``previous``
-    taken: tuple  # and what it takes from it
+    bonus: tuple  # pairs: from internal resources and as a stock dividend
+    added: tuple  # the amounts that a row adds to the capital
+    unit: float  # TL in one unit of the amounts
+
+    @property
+    def taken(self) -> tuple:
+        """The amounts that a row takes from the capital."""
+        return tuple(pair[1] for pair in (self.decrease, self.merged) if pair)
 
 
-_WORDS = _Layout(  # 2014 on; TL
-    "Payın Kodu", "Ticaret Ünvanı", "Önceki Sermaye (TL)", "Sermaye Azaltımı (%)",
-    "Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (%)", "Rüçhan Hakkı Kullandırılarak (%)",
-    "Pay Satış Fiyatı (TL)", "Hak Kullanım Başlangıç Tarihi", ("İç Kaynaklardan (%)", "Kar Payından (%)"),
+_WORDS = _Layout(  # 2014 on
+    "Payın Kodu", "Ticaret Ünvanı", "Önceki Sermaye (TL)",
+    ("Sermaye Azaltımı (%)", "Sermaye Azaltımı (TL)"),
+    ("Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (%)",
+     "Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (TL)"),
+    ("Rüçhan Hakkı Kullandırılarak (%)", "Rüçhan Hakkı Kullandırılarak (TL)"),
+    "Pay Satış Fiyatı (TL)", "Hak Kullanım Başlangıç Tarihi",
+    (("İç Kaynaklardan (%)", "İç Kaynaklardan (TL)"), ("Kar Payından (%)", "Kar Payından (TL)")),
     ("Rüçhan Hakkı Kullandırılarak (TL)", "Rüçhan Hakkı Kullandırılmadan (TL)", "Birleşme ve Devralma (TL)",
      "İç Kaynaklardan (TL)", "Kar Payından (TL)"),
-    ("Sermaye Azaltımı (TL)", "Birleşme, Devralma ve Bölünme Nedeniyle Sermaye Azaltımı (TL)"))
-_SHORT = _Layout(  # 2009, a row of short names; thousand TL, which leaves every ratio as it is
-    "KOD", None, "ÖNCSER", "SERAZALTIMY", None, "BDLY", "RHKF", "RHKTB", ("İÇK", "ITEM"),
-    ("BDL", "DİĞER", "İÇK", "ITEM"), ("SERAZALTIM",))
+    1.0)
+_SHORT = _Layout(  # 2009, a row of short names; thousand TL
+    "KOD", None, "ÖNCSER", ("SERAZALTIMY", "SERAZALTIM"), None, ("BDLY", "BDL"), "RHKF", "RHKTB",
+    (("İÇKY", "İÇK"), ("ITEMY", "ITEM")), ("BDL", "DİĞER", "İÇK", "ITEM"), 1000.0)
 _LAYOUTS = (_WORDS, _SHORT, _SHORT._replace(added=("BDL", "RHKDAN", "BIRDEV", "İÇK", "ITEM")))  # 2010 to 2013
 _SERIES = "Özellik"
 _VALUE, _DIVIDEND, _SHARE_CODE = "PİYASA DEĞERİ", "NAKİT NET TEMETTÜ", "PAY KODU"
@@ -81,6 +91,7 @@ class Event(NamedTuple):
     shares: float  # shares of the whole company after, per share before
     own_shares: float  # the same from the row of the listed share alone
     company: bool  # ``shares`` is from the company's own row of the event
+    capital: float  # of the company after the event, in TL
 
 
 class Ratio(NamedTuple):
@@ -189,6 +200,25 @@ def _date(cell) -> Optional[date]:
         return None
 
 
+def _names(part) -> tuple:
+    """The column names in a layout or in one of its fields."""
+    if isinstance(part, str):
+        return (part,)
+    return tuple(name for inner in part for name in _names(inner)) if isinstance(part, tuple) else ()
+
+
+def _part(row: list, at: dict, pair: Optional[tuple], base: float, label: str) -> float:
+    """One part of an event as a share of *base*: its percentage, or where that is empty its amount
+    divided by *base*."""
+    if pair is None:
+        return 0.0
+    percent, amount = pair
+    if _text(row[at[percent]]):
+        return _number(row[at[percent]], label, percent) / 100
+    added = _number(row[at[amount]], label, amount)
+    return added / base if added and base > 0 else 0.0  # no base: ``_shares`` refuses the row
+
+
 def _shares(row: list, at: dict, layout: _Layout, label: str) -> float:
     """The shares after the event of *row*, per share before, from its amounts of capital."""
     previous = _number(row[at[layout.previous]], label, layout.previous)
@@ -218,12 +248,10 @@ def _capital(rows: list[list], label: str, wanted: Callable[[str], bool] = lambd
 
     In the lists from 2014 a company's row of an event, which has no code, stands before the rows of
     its share groups. A row without an ex-day is no event: the increase has not happened. The older
-    sheets write a further event of a code with a number after it, and have no column for demergers,
-    which they put into the decrease.
+    sheets write a further event of a code with a number after it, and have no column for what a
+    merger or a demerger takes.
     """
-    choices = tuple(tuple(name for part in layout for name in ((part,) if isinstance(part, str) else part or ()))
-                    for layout in _LAYOUTS)
-    header, at, choice = _header(rows, choices, label)
+    header, at, choice = _header(rows, tuple(_names(layout) for layout in _LAYOUTS), label)
     layout = _LAYOUTS[choice]
     series = next((i for i, cell in enumerate(rows[header]) if isinstance(cell, str) and key(cell) == key(_SERIES)),
                   None)
@@ -254,24 +282,25 @@ def _capital(rows: list[list], label: str, wanted: Callable[[str], bool] = lambd
         day = _date(row[at[layout.day]])
         if day is None:
             raise BistFileError(f"{where}: {layout.day} is not a date")
-        decrease, merged, rights, price = (
-            _number(row[at[name]], where, name) if name else 0.0
-            for name in (layout.decrease, layout.merged, layout.rights, layout.price))
+        previous = _number(row[at[layout.previous]], where, layout.previous)
+        taken = sum(_number(row[at[name]], where, name) for name in layout.taken)
+        left = previous - taken if taken < previous else previous  # what new shares are measured against
+        decrease = _part(row, at, layout.decrease, previous, where)
+        merged = _part(row, at, layout.merged, previous, where)
+        rights = _part(row, at, layout.rights, left, where)
+        bonus = sum(_part(row, at, pair, left, where) for pair in layout.bonus)
+        price = _number(row[at[layout.price]], where, layout.price)
         if rights and not price:
             raise BistFileError(f"{where}: rights without {layout.price}")
-        if rights and not decrease < 100:
-            raise BistFileError(f"{where}: {layout.decrease} takes all of the capital")
-        own = _shares(row, at, layout, where)
-        bonus = sum(_number(row[at[name]], where, name) for name in layout.bonus)
-        if layout.title is None:  # the older sheets leave some percentages empty, so the amounts count
-            before, cut = (sum(_number(row[at[name]], where, name) for name in names)
-                           for names in ((layout.previous,), layout.taken))
-            bonus *= 100 / (before - cut if cut < before else before)
+        if rights and not decrease < 1:
+            raise BistFileError(f"{where}: {layout.decrease[0]} takes all of the capital")
+        own = _shares(row, at, layout, where)  # refuses a row without the capital before
         of_company = company is not None and company[0] == title
-        whole = _shares(company[1], at, layout, company[2]) if of_company else own
-        demerger = merged > 0 or (layout.merged is None and decrease > 0 and not rights)
-        event = Event(code, day, decrease / 100, demerger, rights / 100, price, bonus / 100, whole, own, of_company)
-        events.append((where, event, _number(row[at[layout.previous]], where, layout.previous)))
+        source, place = (company[1], company[2]) if of_company else (row, where)
+        whole = _shares(source, at, layout, place)
+        capital = _number(source[at[layout.previous]], place, layout.previous) * whole * layout.unit
+        event = Event(code, day, decrease, merged > 0, rights, price, bonus, whole, own, of_company, capital)
+        events.append((where, event, previous))
     days = {}
     for item in events:
         days.setdefault((item[1].code, item[1].day), []).append(item)

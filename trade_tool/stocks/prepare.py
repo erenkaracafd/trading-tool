@@ -26,6 +26,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
+from statistics import median
 from typing import Optional
 
 import pandas as pd
@@ -45,11 +46,12 @@ UNCHANGED = 0.001  # the new form: a base this close to its value without a divi
 ROW_DAYS = 10  # an event without a row of the share within this many trading days is listed
 LARGE_STEP = 0.2
 NEAR = 0.01  # a base this close to the theoretical price agrees with it
+UNIT_GAP = 0.05  # market values this close to the capital, in TRY or thousand TRY, are in that unit
 _COLUMNS = "day,open,high,low,close,volume,value,bist100,bist30,ex_codes,base,wap,open_marked"
 _LISTS = (
     "dividends_missing", "dividends_in_equal_parts", "beyond_limit", "base_differs", "events_without_a_row",
-    "codes_without_an_event", "old_steps_without_an_event", "demergers", "share_counts_differ",
-    "shares_without_a_trade_name",
+    "codes_without_an_event", "openings_without_a_base", "old_steps_without_an_event", "demergers",
+    "share_counts_differ", "shares_without_a_trade_name",
 )
 
 
@@ -77,20 +79,46 @@ def adjustment(events: list, value: float) -> tuple[float, float, list[str]]:
     """``(k, m, kinds)`` of the events of one day for a share worth *value* after its dividend: the
     theoretical price of the exchange is ``(value + k) / m``.
 
-    Rights that cost no less than a share without them are worth nothing, and a decrease counts only
-    on a day with a rights issue.
+    Rights that cost no less than a share without them are worth nothing. The decreases of *events*
+    are those that count (``_counted``).
     """
     k, m, kinds = 0.0, 1.0, []
     for event in events:
-        decrease = event.decrease if event.rights else 0.0
-        rights = event.rights
-        if rights and event.price >= (value + k) / m / ((1 - decrease) * (1 + event.bonus)):
+        rights, left = event.rights, 1 - event.decrease
+        if rights and event.price >= (value + k) / m / (left * (1 + event.bonus)):
             rights = 0.0
             kinds.append("rights worth nothing")
-        k += (1 - decrease) * rights * event.price * m
-        m *= (1 - decrease) * (1 + rights + event.bonus)
-        kinds += [name for name, size in (("bonus", event.bonus), ("rights", rights), ("decrease", decrease)) if size]
+        k += left * rights * event.price * m
+        m *= left * (1 + rights + event.bonus)
+        sizes = (("bonus", event.bonus), ("rights", rights), ("decrease", event.decrease))
+        kinds += [name for name, size in sizes if size]
     return k, m, kinds
+
+
+def _counted(before: Day, row: Day, events: list) -> list:
+    """The events of a row with the decreases that count. A decrease counts with a rights issue. Alone,
+    without rights and without a bonus, it counts only when the opening is nearer to the last close
+    / (1 - a) than to the last close: cancelled own shares leave the price where it is, a decrease
+    that covers losses raises it. With a bonus and no rights it does not count."""
+    if any(event.rights for event in events):
+        return events
+    left = math.prod(1 - event.decrease for event in events)
+    shown = left > 0 and abs(row.open - before.close / left) < abs(row.open - before.close)
+    if shown and not any(event.bonus for event in events):
+        return events
+    return [event._replace(decrease=0.0) for event in events]
+
+
+def _reopened(before: Day, row: Day) -> bool:
+    """A row of the old form without a base that opens beyond the price limit: trading that starts
+    again without one, or a demerger."""
+    return row.bist30 is None and row.base is None and not _within_limit(row.open / before.close, row.day)
+
+
+def _bare_step(before: Day, row: Day, events: list) -> bool:
+    """A step of more than 20% in the old form on a day without an event: no dividend."""
+    return (not events and row.bist30 is None and row.base is not None
+            and abs(row.base / _base_of(before, row) - 1) > LARGE_STEP)
 
 
 def _base_of(before: Day, row: Day) -> float:
@@ -177,11 +205,38 @@ def _ratio_of(code: str, year: int, lists: bist_lists.Lists, closes: dict) -> Op
         return None
     ratio, month = lists.ratios[months[-1]][code], months[-1][1]
     end = date(year, month, calendar.monthrange(year, month)[1])
-    days, prices = closes[code]
-    i = bisect_right(days, end.isoformat()) - 1
-    if i < 0 or not ratio.value or not ratio.dividend:
+    price = _price_at(closes, code, end)
+    if not price or not ratio.value or not ratio.dividend:
         return None
-    return end, ratio.value / float(prices[i]), ratio.dividend
+    return end, ratio.value / price, ratio.dividend
+
+
+def _price_at(closes: dict, code: str, day: date) -> Optional[float]:
+    """The last close of *code* on or before *day*."""
+    days, prices = closes.get(code, ((), ()))
+    i = bisect_right(days, day.isoformat()) - 1
+    return float(prices[i]) if i >= 0 else None
+
+
+def check_units(lists: bist_lists.Lists, closes: dict) -> None:
+    """Refuse a list of valuation ratios whose market values are in neither TRY nor thousand TRY. A
+    market value divided by the close is a capital, as a share is 1 TRY of it: it is compared with
+    the capital of the lists of capital increases, in the middle of all codes that have both."""
+    for (year, month), ratios in sorted(lists.ratios.items()):
+        end = date(year, month, calendar.monthrange(year, month)[1])
+        found = []
+        for code, ratio in ratios.items():
+            price, events = _price_at(closes, code, end), lists.events.get(code)
+            if price and events and ratio.value:
+                done = [event.capital for event in events if event.day <= end]
+                found.append(ratio.value / price / (done[-1] if done else events[0].capital / events[0].shares))
+        name = f"the valuation ratios of {year}-{month:02}"
+        if not found:
+            raise BistFileError(f"{name}: no code to compare the unit of the market value with")
+        middle = median(found)
+        if not any(abs(middle / unit - 1) <= UNIT_GAP for unit in (1.0, 0.001)):
+            raise BistFileError(f"{name}: market value / close is {middle:.3g} times the capital, "
+                                "neither TRY nor thousand TRY")
 
 
 def _name_of(code: str, year: int, names: dict) -> str:
@@ -226,11 +281,14 @@ def _from_lists(code, rows, dividend, source, wanted, lists, closes, report) -> 
 
 def share_rows(code: str, rows: list[Day], days: list[date], lists, closes: dict, report: _Report) -> pd.DataFrame:
     """The rows of one share with ``split`` and ``dividend``, and what the check says about them."""
-    here = _assign(code, rows, lists.events.get(code, []), days, report)
+    here = {i: _counted(rows[i - 1], rows[i], events)
+            for i, events in _assign(code, rows, lists.events.get(code, []), days, report).items()}
     split, dividend, source = [1.0] * len(rows), [0.0] * len(rows), [""] * len(rows)
     wanted = defaultdict(list)
     for i in range(1, len(rows)):
         before, row, events = rows[i - 1], rows[i], here.get(i, [])
+        if _reopened(before, row) or _bare_step(before, row, events):
+            continue  # no dividend: the opening or the step gives the split
         if _by_list(row):
             wanted[row.day.year].append(i)
         elif row.day <= PRICES_TO and row.base is not None and (row.bist30 is None or "06" in row.ex_codes):
@@ -245,13 +303,19 @@ def share_rows(code: str, rows: list[Day], days: list[date], lists, closes: dict
 
     for i in range(1, len(rows)):
         before, row, events = rows[i - 1], rows[i], here.get(i, [])
-        kinds, demerger = [], _demerged(before, row, events)
+        kinds = []
         value = before.close - dividend[i]
         if not value > 0:
             raise BistFileError(f"{code} {row.day}: a dividend that is not below the last close")
-        if demerger:
+        if _reopened(before, row):
+            split[i], kinds = value / row.open, ["opening"]
+            report.add("openings_without_a_base", code, row.day, split=round(split[i], 4), listed=bool(events))
+        elif _demerged(before, row, events):
             split[i], kinds = value / row.open, ["demerger"]
             report.add("demergers", code, row.day, split=round(split[i], 4))
+        elif _bare_step(before, row, events):
+            split[i], kinds = _base_of(before, row) / row.base, ["step"]
+            report.add("old_steps_without_an_event", code, row.day, split=round(split[i], 4))
         elif events:
             k, m, kinds = adjustment(events, value)
             split[i] = value * m / (value + k)
@@ -290,11 +354,7 @@ def _check_row(code, before, row, events, split, dividend, source, report: _Repo
             report.counts["base_agrees"] += 1
         else:
             report.add("base_differs", code, row.day, gap=round(gap, 4), dividend_from_price=source == "prices")
-    if events:
-        return
-    if row.bist30 is None and row.base is not None and abs(row.base / last - 1) > LARGE_STEP:
-        report.add("old_steps_without_an_event", code, row.day, step=round(row.base / last - 1, 4))
-    if "01" in row.ex_codes or "03" in row.ex_codes:
+    if not events and ("01" in row.ex_codes or "03" in row.ex_codes):
         report.add("codes_without_an_event", code, row.day, codes=row.ex_codes)
 
 
@@ -362,8 +422,10 @@ def prepare(source: Path, history: Path, target: Path) -> dict:
     source, history = Path(source), Path(history)
     shares, closes, days, files = read_histories(history)
     lists = bist_lists.read_lists(source, bist_lists.read_joins(history), set(shares))
+    check_units(lists, closes)
     table = bist_lists.read_table(source / bist_lists.TABLE_NAME)
-    needed = {row.day.year for rows in shares.values() for row in rows[1:] if _by_list(row)}
+    needed = {row.day.year for rows in shares.values() for before, row in zip(rows, rows[1:])
+              if _by_list(row) and not _reopened(before, row)}
     if missing := missing_lists(lists, days[-1], needed):
         raise BistFileError(f"missing lists: {', '.join(missing)}")
 
