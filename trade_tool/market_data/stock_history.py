@@ -196,7 +196,7 @@ def _kind(row: Optional[Row], usual: Optional[float]) -> str:
         return "impossible"
     if not row.volume > 0:
         return "no volume" if _moves(row) else "no data"
-    if _moves(row) and usual is not None and row.volume < THIN_SHARE * usual:
+    if usual is not None and row.volume < THIN_SHARE * usual:
         return "thin"
     return "normal"
 

@@ -108,7 +108,7 @@ def test_every_weekday_gets_its_kind(tmp_path):
     bars[D("2024-01-19")] = bar(volume=0)
     bars[D("2024-01-22")] = bar(volume=50)
     bars[D("2024-01-20")] = bar(volume=0)  # a Saturday without volume is no contradiction
-    bars[D("2024-01-23")] = flat(10)  # little volume, but the price did not move
+    bars[D("2024-01-23")] = flat(10)  # one single price does not save little volume
     bars[D("2024-01-24")] = bar(low=100.5)  # the close is below its low
 
     result = stock(tmp_path, bars, now=morning_after("2024-02-16"))
@@ -116,12 +116,12 @@ def test_every_weekday_gets_its_kind(tmp_path):
     assert result["days"] == {
         "2024-01-10": "no data", "2024-01-11": "no data", "2024-01-15": "impossible",
         "2024-01-16": "impossible", "2024-01-17": "impossible", "2024-01-18": "thin",
-        "2024-01-19": "no volume", "2024-01-24": "impossible",
+        "2024-01-19": "no volume", "2024-01-23": "thin", "2024-01-24": "impossible",
     }
     trading = len(days("2024-01-02", "2024-02-16"))
     assert result["trading_days"] == trading
-    assert result["counts"] == {"closed": 1, "no data": 2, "impossible": 4, "thin": 1,
-                                "doubtful": 0, "no volume": 1, "normal": trading - 8}
+    assert result["counts"] == {"closed": 1, "no data": 2, "impossible": 4, "thin": 2,
+                                "doubtful": 0, "no volume": 1, "normal": trading - 9}
     assert result["longest_unusable_run"] == 4  # the no-volume day after them is used
     assert result["contradictions"] == ["2024-01-01", "2024-01-13"]
     assert "- AAA: 2024-01-01, 2024-01-13" in (tmp_path / "data_check.md").read_text(encoding="utf-8")
