@@ -1,9 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `fc78f3d` (merged 2026-12-27; the news record of M6-1).
-**Evidence used:** current code and tests, merged history through PR #225, GitHub issues #223 to
-#227 and the GitHub run of `main` at `fc78f3d`.
+**Reviewed merged base:** `main` at `63d148a` (merged 2026-12-27; the engine and the rules of the BIST
+strategy).
+**Evidence used:** current code and tests, merged history through PR #234, GitHub issues #224 to
+#235 and the GitHub run of `main` at `63d148a`.
 
 | Area | State |
 |------|-------|
@@ -13,14 +14,13 @@
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
-| BIST strategy | Decided on 2026-12-27 (DEC-8 of the plan); engine (#226) and rules (#227) in work; judged later on the official files of the exchange (DEC-15) |
-| News (Gate C) | Normalized record, provider contract and offline fake (#223); no source chosen (DEC-9), study in #224 |
-| ML research R0 | Plan written (#148); R1 waits for the official files and the maintainer's yes |
+| BIST strategy | Decided on 2026-12-27 (DEC-8 of the plan); engine (#226) and rules (#227) merged; the official files are being read (#231) and the judgement is being written (#235). No version has run on real prices |
+| News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
+| ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the engine and the rules of the BIST strategy, then the import and check of the
-official files, then the judgement (M5-7). M3, the paper run, waits for a strategy that has
-passed its replay.
+**Next step:** read and check the official files (M5-9), then the official run of the BIST versions
+(M5-7). M3, the paper run, waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -28,9 +28,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `fc78f3d`
-  ([GitHub run 52094749120](https://github.com/erenkaracafd/trading-tool/actions/runs/52094749120)):
-  **3,047 passed**.
+- Full suite on `main` at `63d148a`
+  ([GitHub run 52105666728](https://github.com/erenkaracafd/trading-tool/actions/runs/52105666728)):
+  **3,192 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -443,6 +443,18 @@ signal that is tried again on the same candle is asked about again.
   dividends in the prices; three level changes may be read as doubtful days.
 - Nothing in the app reads the stored candles. The BIST strategy is judged on the official files of
   the exchange instead (DEC-15).
+
+## M5-4 to M5-6: engine and rules of the BIST strategy (#226, #227)
+
+- `trade_tool/stocks/` holds the daily stock strategy of DEC-8. `engine.py` turns the decisions of
+  a close into the trades of a separate TRY account: purchases at the next opening, stops, gaps,
+  the lower price limit, dividends, capital increases, costs, whole shares. `rules.py` holds B1 to
+  B6 as data, and `signals.py` says for each close which stocks they buy and sell, from nothing
+  later than that close.
+- Both were compared with separate programs of the planning chat on made-up markets, without a
+  difference.
+- Nothing in the app uses the package, and no rule has run on real prices. The first run belongs to
+  M5-7.
 
 ## M6-1: news record and provider contract (#223)
 
