@@ -31,9 +31,9 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `market_data/`: provider contract, routing service, composition (`bootstrap.py`), validation, freshness, sessions; adapters in `providers/`; two live smoke-test modules.
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
-  - `ai/`: Phase 3A offline foundation (schemas, provider contract, mock); not imported by the app.
+  - `ai/`: Phase 3A offline parts (schemas, provider contract, mock, shadow service, audit store); not imported by the app.
 - `tests/`: flat pytest suite with `conftest.py`.
-- `docs/`: Gate A live-validation guide and evidence.
+- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
 - `.agents/`, `.codex/`, `tools/automation/`: Codex skills/agents and the old orchestrator; that automation is no longer used.
 
@@ -41,10 +41,10 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 - Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt`.
 - Dashboard: `.venv\Scripts\python.exe -m streamlit run app.py`.
-- CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`.
+- CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`. `--equity-provider yahoo` lets `--equity-analyze`, `--equity-watchlist-scan` and `--unified-daily-scan` analyse BIST (XIST) stocks without a key.
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive). It copies the ledger to `trades.<UTC time>.archive.json` first.
 - Candle history for the replay (network, public Binance data): `.venv\Scripts\python.exe -m trade_tool.market_data.history --from 2020-10-01 --timeframe 1h` (or `4h`). Writes `storage/history/` (gitignored) under the current directory; a later run adds only missing candles.
-- Replay report (offline, reads `storage/history/`): `.venv\Scripts\python.exe -m trade_tool.replay --from 2021-01-01 --to 2024-12-31`. Prints a summary and writes Markdown and JSON to `storage/replay/` (gitignored). `--evidence` runs both periods of DEC-1 and is for the official run of M1-8 (#162): the period from 2025 on is used once. `--round-1` runs V1 to V4 of DEC-1 and, at most once, the best of them on the period from 2025 on; it needs the 1H and the 4H history and is for the official run of round 1 (M2-2): no version runs on real candles before it. `--round-2` runs V5 and V6 (V4 with limit orders for the entry) on 2021 to 2024 and then, at most once, each that meets all limits there on the period from 2025 on; it needs the 4H history and the minutes below and is for the official run of round 2 (M2-3): V5 and V6 do not run on real candles before it.
+- Replay report (offline, reads `storage/history/`): `.venv\Scripts\python.exe -m trade_tool.replay --from 2021-01-01 --to 2024-12-31`. Prints a summary and writes Markdown and JSON to `storage/replay/` (gitignored). `--evidence`, `--round-1` and `--round-2` repeat the official runs of M1-8, M2-2 and M2-3; their results are in `docs/CRYPTO_1H_REPLAY_EVIDENCE.md` and `docs/CRYPTO_STRATEGY_ROUNDS.md`. The rounds also need the 4H history, and round 2 the minutes below. A new set of rules never runs on real candles before its own issue.
 - Minutes after each signal, for round 2 (network, public Binance data): `.venv\Scripts\python.exe -m trade_tool.replay.entry_minutes`. Reads the stored 4H history and writes `storage/history/entry_minutes_15m.csv`; a later run adds only the missing windows.
 - Tests: `.venv\Scripts\python.exe -m pytest -q` (full suite); focused: append `tests/<file>.py`.
 - GitHub runs the full suite on every pull request to `main` and every push to `main` (`.github/workflows/tests.yml`). Which runs count as evidence: the testing policy in `AGENTS.md`.
@@ -53,7 +53,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 ## Secrets and environment
 
-- `TWELVE_DATA_API_KEY`: needed for the app's equity features; Yahoo is selected only explicitly (by its smoke test). `CRYPTOPANIC_API_TOKEN`: optional news headlines.
+- `TWELVE_DATA_API_KEY`: needed for the app's equity features, except BIST analysis on the command line with `--equity-provider yahoo`; Yahoo is selected only explicitly (by that option or its smoke test). `CRYPTOPANIC_API_TOKEN`: optional news headlines.
 - `TRADE_TOOL_STATE_DIR` (optional, not a secret): the folder of a paper run, where the CLI and the dashboard keep `trades.json`, its lock file and `decision_audit.jsonl`. The folder has to exist, the app does not create it; not set or empty, these stay where they were before.
 - Code reads process environment variables only; nothing loads `.env`. Never commit secrets (`.env`, `.streamlit/secrets.toml` are gitignored).
 
