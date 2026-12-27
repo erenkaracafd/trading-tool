@@ -4,7 +4,7 @@
 **Base:** `main` at `f1f17c1`
 **Status:** in force since 2026-12-25 (PR #152). M0, M1 and the rounds of M2 are finished, and the
 crypto strategy is retired; round 1 of the BIST versions retired that strategy too. DEC-1 to
-DEC-4, DEC-8, DEC-14 and DEC-15 are decided; the others wait until they are needed
+DEC-4, DEC-8 and DEC-14 to DEC-16 are decided; the others wait until they are needed
 ([section 4](#4-decisions-the-maintainer-makes))
 
 This file puts the work after 2026-12-25 in order and cuts it into issues that one
@@ -102,7 +102,7 @@ R  ML research: any time after M1-2, never blocks the rest
 app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
 for a strategy that has passed its replay. The official test of the BIST strategy ran on
 2026-12-27: round 1 ended with RETIRE ([evidence](docs/BIST_STRATEGY_TEST.md)). The last exam was
-not opened. The next step is a decision of the maintainer (DEC-16).
+not opened. DEC-16 allows one last try with the idle money in dollars (M5-10).
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -168,15 +168,17 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 33 | M5-6 | BIST rules B1 to B6 and the daily choice of stocks ([#227](https://github.com/erenkaracafd/trading-tool/issues/227)) | M | high | M5-3 | Done ([PR #232](https://github.com/erenkaracafd/trading-tool/pull/232)) |
 | 34 | M5-9 | Official files and the data of the test ([#231](https://github.com/erenkaracafd/trading-tool/issues/231), [#242](https://github.com/erenkaracafd/trading-tool/issues/242)) | M | high | M5-3, the files (DEC-15) | Done ([PR #238](https://github.com/erenkaracafd/trading-tool/pull/238), [PR #243](https://github.com/erenkaracafd/trading-tool/pull/243)) |
 | 35 | M5-7 | Judgement, command and official run ([#235](https://github.com/erenkaracafd/trading-tool/issues/235), [#239](https://github.com/erenkaracafd/trading-tool/issues/239)): RETIRE after round 1 | M | high | M5-4, M5-6, M5-9 | Done ([PR #237](https://github.com/erenkaracafd/trading-tool/pull/237), [PR #240](https://github.com/erenkaracafd/trading-tool/pull/240), [evidence](docs/BIST_STRATEGY_TEST.md)) |
-| 36 | M5-8 | BIST paper trading | M | high | A BIST version with KEEP (DEC-16), the maintainer's approval | Waits |
-| 37 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
-| 38 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
-| 39 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
-| 40 | M7 to M10 | Later milestones | - | - | see section 7 | Outline |
+| 36 | M5-10 | Dollar account and last round of B1 and B2 (DEC-16, [#245](https://github.com/erenkaracafd/trading-tool/issues/245)) | M | high | DEC-16 | In work |
+| 37 | M5-8 | BIST paper trading | M | high | M5-10 with KEEP, the maintainer's approval | Waits |
+| 38 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
+| 39 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
+| 40 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
+| 41 | M7 to M10 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
-**Both strategies are retired** (2026-12-27): crypto after two rounds, BIST after round 1.
+**Both strategies are retired** (2026-12-27): crypto after two rounds, BIST after round 1. BIST gets
+one last try (DEC-16, M5-10).
 Everything that a new BIST idea needs is there: official data, engine, rules as data, judgement,
 one command. The years from 2023 on are still unseen. Nobody runs a new version on real prices
 before its rules are written down in section 4 and have an issue. The rest of M3, and any trial
@@ -382,12 +384,42 @@ source named. The exchange's agreement allows own studies only, so the files sta
 rows. Yahoo Finance remains an optional source for the analysis on the screen (M5-1). It would
 judge the strategy only as the fallback of DEC-8, and only on the maintainer's word.
 
-### DEC-16 After the BIST test
+### DEC-16 The last try for BIST
 
-Open. Two answers are possible: no further BIST idea for now, or a new one. A new one needs,
-before anything runs: the rules in numbers, what the idle money does (nothing, interest in lira,
-or dollars), the risk per trade, the limits, and the number of versions. 2010 to 2022 has been
-seen; only 2023 to November 2026 can still test an idea blindly, once.
+Decided on 2026-12-27, after round 1 and before anything ran under it.
+
+**Versions.** Only B1 and B2, with their purchases, stops, exits and ranking exactly as in DEC-8.
+No other version is added.
+
+**Money.** Idle money is held in dollars and earns nothing. It is changed into lira for a purchase
+and back after a sale. Each conversion costs 0.25%, on top of the 0.15% of DEC-8 for each purchase
+and each sale.
+
+**Risk.** As in DEC-8: 0.5% of the equity per trade, at most 10 positions, 15% in one stock, 100%
+in all, no credit, no purchase after a day with a loss of 5%, the rule of 35%. The account is kept
+in dollars, and the sizes are calculated at the rate of the day.
+
+**Limits.** All in dollars, after the costs of shares and conversions. A version is kept only when
+it meets every one in both periods.
+
+| | 2010 to 2022 | 2023 to November 2026 |
+|---|---|---|
+| Profit factor | at least 1.20 | at least 1.20 |
+| Average R | at least +0.10 | at least +0.10 |
+| Maximum drawdown | at most 35% | at most 25% |
+| Gain | above 0 | above 0 |
+| Gain divided by maximum drawdown | above holding the BIST 100 with its dividends | the same |
+| Closed trades | at least 450 | at least 120 |
+
+**The end.** 2010 to 2022 has been seen, so it is only a filter. Of the versions that pass it, the
+one with the highest gain divided by maximum drawdown sits the last exam, once. If none passes the
+filter, the exam stays closed. If the version misses any limit of the exam, the BIST attempts end
+for good.
+
+- Why dollars and not interest in lira: the high lira interest of 2023 to 2026 would look like a
+  success of the rules.
+- Why the same rules: the first period has been seen, and other rules or more risk would only fit
+  it.
 
 ### How the planning chat reads these decisions
 
@@ -436,6 +468,10 @@ drawdown, the best version, the failed exam, the purchase that lapses and day 1 
   of the day before.
 - A rights issue counts as if the rights were sold at their theoretical value and the money went
   into the share at once, without costs.
+- For DEC-16: one dollar rate per trading day for everything on it, the one that the central bank
+  announced on that afternoon. The account starts with the dollars that 100,000 TRY buy on the
+  first day, without a cost. Net dividends are converted on their day, also at 0.25%. A filter
+  without a passing version ends the BIST attempts too, because this was the last try.
 - Holding the BIST 100 includes its dividends, because the strategy receives dividends too. So the
   comparison uses the return index of the exchange; the filter uses the price index.
 
@@ -464,7 +500,6 @@ What follows from DEC-1 to DEC-4:
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
 | DEC-11 | financial | US stock strategy | M10 | After the BIST results |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
-| DEC-16 | financial | Is there a new BIST idea, and what does its idle money do? | M5-8, the rest of M3 | See above. B1 had a small edge in dollars; its account lost because most of it lay in lira |
 | DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy, which DEC-14 puts off | Change pairs only between two runs, because the pairs belong to the rules of a run |
 
 ---
@@ -1165,7 +1200,8 @@ evidence](docs/BIST_STRATEGY_TEST.md).
 | M5-6 | Rules of DEC-8 | [#227](https://github.com/erenkaracafd/trading-tool/issues/227). B1 to B6 as data, the 30 stocks of each day, the ranking of B4. Nothing later than the close of the day is used |
 | M5-9 | Official files | Done. [#231](https://github.com/erenkaracafd/trading-tool/issues/231): all 227 months from January 2008 to November 2026 are read and checked. [#242](https://github.com/erenkaracafd/trading-tool/issues/242): capital increases, dividends, index values and dollar rate, 282 stocks over 4,747 trading days ([document](docs/BIST_OFFICIAL_DATA.md)). A day may be judged only by what was known on it: the day kinds "thin" and "doubtful" of `stock_history.py` look at later days and must not be used there |
 | M5-7 | Judgement and evidence report | Done. [#235](https://github.com/erenkaracafd/trading-tool/issues/235): figures and limits. [#239](https://github.com/erenkaracafd/trading-tool/issues/239): `python -m trade_tool.stocks`. Official round 1 on 2026-12-27: RETIRE ([evidence](docs/BIST_STRATEGY_TEST.md)) |
-| M5-8 | BIST paper trading | Needs a version that has passed both periods (DEC-16), M3 and the maintainer's explicit approval. Stocks are analysis-only today |
+| M5-10 | Last round in dollars | [#245](https://github.com/erenkaracafd/trading-tool/issues/245). The engine keeps its account in dollars, the judgement gets the limits of DEC-16, and `--last-round` runs B1 and B2 on 2010 to 2022. The planning chat does the official run |
+| M5-8 | BIST paper trading | Needs KEEP in M5-10, M3 and the maintainer's explicit approval. Stocks are analysis-only today |
 
 ### M6 to M10
 
