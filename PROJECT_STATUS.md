@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `293a1c6` (PR #211, merged 2026-12-27; M4-3, the AI shadow
-service in the loop).
-**Evidence used:** current code and tests, merged history through PR #211, GitHub issues #133,
-#203 and #206 and the GitHub run of `main` at `293a1c6`.
+**Reviewed merged base:** `main` at `e1b6840` (merged 2026-12-27; the check of the BIST data and the
+shorter status page).
+**Evidence used:** current code and tests, merged history through PR #219, GitHub issues #207, #208
+and #215 and the GitHub run of `main` at `e1b6840`.
 
 | Area | State |
 |------|-------|
@@ -17,9 +17,8 @@ service in the loop).
 | ML research R0 | Not started (#148) |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the groundwork for BIST: the check of the stock data (M5-2) and the dashboard part of
-M5-1. Then the maintainer decides the BIST strategy (DEC-8). M3, the paper run, waits for a strategy
-that has passed its replay.
+**Next step:** the maintainer decides the BIST strategy (DEC-8), for which the check of the data is
+there. M3, the paper run, waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -27,9 +26,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `293a1c6` (PR #211)
-  ([GitHub run 52047159842](https://github.com/erenkaracafd/trading-tool/actions/runs/52047159842)):
-  **2,901 passed**.
+- Full suite on `main` at `e1b6840`
+  ([GitHub run 52051624387](https://github.com/erenkaracafd/trading-tool/actions/runs/52051624387)):
+  **2,970 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -428,7 +427,19 @@ signal that is tried again on the same candle is asked about again.
   is refused.
 - Compared with the daily candles of large stocks: nobody traded on a closed day, and the three open
   days without data (2016-01-22, 2020-03-11 and 2024-04-09) are gaps of the source.
-- Nothing in the app uses the calendar yet; the check of the BIST data (M5-2) will.
+- The check of the BIST data (M5-2) reads the calendar. Nothing else does.
+
+## M5-2: BIST candles on disk and their check (#208)
+
+- `python -m trade_tool.market_data.stock_history --symbols ...` stores each stock's whole history
+  from Yahoo Finance under `storage/history/xist/` and gives every weekday from 2013 a kind. Only
+  `normal` and `no volume` days are used; nothing is repaired or adjusted. A stock can be used from
+  its last jump, a change that the daily price limits cannot explain.
+- Official check of 2026-12-27, the 100 stocks of BIST 100: 66 usable from 2013-01-01, 26 from a
+  later first row, 8 from their last jump ([check](docs/BIST_DATA_CHECK.md)).
+- Limits of the check: one source; capital increases within the price limit are invisible; no
+  dividends in the prices; three level changes may be read as doubtful days.
+- Nothing in the app reads the stored candles; DEC-8 decides the BIST strategy.
 
 ## Financial Phase 1 — crypto 1H strategy (PR #150)
 
@@ -687,7 +698,8 @@ scanning (2A10D).
 - Twelve Data maps `RAW` and `SPLIT_ADJUSTED`; Yahoo supports only
   `SPLIT_ADJUSTED`. Neither supports `TOTAL_RETURN`.
 - XIST has a calendar of holidays, half days and exceptional closures, 2013 to 2027
-  (`trade_tool/market_data/calendar.py`, #203), which nothing reads yet; XNAS and XNYS have none,
+  (`trade_tool/market_data/calendar.py`, #203), which only the check of the stored BIST candles
+  reads; XNAS and XNYS have none,
   and there is no general non-24/7 session-aware freshness/gap derivation. `sessions.py` provides
   conservative weekday templates, and the Gate A static daily diagnostic does not constitute an
   authoritative exchange calendar.

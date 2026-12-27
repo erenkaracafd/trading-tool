@@ -155,9 +155,9 @@ strategy that has passed its replay. **Done** is merged into `main`.
 | 23 | M3-9 | Compare a paper run with its replay | M | medium | M1-7, M3-8, 7 days of trial run | Waits |
 | 24 | M4-1 | Shadow service ([#147](https://github.com/erenkaracafd/trading-tool/issues/147)) | M | medium | M0-2 | Done ([PR #198](https://github.com/erenkaracafd/trading-tool/pull/198)) |
 | 25 | M4-2 | AI audit store ([#199](https://github.com/erenkaracafd/trading-tool/issues/199)) | S | medium | M3-1, M4-1 | Done ([PR #201](https://github.com/erenkaracafd/trading-tool/pull/201)) |
-| 26 | M5-1 | BIST analysis without a key ([#195](https://github.com/erenkaracafd/trading-tool/issues/195), [#207](https://github.com/erenkaracafd/trading-tool/issues/207)) | S | medium | M0-2 | Command line: Done ([PR #200](https://github.com/erenkaracafd/trading-tool/pull/200)). Dashboard: Ready |
+| 26 | M5-1 | BIST analysis without a key ([#195](https://github.com/erenkaracafd/trading-tool/issues/195), [#207](https://github.com/erenkaracafd/trading-tool/issues/207)) | S | medium | M0-2 | Done ([PR #200](https://github.com/erenkaracafd/trading-tool/pull/200), [PR #216](https://github.com/erenkaracafd/trading-tool/pull/216)) |
 | 27 | M5-3 | XIST calendar ([#203](https://github.com/erenkaracafd/trading-tool/issues/203)) | M | medium | M0-2 | Done ([PR #210](https://github.com/erenkaracafd/trading-tool/pull/210)) |
-| 28 | M5-2 | BIST data check ([#208](https://github.com/erenkaracafd/trading-tool/issues/208)) | M | medium | M5-1, M5-3 | Ready |
+| 28 | M5-2 | BIST data check ([#208](https://github.com/erenkaracafd/trading-tool/issues/208)) | M | medium | M5-1, M5-3 | Done ([PR #218](https://github.com/erenkaracafd/trading-tool/pull/218)) |
 | 29 | M4-3 | Loop integration with the mock ([#206](https://github.com/erenkaracafd/trading-tool/issues/206)) | S | high | M2-4, M4-2 | Done ([PR #211](https://github.com/erenkaracafd/trading-tool/pull/211)) |
 | 30 | M4-4 | Phase 3A closeout ([#133](https://github.com/erenkaracafd/trading-tool/issues/133)) | S | low | M4-3 | Done |
 | 31 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3, a strategy that has passed its replay | Decision DEC-6, DEC-7 |
@@ -167,8 +167,9 @@ strategy that has passed its replay. **Done** is merged into `main`.
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
 **The strategy is retired** (2026-12-27), so M4-1 to M4-4 and M5-1 to M5-3 come first. None of
-them needs a financial decision. What is left is M5-2 and the dashboard part of M5-1; then DEC-8
-is due. The rest of M3, and any trial paper run, follows when a BIST strategy needs it.
+them needed a financial decision, and all are done. **DEC-8 is due now:** M5-4 to M5-8 wait
+for it. The rest of M3, and any trial paper run, follows when a BIST strategy needs it. Meanwhile R0
+([#148](https://github.com/erenkaracafd/trading-tool/issues/148)) can be done.
 
 ---
 
@@ -330,7 +331,7 @@ What follows from them:
 | DEC-5 | project | Where does the counted paper run live? | end of M3 | This PC for the trial. A small server for the counted run if this PC is switched off at night |
 | DEC-6 | project | Which AI vendor and model, and what monthly budget? | M4-5 | Wait for a strategy that has passed its replay. Until then no signal is traded, and nobody can judge an answer about it |
 | DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
-| DEC-8 | financial | BIST strategy: stocks, entry and exit rules, long only or not, risk limits, costs, starting cash in TRY, and how success is measured | M5-4 | Decide after M5-2 shows which data can be trusted. Do not judge by gains in TRY alone: from January 2016 to December 2026 the BIST 100 rose 15.7-fold in TRY and fell by 11% in USD |
+| DEC-8 | financial | BIST strategy: stocks, entry and exit rules, long only or not, risk limits, costs, starting cash in TRY, and how success is measured | M5-4 | Due now: [the data check](docs/BIST_DATA_CHECK.md) is there. Do not judge by gains in TRY alone: from January 2016 to December 2026 the BIST 100 rose 15.7-fold in TRY and fell by 11% in USD |
 | DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | Decide on the source study M6-2 |
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
 | DEC-11 | financial | US stock strategy | M10 | After the BIST results |
@@ -1027,8 +1028,8 @@ M5-1 to M5-3 need no financial decision and can be done early.
 
 | ID | Issue | Content |
 |----|-------|---------|
-| M5-1 | BIST analysis without a key | Done on the command line ([#195](https://github.com/erenkaracafd/trading-tool/issues/195)): `--equity-provider yahoo`. Yahoo has no search, so exact IDs are entered. The dashboard is a second issue ([#207](https://github.com/erenkaracafd/trading-tool/issues/207)) |
-| M5-2 | BIST data check | [#208](https://github.com/erenkaracafd/trading-tool/issues/208). Yahoo's daily candles of the BIST 100 stocks on the local disk, and a check of every day with the calendar. A look at 29 large stocks found holidays with rows, weeks without data, rows that cover only a part of the day, one capital increase that is not in the data, and opening prices before 2016 that look different. Days that cannot be trusted are left out, and a jump in the level of the prices starts the usable history anew. The result goes into `docs/BIST_DATA_CHECK.md`, before the maintainer decides DEC-8 |
+| M5-1 | BIST analysis without a key | Done on the command line ([#195](https://github.com/erenkaracafd/trading-tool/issues/195), `--equity-provider yahoo`) and on the dashboard ([#207](https://github.com/erenkaracafd/trading-tool/issues/207), "Stock prices from"). Yahoo has no search, so exact codes are entered |
+| M5-2 | BIST data check | Done ([#208](https://github.com/erenkaracafd/trading-tool/issues/208)). [The document](docs/BIST_DATA_CHECK.md) covers the 100 stocks of BIST 100: 66 can be used from 2013, 26 from their later first row, 8 only from their last jump in the price level (none of them in BIST 30). Opening prices before 2016 look different from those since. One source only; capital increases within the daily price limit stay invisible, and dividends are not in the prices |
 | M5-3 | XIST calendar | Done ([#203](https://github.com/erenkaracafd/trading-tool/issues/203)). Every holiday, half day and exceptional closure of Borsa Istanbul from 2013 to 2027 with its official source, in `trade_tool/market_data/calendars/xist.csv` |
 | M5-4 | Daily replay for stocks | Signal on the closed daily candle, fill at the next open. "Close equals next open" holds for crypto, not for stocks |
 | M5-5 | Separate TRY portfolio | Own cash, currency, lot size and costs, never mixed with the USDT ledger |
@@ -1060,12 +1061,11 @@ Nothing here is scheduled. Each item waits for its reason.
 
 | Item | Reason to start |
 |------|-----------------|
-| README for the public repository | Any quiet moment |
 | Remove Codex skills and the automation queue, with their 300 tests | DEC-12 |
 | Stop tracking `trades.json` | DEC-12, after M3-1 |
 | Delete the 54 merged branches on GitHub | DEC-12 |
 | Split `trade_tool/streamlit_app.py` (1,399 lines) | Before the next large dashboard feature |
-| Move the history in `PROJECT_STATUS.md` (1,080 lines) into an archive file | When it gets in the way of an issue |
+| Serve the dashboard only on this computer by default (Streamlit offers it to the whole network, and it has no sign-in) | The maintainer's word, because it changes how the dashboard can be reached |
 | SQLite | When a comparison cannot be answered from the JSON files |
 | Compare the modeled cost of 0.08% per fill with real fees and spreads (left open by PR #150) | Before the next crypto strategy. For the retired one it changes nothing: V4 to V6 lose money since 2025 even before costs |
 | Intraday stocks, ETFs and indices, named watchlists, chart-only lookup, macro data (Gate F) | When an approved strategy needs them |
