@@ -2,7 +2,7 @@
 
 **Status:** Active architectural contract
 **Current stage:** Phase 2D, Phase 2E and Gate A are closed. The crypto 1H strategy (Financial
-Phase 1) is retired after its replay. Next are the rest of Phase 3A and the groundwork for BIST
+Phase 1) is retired after its replay. Phase 3A is complete. Next is the groundwork for BIST
 (§37, §38)
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
@@ -253,18 +253,21 @@ These described current behavior at that checkpoint, not future architectural li
 
 ### 5.2 Current application behavior
 
-The crypto path is the only one that opens paper positions. Since PR #150 it runs the
-Financial Phase 1 strategy (parameters in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
+The crypto path is the only one that manages paper positions. It runs the Financial Phase 1
+strategy (parameters in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)), which is retired since
+2026-12-27 (DEC-1). Its entry signals are shown and audited but refused
+(`CRYPTO_ENTRIES_ENABLED`, #202), so no new position opens, and open positions run until their
+stop:
 
 * The CLI and the Streamlit crypto panel scan the fixed 8-symbol `WATCHLIST` (BTC, ETH,
   SOL, XRP, DOGE, ADA, AVAX and LINK against USDT) through the ccxt compatibility path
   (`DataFetcher("binance")` behind `CcxtCryptoProvider`, routed through
   `MarketDataService` with `DEFAULT_ROUTE_POLICY`; only the `CCXT_BINANCE` provider is
   registered).
-* Entries need a closed 1H candle beyond the previous 20-candle high (LONG) or low
+* Entry signals need a closed 1H candle beyond the previous 20-candle high (LONG) or low
   (SHORT), on the right side of EMA200, with ADX14 above 20, in the direction the BTC
   EMA100/EMA400 regime allows. A neutral or unknown regime, or any other timeframe,
-  opens no new positions.
+  gives none.
 * Exits use an initial 2x ATR14 stop and a 2.5x ATR14 trailing stop. There is no fixed
   take-profit by default.
 * Entries that compete on one candle are ranked by breakout freshness, then volume, then
@@ -574,6 +577,7 @@ trading-tool/
 │   │   ├── service.py            # RoutePolicy + MarketDataService
 │   │   ├── timing.py             # 24/7 timing/freshness utilities
 │   │   ├── sessions.py           # venue session metadata (BINANCE/XIST/XNAS/XNYS)
+│   │   ├── calendar.py, calendars/   # trading days of Borsa Istanbul with their sources
 │   │   ├── bootstrap.py          # build_application_market_data_service (2A8B)
 │   │   ├── validation.py         # strict daily OHLCV validation (Gate A)
 │   │   ├── freshness.py, diagnostics.py  # candle freshness and provider health
@@ -584,7 +588,7 @@ trading-tool/
 │   │       ├── ccxt_history.py   # paged download of closed candles for history.py
 │   │       ├── twelve_data.py    # TwelveDataProvider (daily equity)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
-│   ├── ai/                       # Phase 3A (offline): schemas, mock, shadow service, audit store
+│   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
@@ -862,9 +866,12 @@ The application must never imply that “unlimited searchable symbols” means �
 and XNYS exist (`trade_tool/market_data/sessions.py`), and the Twelve Data daily
 equity adapter (`trade_tool/market_data/providers/twelve_data.py`) handles venue
 mapping (canonical MICs), `RAW`/`SPLIT_ADJUSTED` adjustment mapping, and rejects
-`TOTAL_RETURN` explicitly. The remaining items below (holiday calendar, session-aware
-freshness/gap derivation, delisting lifecycle, pre-market/after-hours policy) are not
-implemented and remain future equity support work.
+`TOTAL_RETURN` explicitly. A calendar of Borsa Istanbul's holidays, half
+days and exceptional closures, 2013 to 2027, exists as data with a source for every day
+(`trade_tool/market_data/calendars/xist.csv`, read by `trade_tool/market_data/calendar.py`, #203);
+nothing uses it yet. The remaining items below (calendars of other venues, session-aware
+freshness/gap derivation, delisting lifecycle, pre-market/after-hours policy) are not implemented
+and remain future equity support work.
 
 Equity markets differ materially from crypto.
 
@@ -959,9 +966,9 @@ architecture work.
 **Status: current application slice delivered; original roadmap items remain partial**
 (see §37 for the authoritative slice mapping and retained deferrals).
 
-Phase 2A is no longer the active implementation phase. Its remaining authoritative
-holiday/half-day calendar, intraday-equity and ETF/INDEX application scope is deferred
-and does not block the already closed deterministic Phase 2D/2E layers.
+Phase 2A is no longer the active implementation phase. Its remaining scope (use of the XIST
+holiday/half-day calendar, calendars for XNAS and XNYS, intraday-equity and ETF/INDEX application
+support) is deferred and does not block the already closed deterministic Phase 2D/2E layers.
 
 Objective:
 
@@ -1478,10 +1485,12 @@ Loss does not automatically mean a bad decision.
 
 ## 22. Phase 3A — AI Infrastructure and Shadow Foundation
 
-**Status: in progress** (#133). Delivered by #144 / PR #145: `schemas.py`, `provider.py` and
-`mock_provider.py`; by #147 / PR #198: `service.py` (the `DISABLED`/`SHADOW` service); by #199 /
-PR #201: `audit.py` (the durable AI audit). All offline and not imported by the app. Not built
-yet: application integration and any vendor adapter.
+**Status: complete** (#133, closed 2026-12-27). Delivered by #144 / PR #145: `schemas.py`,
+`provider.py` and `mock_provider.py`; by #147 / PR #198: `service.py` (the `DISABLED`/`SHADOW`
+service); by #199 / PR #201: `audit.py` (the durable AI audit); by #206 / PR #211: `loop.py` and
+`--ai-mode shadow` of the command line, with the mock. Only the command line imports the package,
+and only for that option. Not built: any vendor adapter (M4-5 of the development plan), which also
+needs a hard deadline in its network client.
 
 Target package:
 
@@ -1492,6 +1501,7 @@ trade_tool/ai/
 ├── prompts.py
 ├── service.py
 ├── audit.py
+├── loop.py
 ├── mock_provider.py
 └── <vendor>_provider.py          # the first vendor is an open decision
 ```
@@ -2018,7 +2028,7 @@ Phase 2E      Deterministic decision engine                  FINAL CLOSED (#128 
 
 Fin. Phase 1  Crypto 1H trend-breakout strategy (paper)      RETIRED 2026-12-27 (PR #150; replay in M1, rounds in M2)
 
-Phase 3A      AI infrastructure + SHADOW foundation          IN PROGRESS (#133; delivered: #144, #147, #199)
+Phase 3A      AI infrastructure + SHADOW foundation          COMPLETE (#133; #144, #147, #199, #206); no vendor adapter
 Phase 3B      AI news analyst — SHADOW
 Phase 3C      AI market analyst — SHADOW
 Phase 3D      AI post-trade reviewer
@@ -2104,23 +2114,23 @@ unattended issue queue (see Automation Governance below).
 
 ---
 
-## 38. Immediate Next Step — AI shadow and BIST groundwork
+## 38. Immediate Next Step — BIST groundwork
 
 State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
 * Phase 2D and Phase 2E are final-closed. Gate A is cleared for its bounded scope: XIST
   daily candles through Yahoo Finance (#132, #136 and #141 are closed).
 * Financial Phase 1 (PR #150) was judged by a replay from 2021 on. Neither its rules nor any of
-  the six fixed versions meets the limits of DEC-1, so the strategy is retired.
-* Phase 3A is in progress under #133. Its schemas and mock (#144), the shadow service (#147) and
-  the audit store (#199) are merged; the app uses none of it yet.
+  the six fixed versions meets the limits of DEC-1, so the strategy is retired, and the app opens
+  no new crypto positions (#202).
+* Phase 3A is complete (#133). The command line can have the offline mock watch its cycles
+  (`--ai-mode shadow`); there is no vendor adapter.
 
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M2-4  Entries off     the app opens no new crypto positions
-M4    Phase 3A        the shadow service in the loop with the mock provider, then the closeout
-M5    BIST daily      trading calendar and data check, then the maintainer decides the strategy
+M5    BIST daily      data check, then the maintainer decides the strategy
+M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
 ```
 
@@ -2135,12 +2145,12 @@ The external activation contract is governed by
 #130. This checkpoint implies no provider substitution, AI authority or execution-authority
 change.
 
-Original Phase 2A deferrals remain explicit: no authoritative equity holiday/half-day
-calendar, no intraday equities, and no ETF/INDEX application support. The static daily
-session diagnostic is conservative validation context, not an authoritative exchange
-calendar. Any implementation for these areas requires a separately approved issue; the
-current delivered application scope must not be described as completing every original
-Phase 2A target.
+Original Phase 2A deferrals remain explicit: no intraday equities and no ETF/INDEX application
+support. An XIST holiday and half-day calendar exists as data (#203) but nothing reads it yet, and
+XNAS and XNYS have none; the static daily session diagnostic is still conservative validation
+context, not an authoritative exchange calendar. Any implementation for these areas requires a
+separately approved issue; the current delivered application scope must not be described as
+completing every original Phase 2A target.
 
 ---
 
