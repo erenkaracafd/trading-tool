@@ -61,7 +61,7 @@ since its first row or last jump. Changes have the dividends added back.
 8. Place of the close between the low and the high of 60 sessions.
 9. Close divided by the high of 120 sessions.
 10. Highest daily change of 20 sessions.
-11. Median traded value of 5 sessions divided by that of 60 (traded value: close × volume of normal days).
+11. Median traded value of 5 sessions divided by that of 60 (traded value: from the official files; the stored Yahoo data have only close × volume).
 12. Median traded value of 60 sessions.
 
 Ranks need no fitted scaling, and price level and inflation drop out. Never a feature: name, sector, date, age of the

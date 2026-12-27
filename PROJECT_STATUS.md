@@ -1,10 +1,10 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-27
-**Reviewed merged base:** `main` at `63d148a` (merged 2026-12-27; the engine and the rules of the BIST
-strategy).
-**Evidence used:** current code and tests, merged history through PR #234, GitHub issues #224 to
-#235 and the GitHub run of `main` at `63d148a`.
+**Reviewed merged base:** `main` at `20de277` (merged 2026-12-27; the reader of the official BIST
+files and the command of the BIST rounds).
+**Evidence used:** current code and tests, merged history through PR #240, GitHub issues #224 to
+#239 and the GitHub run of `main` at `20de277`.
 
 | Area | State |
 |------|-------|
@@ -14,13 +14,13 @@ strategy).
 | Financial Phase 1: crypto 1H strategy | Merged (PR #150, 2026-12-25); the replay's outcome is CHANGE (M1-8, [evidence](docs/CRYPTO_1H_REPLAY_EVIDENCE.md)); rounds 1 and 2 of the versions NOT KEEP, so DEC-1 retires the strategy (M2-2, M2-3, [rounds](docs/CRYPTO_STRATEGY_ROUNDS.md)); since M2-4 (#202) the app opens no new crypto positions |
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
-| BIST strategy | Decided on 2026-12-27 (DEC-8 of the plan); engine (#226) and rules (#227) merged; the official files are being read (#231) and the judgement is being written (#235). No version has run on real prices |
+| BIST strategy | Decided on 2026-12-27 (DEC-8 of the plan). Engine (#226), rules (#227), judgement (#235) and the command of the rounds (#239) merged; the official price files are read and checked (#231, [data](docs/BIST_OFFICIAL_DATA.md)). Missing for the official run: the sizes of the ex-dates, the index values and the dollar rate. No version has run on real prices |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** read and check the official files (M5-9), then the official run of the BIST versions
-(M5-7). M3, the paper run, waits for a strategy that has passed its replay.
+**Next step:** complete the official data (second part of M5-9), then the official run of the BIST
+versions (M5-7). M3, the paper run, waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -28,9 +28,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `63d148a`
-  ([GitHub run 52105666728](https://github.com/erenkaracafd/trading-tool/actions/runs/52105666728)):
-  **3,192 passed**.
+- Full suite on `main` at `20de277`
+  ([GitHub run 52114212976](https://github.com/erenkaracafd/trading-tool/actions/runs/52114212976)):
+  **3,340 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -455,6 +455,21 @@ signal that is tried again on the same candle is asked about again.
   difference.
 - Nothing in the app uses the package, and no rule has run on real prices. The first run belongs to
   M5-7.
+
+## M5-7 and M5-9, first parts: judgement, rounds and official files (#231, #235, #239)
+
+- `trade_tool/stocks/report.py` turns a run into the figures of DEC-8 (in TRY and in dollars, against
+  the BIST 100 return index), compares them with the limits and says what follows.
+- `python -m trade_tool.stocks` runs round 1, round 2 and the last exam on a folder of prepared data
+  (`trade_tool/stocks/data.py`). Each step runs once. Round 2 and the exam first repeat the best run
+  of the first period and stop when a figure or the data differ.
+- `python -m trade_tool.market_data.bist_files` reads the monthly price files of the exchange, joins
+  renamed codes and writes a check: 227 months, 749 stocks, 2,035,872 rows, no impossible price
+  ([data](docs/BIST_OFFICIAL_DATA.md)). The files and the result stay outside the repository.
+- All three were compared with separate programs of the planning chat; the differences found in the
+  reader (opening price, renames after 2015) were corrected.
+- Missing before the official run: the sizes of the ex-dates, the index values and the dollar rate,
+  in the format of `trade_tool/stocks/data.py` (second part of M5-9).
 
 ## M6-1: news record and provider contract (#223)
 

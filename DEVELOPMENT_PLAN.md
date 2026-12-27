@@ -100,8 +100,9 @@ R  ML research: any time after M1-2, never blocks the rest
 **Where this stands (2026-12-27).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
 app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
 for a strategy that has passed its replay. The BIST strategy is decided (DEC-8). Its
-engine and its rules are there; the official files are being read, and the judgement is being
-written. No version has run on real prices yet.
+engine, its rules and the command of the official test are there, and the official price files are
+read and checked. The sizes of the ex-dates, the index values and the dollar rate are still
+missing. No version has run on real prices yet.
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -165,8 +166,8 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 31 | M4-5, M4-6 | First AI vendor, shadow risk score | M | medium | M4-3, a strategy that has passed its replay | Decision DEC-6, DEC-7 |
 | 32 | M5-4, M5-5 | Daily stock engine with a separate TRY account ([#226](https://github.com/erenkaracafd/trading-tool/issues/226)) | M | high | M5-3 | Done ([PR #234](https://github.com/erenkaracafd/trading-tool/pull/234)) |
 | 33 | M5-6 | BIST rules B1 to B6 and the daily choice of stocks ([#227](https://github.com/erenkaracafd/trading-tool/issues/227)) | M | high | M5-3 | Done ([PR #232](https://github.com/erenkaracafd/trading-tool/pull/232)) |
-| 34 | M5-9 | Read and check the official files ([#231](https://github.com/erenkaracafd/trading-tool/issues/231); index values and sizes of ex-dates follow) | M | high | M5-3, the files (DEC-15) | In work |
-| 35 | M5-7 | Figures and judgement ([#235](https://github.com/erenkaracafd/trading-tool/issues/235)), then the official run and its report | M | high | M5-4, M5-6, M5-9 | In work |
+| 34 | M5-9 | Read and check the official files ([#231](https://github.com/erenkaracafd/trading-tool/issues/231), [PR #238](https://github.com/erenkaracafd/trading-tool/pull/238)); then the sizes of the ex-dates, the index values and the dollar rate | M | high | M5-3, the files (DEC-15) | In work |
+| 35 | M5-7 | Figures and judgement ([#235](https://github.com/erenkaracafd/trading-tool/issues/235), [PR #237](https://github.com/erenkaracafd/trading-tool/pull/237)), command of the rounds ([#239](https://github.com/erenkaracafd/trading-tool/issues/239), [PR #240](https://github.com/erenkaracafd/trading-tool/pull/240)); then the official run and its report | M | high | M5-4, M5-6, M5-9 | In work |
 | 36 | M5-8 | BIST paper trading | M | high | M5-7 with KEEP, the maintainer's approval | Waits |
 | 37 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
 | 38 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
@@ -176,8 +177,9 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
 **The crypto strategy is retired and the BIST strategy is decided** (both 2026-12-27). The engine
-(M5-4) and the rules (M5-6) are done. M5-9 reads the official files, and M5-7 judges. Nobody runs
-a version on real prices before the official run of M5-7. The rest of M3, and any trial paper run,
+(M5-4), the rules (M5-6) and the command of the official test (M5-7) are done. The official price
+files are read; M5-9 adds what they lack, then the test runs. Nobody runs a version on real prices
+before that official run. The rest of M3, and any trial paper run,
 follows when the BIST strategy has passed. The plan of the machine learning research
 ([document](docs/ML_RESEARCH_PLAN.md)) and the study of news sources
 ([document](docs/NEWS_SOURCES.md)) are written.
@@ -1146,8 +1148,8 @@ The rules are in DEC-8, the data in DEC-15. Nobody runs a version on real prices
 | M5-4 | Daily stock engine | [#226](https://github.com/erenkaracafd/trading-tool/issues/226). Decision at the close, fill at the next opening; gaps, the daily price limit, dividends and capital increases. "Close equals next open" holds for crypto, not for stocks. The paper account can use the same code later |
 | M5-5 | Separate TRY account | Part of [#226](https://github.com/erenkaracafd/trading-tool/issues/226): own cash, whole shares and costs, never mixed with the USDT ledger |
 | M5-6 | Rules of DEC-8 | [#227](https://github.com/erenkaracafd/trading-tool/issues/227). B1 to B6 as data, the 30 stocks of each day, the ranking of B4. Nothing later than the close of the day is used |
-| M5-9 | Official files | [#231](https://github.com/erenkaracafd/trading-tool/issues/231). All 227 months from January 2008 to November 2026 are there. The files mark the ex-dates; their sizes follow from the files until mid-2018 and from two more lists after it, and the index values are a list of their own. A day may be judged only by what was known on it: the day kinds "thin" and "doubtful" of `stock_history.py` look at later days and must not be used there |
-| M5-7 | Judgement and evidence report | [#235](https://github.com/erenkaracafd/trading-tool/issues/235): the figures of DEC-8 with the comparison in dollars. Then the official run and its report, like M1-8. A daily rate of the US dollar is needed, with a licence that allows this use |
+| M5-9 | Official files | [#231](https://github.com/erenkaracafd/trading-tool/issues/231): all 227 months from January 2008 to November 2026 are read and checked ([document](docs/BIST_OFFICIAL_DATA.md)). The files mark the ex-dates. Up to May 2018 the size of a step follows from their prices, after that from two more lists of the exchange (capital increases, dividends). The index values and the dollar rate come from outside these files. The second part puts all of it into the folder that `trade_tool/stocks/data.py` describes. A day may be judged only by what was known on it: the day kinds "thin" and "doubtful" of `stock_history.py` look at later days and must not be used there |
+| M5-7 | Judgement and evidence report | [#235](https://github.com/erenkaracafd/trading-tool/issues/235): the figures and limits of DEC-8. [#239](https://github.com/erenkaracafd/trading-tool/issues/239): `python -m trade_tool.stocks` runs round 1, round 2 and the last exam on the prepared data, each step once. Left: the official run and its report, like M1-8. The exam is a call of its own, after the first period has been checked |
 | M5-8 | BIST paper trading | Needs KEEP in M5-7, M3 and the maintainer's explicit approval. Stocks are analysis-only today |
 
 ### M6 to M10
