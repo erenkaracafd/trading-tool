@@ -59,7 +59,7 @@ _OLD = ("TARIH", "SEANS NO", "PAY KODU", "SERI KODU", "MIN FIYAT", "MAX FIYAT", 
         "KAPANIS FIYAT", "AOF", "ISLEM HACMI", "ISLEM MIKTARI", "BAZ FIYAT", "BSIT100 ENDEKS",
         "ACILIS SEANSI FIYAT")
 _NEW = ("TARIH", "ISLEM KODU", "ENSTRUMAN TIPI", "BIST 100 ENDEKS", "BIST 30 ENDEKS", "OZSERMAYE HALI",
-        "ONCEKI KAPANIS FIYATI", "ACILIS SEANSI FIYATI", "EN DUSUK FIYAT", "EN YUKSEK FIYAT",
+        "ONCEKI KAPANIS FIYATI", "ACILIS FIYATI", "EN DUSUK FIYAT", "EN YUKSEK FIYAT",
         "KAPANIS FIYATI", "A.O.F", "TOPLAM ISLEM HACMI", "TOPLAM ISLEM ADEDI")
 # One row of the old form, for one share and session.
 _Session = namedtuple("_Session", "number opening high low close previous wap value volume base member")
@@ -209,7 +209,8 @@ def _new_rows(source: Source, label: str, month: tuple[int, int], pick, lines) -
             volume = _volume(volume)
             previous = _number(previous) if previous.strip() else None
             if volume:
-                opening, high, low, close, wap, value = map(_number, (opening, high, low, close, wap, value))
+                opening = _number(opening) if opening.strip() else 0.0  # the first price of the day
+                high, low, close, wap, value = map(_number, (high, low, close, wap, value))
         except (KeyError, ValueError):
             raise BistFileError(f"{label}, line {number}: an unknown date, code, flag or number") from None
         source.counts["new_share_rows"] += 1
@@ -271,33 +272,63 @@ def read(folder: Path) -> tuple[Source, list[dict]]:
 
 # Joins and bases.
 
-def renames(histories: dict[str, list[Day]], position: dict[date, int]) -> dict[str, str]:
-    """``{old code: new code}``: the old code never trades again, the new one starts soon after
-    it, and its first previous close is the last close of the old one.
+def _limits(day: date) -> tuple[float, float]:
+    """The factors of the highest and lowest close on *day*; before 2013 as in 2013."""
+    return next(((up, down) for first, up, down in reversed(PRICE_LIMITS) if day >= first), PRICE_LIMITS[0][1:])
 
-    Two candidates on one side would be a coincidence of prices, so neither is joined.
-    """
-    ends: dict[float, list[str]] = defaultdict(list)  # last close: codes
-    for code, rows in histories.items():
-        ends[rows[-1].close].append(code)
-    pairs = [
-        (old, new)
-        for new, rows in histories.items()
-        for old in ends.get(rows[0].previous, ())
-        if 0 < position[rows[0].day] - position[histories[old][-1].day] <= JOIN_DAYS
-    ]
+
+def _within_limit(ratio: float, day: date) -> bool:
+    """Whether a price at *ratio* to the last close is within the limit of *day*, rounding allowed."""
+    up, down = _limits(day)
+    return down - MOVE_TOLERANCE <= ratio <= up + MOVE_TOLERANCE
+
+
+def _only_partners(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """``{old: new}`` of the pairs whose two codes have no other candidate: with two it could be
+    a coincidence of prices, so neither is joined."""
     olds, news = Counter(old for old, _ in pairs), Counter(new for _, new in pairs)
     return {old: new for old, new in pairs if olds[old] == 1 and news[new] == 1}
 
 
-def join(histories: dict[str, list[Day]], successor: dict[str, str]) -> dict[str, list[Day]]:
+def renames(histories: dict[str, list[Day]], position: dict[date, int]) -> dict[str, tuple[str, str]]:
+    """``{old code: (new code, kind)}``: the old code never trades again and the new one follows it.
+
+    ``previous close``: the new code starts at most ``JOIN_DAYS`` trading days later, and its
+    first previous close is the last close of the old one. ``next day``: the new form gives no
+    previous close on the first day of a code; there the new code starts on the next trading day,
+    and its first opening is within the price limit of the last close of the old one.
+    """
+    ends: dict[float, list[str]] = defaultdict(list)  # last close: codes
+    for code, rows in histories.items():
+        ends[rows[-1].close].append(code)
+    same = _only_partners([
+        (old, new)
+        for new, rows in histories.items()
+        for old in ends.get(rows[0].previous, ())
+        if 0 < position[rows[0].day] - position[histories[old][-1].day] <= JOIN_DAYS
+    ])
+    last_traded: dict[int, list[str]] = defaultdict(list)  # position of the last day: codes
+    for code, rows in histories.items():
+        if code not in same:
+            last_traded[position[rows[-1].day]].append(code)
+    following = _only_partners([
+        (old, new)
+        for new, rows in histories.items() if rows[0].bist30 is not None and rows[0].previous is None
+        for old in last_traded.get(position[rows[0].day] - 1, ())
+        if _within_limit(rows[0].open / histories[old][-1].close, rows[0].day)
+    ])
+    return ({old: (new, "previous close") for old, new in same.items()}
+            | {old: (new, "next day") for old, new in following.items()})
+
+
+def join(histories: dict[str, list[Day]], successor: dict[str, tuple[str, str]]) -> dict[str, list[Day]]:
     """The rows of each share under its newest code, with the base of the new form filled in:
     the previous close where it is not the last close."""
     shares: dict[str, list[Day]] = defaultdict(list)
     for code, rows in histories.items():
         newest = code
         while newest in successor:
-            newest = successor[newest]
+            newest = successor[newest][0]
         shares[newest] += rows
     for code, rows in shares.items():
         rows.sort(key=itemgetter(0))
@@ -310,11 +341,6 @@ def join(histories: dict[str, list[Day]], successor: dict[str, str]) -> dict[str
 
 
 # The check.
-
-def _limits(day: date) -> tuple[float, float]:
-    """The factors of the highest and lowest close on *day*; before 2013 as in 2013."""
-    return next(((up, down) for first, up, down in reversed(PRICE_LIMITS) if day >= first), PRICE_LIMITS[0][1:])
-
 
 def _explanation(before: Day, row: Day) -> str:
     """What the exchange says about the price of *row*: ``code``, ``base`` or ``none``."""
@@ -332,8 +358,7 @@ def large_moves(shares: dict[str, list[Day]]) -> list[dict]:
     found = []
     for code, rows in shares.items():
         for before, row in pairwise(rows):
-            up, down = _limits(row.day)
-            if not down - MOVE_TOLERANCE <= row.close / before.close <= up + MOVE_TOLERANCE:
+            if not _within_limit(row.close / before.close, row.day):
                 found.append({"code": code, "day": row.day.isoformat(), "bist100": row.bist100,
                               "explained_by": _explanation(before, row)})
     return sorted(found, key=lambda move: (move["day"], move["code"]))
@@ -348,16 +373,16 @@ def returns(histories: dict[str, list[Day]], position: dict[date, int]) -> list[
     return sorted(found, key=lambda gap: (gap["first_day"], gap["code"]))
 
 
-def check(source: Source, shares: dict[str, list[Day]], successor: dict[str, str]) -> dict:
+def check(source: Source, shares: dict[str, list[Day]], successor: dict[str, tuple[str, str]]) -> dict:
     """The check of the whole result: per year the counts, and the lists behind them."""
     trading = sorted({row.day for rows in shares.values() for row in rows})
     position = {day: i for i, day in enumerate(trading)}
     moves = large_moves(shares)
     joins = []
-    for old, new in successor.items():
+    for old, (new, kind) in successor.items():
         last, first = source.histories[old][-1].day, source.histories[new][0].day
-        joins.append({"old": old, "new": new, "last_day": last.isoformat(), "first_day": first.isoformat(),
-                      "trading_days": position[first] - position[last],
+        joins.append({"old": old, "new": new, "kind": kind, "trading_days": position[first] - position[last],
+                      "last_day": last.isoformat(), "first_day": first.isoformat(),
                       "bist100": any(row.bist100 for row in source.histories[old] + source.histories[new])})
     joins.sort(key=lambda item: (item["first_day"], item["new"]))
     ended = sorted(code for code, rows in shares.items() if len(trading) - 1 - position[rows[-1].day] > JOIN_DAYS)
@@ -443,8 +468,8 @@ def _markdown(report: dict) -> str:
                       y["marked_openings_bist100"], y["joins"], y["codes_that_end"]] for year, y in years])
     lines += _table("Raw moves beyond the price limit: all (by code, by base, unexplained)", "Year|All shares|BIST 100",
                     [[year, _explained(y["moves"]), _explained(y["moves_bist100"])] for year, y in years])
-    lines += _table("Joined codes", "Old|New|Last day|First day|Trading days|BIST 100",
-                    [[j["old"], j["new"], j["last_day"], j["first_day"], j["trading_days"],
+    lines += _table("Joined codes", "Old|New|Kind|Last day|First day|Trading days|BIST 100",
+                    [[j["old"], j["new"], j["kind"], j["last_day"], j["first_day"], j["trading_days"],
                       "yes" if j["bist100"] else "no"] for j in report["joins"]])
     lines += _table("Codes that trade again after a long gap", "Code|Last day|First day|Trading days",
                     [[r["code"], r["last_day"], r["first_day"], r["trading_days"]] for r in report["returns"]])

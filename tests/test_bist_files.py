@@ -19,7 +19,7 @@ OLD_NAMES = ["SEANS NO", "TARIH", "PAZAR", "PAY KODU", "SERI KODU", "MIN FIYAT",
              "ONCEKI KAPANIS FIYAT", "KAPANIS FIYAT", "AOF", "ISLEM HACMI", "ISLEM MIKTARI", "BAZ FIYAT",
              "BSIT100 ENDEKS", "ACILIS SEANSI FIYAT"]
 NEW_NAMES = ["TARIH", "ISLEM  KODU", "BULTEN ADI", "ENSTRUMAN TIPI", "BIST 100 ENDEKS", "BIST 30 ENDEKS",
-             "OZSERMAYE HALI", "ONCEKI KAPANIS FIYATI", "ACILIS SEANSI FIYATI", "EN DUSUK FIYAT",
+             "OZSERMAYE HALI", "ONCEKI KAPANIS FIYATI", "ACILIS FIYATI", "ACILIS SEANSI FIYATI", "EN DUSUK FIYAT",
              "EN YUKSEK FIYAT", "KAPANIS FIYATI", "A.O.F", "TOPLAM ISLEM HACMI", "TOPLAM ISLEM ADEDI"]
 BAD = "an unknown date, code, flag or number"
 
@@ -38,12 +38,12 @@ def untraded(day, session, code="AAAA", member="E"):
 
 
 def new_row(day, code="AAAA", kind="MSPOTEQT", member100="1", member30="0", ex="", previous="10", opening="10.2",
-            low="10", high="11", close="10.5", wap="10.4", value="1040", volume="100", suffix=".E"):
+            low="10", high="11", close="10.5", wap="10.4", value="1040", volume="100", suffix=".E", session="10.3"):
     return {"TARIH": day, "ISLEM  KODU": code + suffix, "BULTEN ADI": "MADE UP", "ENSTRUMAN TIPI": kind,
             "BIST 100 ENDEKS": member100, "BIST 30 ENDEKS": member30, "OZSERMAYE HALI": ex,
-            "ONCEKI KAPANIS FIYATI": previous, "ACILIS SEANSI FIYATI": opening, "EN DUSUK FIYAT": low,
-            "EN YUKSEK FIYAT": high, "KAPANIS FIYATI": close, "A.O.F": wap, "TOPLAM ISLEM HACMI": value,
-            "TOPLAM ISLEM ADEDI": volume}
+            "ONCEKI KAPANIS FIYATI": previous, "ACILIS FIYATI": opening, "ACILIS SEANSI FIYATI": session,
+            "EN DUSUK FIYAT": low, "EN YUKSEK FIYAT": high, "KAPANIS FIYATI": close, "A.O.F": wap,
+            "TOPLAM ISLEM HACMI": value, "TOPLAM ISLEM ADEDI": volume}
 
 
 def text(names, rows):
@@ -139,12 +139,14 @@ def test_the_opening_price_and_its_replacement_in_both_forms(tmp_path):
         "BISTECH_Oncesi_PP_GUNSONUFIYATHACIM.M.201511.csv": text(
             OLD_NAMES, [old_row("02.11.2015", 1, code="BBBB", opening="0", wap="10.3", member="H")]),
         "PP_GUNSONUFIYATHACIM.M.201511.csv": text(NEW_NAMES, [new_row("2015-11-30", opening="0", wap="10.4")])})
-    month_file(tmp_path, "201512", [new_row("2015-12-01", opening="10.1")])
+    month_file(tmp_path, "201512", [new_row("2015-12-01", opening="10.1", session="0"),  # the first price counts
+                                    new_row("2015-12-02", opening="", wap="10.2")])
     assert run(tmp_path) == 0
-    assert [(row["open"], row["open_marked"]) for row in share(tmp_path, "AAAA")] == [("10.4", "1"), ("10.1", "0")]
+    assert [(row["open"], row["open_marked"]) for row in share(tmp_path, "AAAA")] == [
+        ("10.4", "1"), ("10.1", "0"), ("10.2", "1")]
     assert [(row["open"], row["open_marked"]) for row in share(tmp_path, "BBBB")] == [("10.3", "1")]
     year = checked(tmp_path)["years"]["2015"]
-    assert (year["marked_openings"], year["marked_openings_bist100"]) == (2, 1)
+    assert (year["marked_openings"], year["marked_openings_bist100"]) == (3, 2)
 
 
 def test_the_form_changes_inside_one_month_and_each_form_has_its_base(tmp_path):
@@ -196,19 +198,55 @@ def test_a_renamed_code_is_joined_and_only_then(tmp_path):
     assert {path.stem for path in (tmp_path / "out").glob("*.csv")} == {
         "FILL", "BBBB", "CCCC", "DDDD", "EEEE", "FFFF", "GGGG", "HHHH", "IIII", "JJJJ", "KKKK", "NNNN"}
     report = checked(tmp_path)
-    assert [(j["old"], j["new"], j["trading_days"]) for j in report["joins"]] == [
-        ("LLLL", "MMMM", 1), ("MMMM", "NNNN", 1), ("AAAA", "BBBB", 6)]
+    assert [(j["old"], j["new"], j["kind"], j["trading_days"]) for j in report["joins"]] == [
+        ("LLLL", "MMMM", "previous close", 1), ("MMMM", "NNNN", "previous close", 1),
+        ("AAAA", "BBBB", "previous close", 6)]
     assert report["years"]["2015"]["joins"] == 3
 
 
-def test_a_renamed_code_of_the_old_form_is_joined(tmp_path):
+def test_without_a_previous_close_the_next_day_and_the_price_limit_tell_a_rename(tmp_path):
+    days = weekdays(date(2015, 12, 1), 6)
+    rows = [new_row(day, code="FILL", close="100", previous="100") for day in days]
+
+    def trade(code, numbers, price, previous=""):
+        rows.extend(new_row(days[n], code=code, opening=price, low=price, high=price, close=price, wap=price,
+                            previous=previous if i == 0 else price) for i, n in enumerate(numbers))
+
+    trade("AAAA", [0, 1], "5")
+    rows.append(new_row(days[2], code="BBBB", previous="", opening="5.9", low="5.9", high="6.2", close="6.2",
+                        wap="6"))  # the next day, opening 18% above and closing 24% above: joined by the opening
+    trade("CCCC", [0, 1], "10")
+    trade("DDDD", [3, 4], "10")  # a day later
+    trade("EEEE", [0, 1], "20")
+    trade("FFFF", [2, 3], "24.2")  # 21% above: beyond the limit
+    trade("GGGG", [0, 1], "40")
+    trade("HHHH", [0, 1], "41")
+    trade("IIII", [2, 3], "40.5")  # two old codes fit
+    trade("JJJJ", [0, 1], "80")
+    trade("KKKK", [2, 3], "80")
+    trade("LLLL", [2, 3], "81")  # two new codes fit one old code
+    trade("MMMM", [0, 1], "160")
+    trade("NNNN", [2, 3], "160", previous="150")  # it has a previous close, another one
+    trade("OOOO", [0, 1], "320")
+    trade("PPPP", [2, 3], "320", previous="320")  # joined by its previous close,
+    trade("QQQQ", [2, 3], "330")  # so the old code is taken
+    month_file(tmp_path, "201512", rows)
+    assert run(tmp_path) == 0
+    assert [(j["old"], j["new"], j["kind"]) for j in checked(tmp_path)["joins"]] == [
+        ("AAAA", "BBBB", "next day"), ("OOOO", "PPPP", "previous close")]
+
+
+def test_a_renamed_code_of_the_old_form_is_joined_by_its_previous_close_only(tmp_path):
     month_file(tmp_path, "201501", [
         old_row("02.01.2015", 2, close="5"),
         old_row("05.01.2015", 1, code="BBBB", previous="5"),  # the first session tells the old name
         old_row("05.01.2015", 2, code="BBBB", previous="9"),
+        old_row("02.01.2015", 2, code="CCCC", close="50"),
+        old_row("05.01.2015", 1, code="DDDD", previous="0", opening="50", close="50", low="50", high="50"),  # new
     ], OLD_NAMES)
     assert run(tmp_path) == 0
     assert [row["day"] for row in share(tmp_path, "BBBB")] == ["2015-01-02", "2015-01-05"]
+    assert [(j["old"], j["new"]) for j in checked(tmp_path)["joins"]] == [("AAAA", "BBBB")]
 
 
 def test_a_code_that_comes_back_after_a_long_gap_is_reported(tmp_path, monkeypatch):
@@ -232,7 +270,7 @@ def test_a_code_that_comes_back_after_a_long_gap_is_reported(tmp_path, monkeypat
     ({"ISLEM  KODU": "secret.E"}, BAD),
     ({"OZSERMAYE HALI": "SECRET-777"}, BAD),
     ({"BIST 100 ENDEKS": "SECRET-777"}, BAD),
-    ({"BULTEN ADI": "SECRET;777"}, "16 fields, not 15"),
+    ({"BULTEN ADI": "SECRET;777"}, "17 fields, not 16"),
 ])
 def test_a_wrong_line_stops_the_command_without_its_content(tmp_path, capsys, row, why):
     month_file(tmp_path, "201512", [new_row("2015-12-01"), new_row("2015-12-02") | row])
