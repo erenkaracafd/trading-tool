@@ -4,8 +4,8 @@ Made on 2026-12-27 for issue [#148](https://github.com/erenkaracafd/trading-tool
 for research, not a strategy: nothing here trades, no package is installed and no model is trained. The settings
 below are research settings. The maintainer can change them before R1 starts, not after a result is known.
 
-**No research issue starts before the maintainer has decided on the data source** (part 10). The figures below come
-from Yahoo candles that are already stored: a first estimate, to be repeated with the chosen source.
+**The data source is decided** (part 10): the official end-of-day files of Borsa Istanbul. The figures below come from
+Yahoo candles that were stored before the decision: a first estimate, to be repeated with the official files.
 
 ## 1. The question
 
@@ -24,7 +24,7 @@ carry such a test, and how to test without looking ahead.
 - **Moment:** after the close of t. Nothing later may be known. Entry at the open of t+1, exit at the close of t+5
   (trading days of the exchange).
 - **Gross return:** `(close[t+5] + dividends of t+2 to t+5) / open[t+1] - 1`, dividends before tax. Costs: 0.30% for
-  the round trip, an assumption until DEC-8 names the figure.
+  the round trip, as DEC-8 sets it (0.15% for each purchase and each sale).
 - **Target:** 1 if the return after costs is above the median gross return of the day's stocks, else 0. In lira, the
   share of positive returns moves with the market and inflation from year to year; the comparison with the median
   hardly does (table below).
@@ -95,9 +95,9 @@ only if one of the 11 met the limits and it beats that one. As an exercise it ma
 A training row is dropped when its target reaches into the judged year.
 
 **The exam** is January 2023 to the last full month: one frozen recipe (of those that meet every limit, the one with
-the highest mean rank correlation), a new fit each year. It opens once, after the recipe is committed, the strategy
-versions of DEC-8 are fixed in the plan (the baselines show how simple rules did then) and the maintainer says yes.
-The report says whether the BIST strategy was judged on these years before.
+the highest mean rank correlation), a new fit each year. It opens once, after the recipe is committed and the
+maintainer says yes. The strategy versions of DEC-8 are fixed since 2026-12-27, so what the baselines show about these
+years cannot shape them. The report says whether the BIST strategy was judged on these years before.
 
 ## 7. Measures and limits to go on
 
@@ -144,11 +144,14 @@ the 20 days before, 1,135 stock days of 2016 to 2022 change between thin and not
 
 ## 9. Repeatable
 
-- One frozen copy of the data for the whole research: a later download can differ (Yahoo rewrites prices at a split).
+- One frozen copy of the data for the whole research: a later download can differ.
 - Per run one line in `storage/research/runs.jsonl` (gitignored): fingerprints of the candles (SHA-256 of the
   manifests), calendar and recipe, commit, seeds, versions, all figures. In the repository only the summary.
 
 ## 10. Data and permission
+
+**Decided on 2026-12-27:** the source for everything on BIST that counts is the official end-of-day files of Borsa
+Istanbul, which the maintainer downloads by hand. No new candle is requested from Yahoo for this research.
 
 **Stored today:** daily prices, volume, dividends and splits of 611 listed stocks from Yahoo Finance through yfinance,
 downloaded on 2026-12-27 for issue #222; the [data check](BIST_DATA_CHECK.md) describes BIST 100. Missing: companies
@@ -165,24 +168,19 @@ within the daily limit that Yahoo does not record, the tax on dividends.
   Istanbul allows no copying or storing of its information without its written consent. The data check takes its
   member lists from that site.
 
-On 2026-09-17 the maintainer chose Yahoo through yfinance for personal, research and paper use and accepted its
-licensing risk ([#136](https://github.com/erenkaracafd/trading-tool/issues/136),
-[Gate A disposition](GATE_A_FINAL_DISPOSITION.md)), without a word on automated collection.
-
-**The planning chat proposes the exchange's own DataStore instead: Yahoo's terms speak against the present source.**
-It read the pages and the agreement on 2026-12-27 without signing in. No link: the agreement bars links to it.
+**The official files** are on the exchange's DataStore. The planning chat read its pages and agreement on 2026-12-27
+without signing in. No link: the agreement bars links to it. No paid data and no key.
 
 - Share market, file *Gün Sonu Fiyat ve İşlem Hacmi Bilgileri* (end-of-day prices and volumes): one a month, from
   before September 2008 to November 2026, each shown at 0 TL. It needs an account that only the maintainer can open.
 - Its fields, for each share of the day (so of companies that left later too): date, code, market, in BIST 100 and 30,
   previous close, open, low, high, close and average price, traded value and quantity, reference price, gross
-  settlement, trading halt. The reference price should show capital increases and dividends exactly; a file has to prove it.
+  settlement, trading halt. The reference price should show capital increases and dividends exactly; to be checked.
 - Its agreement allows the user's own studies only: no sharing or publishing of the data, no robots or collecting
   software on the account, and the exchange can ask for copies and analyses to be deleted. So the files are downloaded
   by hand and read only by local programs, with no raw row in the repository or a chat and only figures over many
   stocks in documents.
-
-**The maintainer decides the source before R1a;** no research issue starts before. No paid data and no key.
+- Two more official lists come with the prices: the index values and the monthly capital increases.
 
 ## 11. Computer
 
@@ -207,8 +205,8 @@ and memory from official pages, and no test on days that the model may have read
 
 ## 13. The next issues
 
-R1a starts when DEC-8 is recorded (costs, list of stocks, its versions fixed), the data source is decided and the
-maintainer has said yes to R1. Each later issue needs its own yes.
+R1a starts when the official files are imported and checked (an issue of M5 that follows as soon as the files are
+there) and the maintainer has said yes to R1. Each later issue needs its own yes.
 
 **R1a: table, tests against leaks, baselines on 2019 to 2022.**
 
