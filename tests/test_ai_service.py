@@ -266,7 +266,7 @@ def _imported(path: Path, root: Path):
             yield from (f"{module}.{alias.name}" for alias in node.names)
 
 
-def test_nothing_in_the_app_imports_the_ai_package():
+def test_nothing_in_the_app_imports_the_ai_package(tmp_path):
     root = Path(__file__).resolve().parents[1]
     package = root / "trade_tool"
     files = [root / "app.py",
@@ -274,5 +274,14 @@ def test_nothing_in_the_app_imports_the_ai_package():
 
     assert {"cli.py", "streamlit_app.py", "pipeline.py", "execution.py"} <= {p.name for p in files}
     for path in files:
-        imported = [n for n in _imported(path, root) if f"{n}.".startswith("trade_tool.ai.")]
+        source, top = path, root
+        if path == package / "cli.py":  # may import it, but only inside a function (--ai-mode)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    node.body = [ast.Pass()]  # what is left runs when the module is imported
+            source, top = tmp_path / "trade_tool" / "cli.py", tmp_path
+            source.parent.mkdir()
+            source.write_text(ast.unparse(tree), encoding="utf-8")
+        imported = [n for n in _imported(source, top) if f"{n}.".startswith("trade_tool.ai.")]
         assert not imported, f"{path}: {imported}"

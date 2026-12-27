@@ -18,7 +18,7 @@ AI_SCHEMA_VERSION = 1
 
 
 class AIMode(str, Enum):
-    """Vocabulary only; runtime mode handling is a later slice."""
+    """Whether the shadow service asks its provider; ``--ai-mode`` of the command line."""
 
     DISABLED = "DISABLED"
     SHADOW = "SHADOW"
