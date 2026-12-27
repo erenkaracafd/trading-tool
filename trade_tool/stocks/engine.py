@@ -25,7 +25,7 @@ MAX_STOCK_SHARE = 0.15  # most of the equity in one stock
 MIN_STOP_DISTANCE = 0.02  # of the opening price
 MAX_STOP_DISTANCE = 0.15
 MAX_OPENING_GAP = 0.03  # above the reference price
-DAILY_LOSS_LIMIT = 0.05  # of the equity
+DAILY_LOSS_LIMIT = 0.05  # of the equity at the close of the day before
 COST_SHARE = 0.0015  # of the value of each purchase and each sale
 DIVIDEND_TAX = 0.15
 
@@ -155,6 +155,7 @@ def run(
     for number, day in enumerate(days):
         today = {symbol: series[day] for symbol, series in bars.items() if day in series}
         closed_before = len(trades)
+        start_equity = equity  # at the close of the day before
 
         # 1. Ex-date, before the opening.
         references = {
@@ -257,7 +258,7 @@ def run(
             leaving = sum(1 for s, p in positions.items() if p.due or s in decision.sells)
             buys = decision.buys[:MAX_POSITIONS - len(positions) + leaving]
             lost = -sum(trade.result for trade in trades[closed_before:])
-            if buys and lost >= DAILY_LOSS_LIMIT * equity * (1 - _TOLERANCE):
+            if buys and lost >= DAILY_LOSS_LIMIT * start_equity * (1 - _TOLERANCE):
                 skipped["daily_loss"] += len(buys)
                 buys = ()
             orders = Decision(buys, decision.sells)

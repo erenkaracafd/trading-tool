@@ -432,8 +432,8 @@ def test_the_places_of_sales_that_are_still_due_are_counted_as_free():
 
 
 @pytest.mark.parametrize(("opening", "blocked"), [
-    (70, False),  # a loss of 4,538; 5% of the equity of 95,462 is 4,773
-    (67, True),  # 4,988; 5% of 95,012 is 4,751 (of the 99,978 of the day before: 4,999)
+    (66.93, False),  # a loss of 4,998; 5% of the 99,978 of the day before is 4,999
+    (66.92, True),  # a loss of 5,000
 ])
 def test_no_purchase_is_ordered_after_a_day_that_lost_5_percent(opening, blocked):
     crash = bar(opening, opening + 1, opening - 1, opening)
@@ -441,6 +441,26 @@ def test_no_purchase_is_ordered_after_a_day_that_lost_5_percent(opening, blocked
     result = simulate(Rules({0: buy("X", atr=1), 2: buy("K"), 3: buy("L")}, atr=1), bars)
 
     assert held(result) == (["L"] if blocked else ["K", "L"])  # the next day is free again
+    assert result.skipped == ({"daily_loss": 1} if blocked else {})
+
+
+@pytest.mark.parametrize(("x_opening", "y_days", "blocked"), [
+    # Y triples: 5% of the day's own equity of 123,942 would allow the loss of 6,036.
+    (60, (bar(100, 300, 100, 300), bar(300)), True),
+    # Y is locked at half: 5% of the day's own 87,939 is less than the loss of 4,538.
+    (70, (bar(50), bar(50)), False),
+])
+def test_the_loss_is_held_against_the_equity_of_the_day_before(x_opening, y_days, blocked):
+    # 150 shares of X and of Y make 99,955 at the close before X is sold and Y moves.
+    crash = bar(x_opening, x_opening + 1, x_opening - 1, x_opening)
+    bars = {
+        "X": stock(bar(100), bar(100), crash, bar(x_opening)),
+        "Y": stock(bar(100), bar(100), *y_days),
+        **quiet(4, "K"),
+    }
+    result = simulate(Rules({0: buy("X", "Y", atr=1), 2: buy("K")}, atr=1), bars)
+
+    assert ("K" in held(result)) is not blocked
     assert result.skipped == ({"daily_loss": 1} if blocked else {})
 
 
