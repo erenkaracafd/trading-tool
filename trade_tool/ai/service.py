@@ -2,8 +2,8 @@
 
 ``DISABLED`` does nothing. ``SHADOW`` asks the provider about an already built request,
 checks the answer against it and returns a typed outcome. No answer reaches a decision,
-a size, a stop, an order, the ledger or the audit. Nothing in the app imports this
-module yet.
+a size, a stop, an order, the ledger or the decision audit. The command line runs it for
+``--ai-mode shadow`` (``trade_tool.ai.loop``).
 """
 
 from collections import deque

@@ -156,6 +156,7 @@ class TradeExecutor:
         self.last_entry_attempt = None
         self.last_decision_plan: Optional[object] = None
         self.last_decision_audit_error: Optional[str] = None
+        self.last_cycle_audit: Optional[object] = None  # of the last evaluate_and_trade_all
 
 
 
