@@ -117,4 +117,9 @@ day,kind,ticker,other,ratio,source,note
 2024-04-02,spin_off,GE,GEV,0.25,https://www.gevernova.com/news/press-releases/ge-vernova-completes-spin-off-begins-trading-new-york-stock-exchange,
 2024-06-25,spin_off,ILMN,GRAL,0.166667,https://www.prnewswire.com/news-releases/illumina-board-of-directors-approves-spin-off-of-grail-declares-spin-off-dividend-of-grail-shares-302162479.html,distributed 2024-06-24; GRAL regular way from 2024-06-25
 2024-09-30,spin_off,J,AMTM,1,https://www.prnewswire.com/news-releases/jacobs-solutions-announces-record-date-and-distribution-date-for-the-spin-off-of-its-critical-mission-solutions-and-cyber--intelligence-government-services-businesses-302247399.html,distributed 2024-09-27
+2025-02-07,spin_off,LEN,MRP,0.5,https://investors.lennar.com/press-releases/2025/01-10-2025-230022870,distributed before the open
+2025-02-24,spin_off,WDC,SNDK,0.333333,https://www.sec.gov/Archives/edgar/data/106040/000010604025000012/wdc8-khardxspin.htm,distributed 2025-02-21 before midnight; SNDK traded from 2025-02-24
 2025-05-16,spin_off,J,AMTM,0.060835,https://www.sec.gov/Archives/edgar/data/52988/000005298825000032/exhibit991-supplementalinf.htm,rest of the Amentum shares that Jacobs had kept
+2025-06-30,spin_off,FTV,RAL,0.333333,https://investors.fortive.com/sec-filings/all-sec-filings/content/0001659166-25-000104/ftv-20250627.htm,distributed 2025-06-28; RAL traded from 2025-06-30
+2025-10-30,spin_off,HON,SOLS,0.25,https://www.honeywell.com/us/en/news/press-releases/2025/10/honeywell-completes-spin-off-of-solstice-advanced-materials,
+2025-11-03,spin_off,DD,Q,0.5,https://www.prnewswire.com/news-releases/dupont-completes-separation-of-qnity-electronics-302602038.html,distributed 2025-11-01
