@@ -117,9 +117,17 @@ day,kind,ticker,other,ratio,source,note
 2024-04-02,spin_off,GE,GEV,0.25,https://www.gevernova.com/news/press-releases/ge-vernova-completes-spin-off-begins-trading-new-york-stock-exchange,
 2024-06-25,spin_off,ILMN,GRAL,0.166667,https://www.prnewswire.com/news-releases/illumina-board-of-directors-approves-spin-off-of-grail-declares-spin-off-dividend-of-grail-shares-302162479.html,distributed 2024-06-24; GRAL regular way from 2024-06-25
 2024-09-30,spin_off,J,AMTM,1,https://www.prnewswire.com/news-releases/jacobs-solutions-announces-record-date-and-distribution-date-for-the-spin-off-of-its-critical-mission-solutions-and-cyber--intelligence-government-services-businesses-302247399.html,distributed 2024-09-27
-2025-02-07,spin_off,LEN,MRP,0.5,https://investors.lennar.com/press-releases/2025/01-10-2025-230022870,distributed before the open
+2025-01-21,spin_off,LEN,MRP,0.5,https://investors.lennar.com/press-releases/2025/01-21-2025-140503880,shares bought from the record date on got none; distributed 2025-02-07
 2025-02-24,spin_off,WDC,SNDK,0.333333,https://www.sec.gov/Archives/edgar/data/106040/000010604025000012/wdc8-khardxspin.htm,distributed 2025-02-21 before midnight; SNDK traded from 2025-02-24
 2025-05-16,spin_off,J,AMTM,0.060835,https://www.sec.gov/Archives/edgar/data/52988/000005298825000032/exhibit991-supplementalinf.htm,rest of the Amentum shares that Jacobs had kept
 2025-06-30,spin_off,FTV,RAL,0.333333,https://investors.fortive.com/sec-filings/all-sec-filings/content/0001659166-25-000104/ftv-20250627.htm,distributed 2025-06-28; RAL traded from 2025-06-30
 2025-10-30,spin_off,HON,SOLS,0.25,https://www.honeywell.com/us/en/news/press-releases/2025/10/honeywell-completes-spin-off-of-solstice-advanced-materials,
 2025-11-03,spin_off,DD,Q,0.5,https://www.prnewswire.com/news-releases/dupont-completes-separation-of-qnity-electronics-302602038.html,distributed 2025-11-01
+2026-01-05,spin_off,CMCSA,VSNT,0.04,https://www.sec.gov/Archives/edgar/data/1166691/000095010326000079/dp239108_ex9901.htm,distributed 2026-01-02 after the close
+2026-04-01,spin_off,APTV,VGNT,0.333333,https://ir.versigent.com/news/news-details/2026/Versigent-Launches-as-New-Publicly-Traded-Company/default.aspx,
+2026-06-01,spin_off,FDX,FDXF,0.5,https://newsroom.fedex.com/newsroom/global-english/fedex-completes-spin-off-of-fedex-freight,
+2026-06-29,spin_off,HON,HONA,1,https://www.honeywell.com/us/en/news/press-releases/2026/06/honeywell-technologies-launches-independent-pure-play-automation-company-following-honeywell-aerospace-spin-off,1 per 2 shares before the 1-for-2 reverse split
+2026-06-29,split,HON,,0.5,https://www.honeywell.com/us/en/news/press-releases/2026/06/honeywell-technologies-launches-independent-pure-play-automation-company-following-honeywell-aerospace-spin-off,1-for-2 reverse split
+2026-07-01,spin_off,SPGI,MBGL,1,https://press.spglobal.com/2026-07-01-S-P-GLOBAL-INC-COMPLETES-SEPARATION-OF-MOBILITY-GLOBAL-INC,
+2026-10-01,spin_off,CTVA,VYLR,1,https://www.prnewswire.com/news-releases/corteva-announces-effectiveness-of-vylors-form-10-registration-statement-302889961.html,
+2026-12-07,spin_off,IP,SMDS,0.359357,https://www.prnewswire.com/news-releases/confirmation-of-distribution-ratio-for-spin-off-of-emea-packaging-business-302956255.html,DS Smith ADSs per share; the ADS holds five ordinary shares
