@@ -1,10 +1,11 @@
 """Turn the decisions of a daily stock strategy into the trades of an account.
 
-The rules are the maintainer's (DEC-8). The engine knows no strategy and no data
-source: ``run`` takes the trading days, the bars of each stock and an object that
-decides at each close, so a replay and a paper account can use the same code. It
-works with the real prices and shares of each day and writes nothing. The account
-is in TRY or, with the dollar rates, in US dollars (DEC-16).
+The rules are the maintainer's: DEC-8 for BIST, DEC-11 for US stocks. The engine knows no
+strategy and no data source: ``run`` takes the trading days, the bars of each stock and an
+object that decides at each close, so a replay and a paper account can use the same code.
+It works with the real prices and shares of each day and writes nothing. The account is in
+the money of the prices; one on BIST prices can also be in US dollars, with the dollar
+rates (DEC-16). ``Terms`` holds what else differs between markets.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ from typing import Mapping, Optional, Sequence
 
 from trade_tool.stocks.model import Bar, Decision, Strategy
 
-# The numbers of DEC-8.
-INITIAL_CASH = 100_000.0  # TRY
+# The numbers of DEC-8. Where DEC-11 has others, ``Terms`` holds them.
+INITIAL_CASH = 100_000.0  # in the money of the prices
 RISK_SHARE = 0.005  # planned risk of a trade, as a share of the equity
 MIN_PLANNED_SHARE = 0.35  # of the planned risk or value; a smaller position is not bought
 MAX_POSITIONS = 10
@@ -35,8 +36,21 @@ _TOLERANCE = 1e-9
 
 
 @dataclass(frozen=True)
+class Terms:
+    """What differs between markets; the defaults are the numbers of DEC-8."""
+
+    cost_share: float = COST_SHARE
+    dividend_tax: float = DIVIDEND_TAX
+    max_positions: int = MAX_POSITIONS
+    price_limits: bool = True  # False: no stock is ever locked
+
+
+US_TERMS = Terms(cost_share=0.001, dividend_tax=0.20, price_limits=False)  # DEC-11
+
+
+@dataclass(frozen=True)
 class Trade:
-    """A closed trade. The prices are in TRY, the sums in the money of the account.
+    """A closed trade. The prices are in the money of the market, the sums in that of the account.
 
     ``shares`` are those bought; after a split another number is sold. ``risk`` is
     their number times the distance to the first stop, ``costs`` cover both fills,
@@ -72,7 +86,7 @@ class Position:
     ``entry_price``, ``shares_bought``, ``first_stop``, ``risk`` and ``entry_rate`` are
     those of the purchase; ``shares``, ``stop``, ``highest`` and ``last_close`` follow
     the splits and dividends since. ``risk`` and ``dividends`` are money of the account,
-    the prices are in TRY.
+    the prices are in the money of the market.
     """
 
     symbol: str
@@ -88,7 +102,7 @@ class Position:
     dividends: float = 0.0  # received so far, net of tax
     days_held: int = 0  # trading days of the run, the day of the purchase included
     due: Optional[str] = None  # the reason of a sale that is still waiting
-    entry_rate: float = 1.0  # TRY for one unit of the account's money at the purchase
+    entry_rate: float = 1.0  # the market's money for one of the account's at the purchase
 
 
 @dataclass(frozen=True)
@@ -121,28 +135,35 @@ def run(
     strategy: Strategy,
     *,
     first_stop_atr: float,
-    trailing_stop_atr: float,
+    trailing_stop_atr: Optional[float],
     max_days: Optional[int] = None,
     weight: Optional[float] = None,
     initial_cash: float = INITIAL_CASH,
     usd_try: Optional[Mapping[date, float]] = None,
     conversion_cost: float = 0.0,
+    terms: Terms = Terms(),
+    final_prices: Optional[Mapping[str, float]] = None,
 ) -> RunResult:
-    """What ``strategy`` would have made on ``days``, by the rules of DEC-8.
+    """What ``strategy`` would have made on ``days``, on the ``terms`` of its market.
 
     ``bars[symbol][day]`` is a stock's bar on a day on which it traded. ``weight``
     buys that share of the equity instead of sizing by the risk, and ``max_days``
-    sells at the close of a position's last day. Days out of order, bars or an ATR
+    sells at the close of a position's last day. Without ``trailing_stop_atr`` a stop
+    moves only with splits and dividends. ``final_prices[symbol]`` is what a position
+    closes at when the stock's bars end before the run does (a takeover, a failure);
+    without it the last close counts. Days out of order, bars, an ATR or a final price
     that cannot be true and decisions that break ``Decision`` raise ``ValueError``.
 
     ``usd_try``, the TRY for one dollar by day, makes it an account in dollars
     (DEC-16): cash, equity, risk, costs, dividends and results. Everything that a
     day brings is changed at that day's rate, and ``conversion_cost`` is the share
-    of each change that is lost. ``initial_cash`` is TRY either way and changes at
-    the first rate without that cost. Prices, stops and every rule stay in TRY.
+    of each change that is lost. ``initial_cash`` is in the money of the prices either
+    way and changes at the first rate without that cost. Prices, stops and every rule
+    stay in TRY.
     """
     days = list(days)
-    _check(days, bars)
+    final_prices = final_prices or {}
+    _check(days, bars, final_prices)
     rates = _rates(days, usd_try, conversion_cost)
     ends = _ends(days, bars)
     cash = equity = float(initial_cash) / rates[days[0]]  # the equity of the last close
@@ -157,11 +178,13 @@ def run(
         nonlocal cash
         position = positions.pop(symbol)
         value = position.shares * price / rates[day]
-        cash += value * (1 - COST_SHARE) * (1 - conversion_cost)
+        cash += value * (1 - terms.cost_share) * (1 - conversion_cost)
         paid = position.shares_bought * position.entry_price / position.entry_rate
         # The cost of both fills, and of the money changed for them and the dividends.
-        changed = paid * (1 + COST_SHARE) + value * (1 - COST_SHARE) + position.dividends
-        costs = (paid + value) * COST_SHARE + changed * conversion_cost
+        changed = (
+            paid * (1 + terms.cost_share) + value * (1 - terms.cost_share) + position.dividends
+        )
+        costs = (paid + value) * terms.cost_share + changed * conversion_cost
         trades.append(Trade(
             symbol, position.entry_day, position.entry_price, day, price,
             position.shares_bought, position.first_stop, position.risk, costs,
@@ -174,16 +197,16 @@ def run(
         closed_before = len(trades)
         start_equity = equity  # at the close of the day before
 
-        # 1. Ex-date, before the opening.
+        # 1. Ex-date, before the opening. A reference matters only where a stock can lock.
         references = {
             symbol: (closes[symbol] - bar.dividend) / bar.split
             for symbol, bar in today.items()
-            if symbol in closes
+            if terms.price_limits and symbol in closes
         }
         for symbol, position in positions.items():
             bar = today.get(symbol)
             if bar is not None:
-                received = position.shares * bar.dividend * (1 - DIVIDEND_TAX) / rate
+                received = position.shares * bar.dividend * (1 - terms.dividend_tax) / rate
                 cash += received * (1 - conversion_cost)
                 position.dividends += received
                 position.shares *= bar.split
@@ -214,7 +237,7 @@ def run(
             if _above(bar.open, reference * (1 + MAX_OPENING_GAP)):
                 skipped["gap"] += 1
                 continue
-            if len(positions) >= MAX_POSITIONS:
+            if len(positions) >= terms.max_positions:
                 skipped["full"] += 1
                 continue
             distance = first_stop_atr * candidate.atr / bar.split
@@ -223,11 +246,13 @@ def run(
                 continue
             distance = max(distance, MIN_STOP_DISTANCE * bar.open)
             price = bar.open / rate  # of one share, in the money of the account
-            shares = _shares(price, distance / rate, equity, cash, weight, conversion_cost)
+            shares = _shares(
+                price, distance / rate, equity, cash, weight, terms.cost_share, conversion_cost
+            )
             if not shares:
                 skipped["too_small"] += 1
                 continue
-            cash -= _paid(shares, price, conversion_cost)
+            cash -= _paid(shares, price, terms.cost_share, conversion_cost)
             stop = bar.open - distance
             positions[symbol] = Position(
                 symbol, day, bar.open, shares, stop, shares * distance / rate,
@@ -249,8 +274,8 @@ def run(
             expired = max_days is not None and position.days_held >= max_days
             if expired and bar is not None and not _locked(bar, references.get(symbol)):
                 sell(symbol, day, bar.close, "max_days")
-            elif ends.get(symbol) == day:
-                sell(symbol, day, bar.close, "bars_end")  # no opening will follow
+            elif ends.get(symbol) == day:  # no opening will follow
+                sell(symbol, day, final_prices.get(symbol, bar.close), "bars_end")
             elif expired:
                 position.due = position.due or "max_days"
 
@@ -266,15 +291,16 @@ def run(
             bar = today.get(symbol)
             if bar is not None:
                 position.highest = max(position.highest, bar.high)
-                atr = _checked_atr(strategy.atr(day, symbol), symbol, day)
-                position.stop = max(position.stop, position.highest - trailing_stop_atr * atr)
+                if trailing_stop_atr is not None:
+                    atr = _checked_atr(strategy.atr(day, symbol), symbol, day)
+                    position.stop = max(position.stop, position.highest - trailing_stop_atr * atr)
 
         # 8. Decision; nothing is decided on the last day.
         if number + 1 < len(days):
             decision = strategy.decide(day, tuple(positions))
             _check_decision(decision, positions, day)
             leaving = sum(1 for s, p in positions.items() if p.due or s in decision.sells)
-            buys = decision.buys[:MAX_POSITIONS - len(positions) + leaving]
+            buys = decision.buys[:terms.max_positions - len(positions) + leaving]
             lost = -sum(trade.result for trade in trades[closed_before:])
             if buys and lost >= DAILY_LOSS_LIMIT * start_equity * (1 - _TOLERANCE):
                 skipped["daily_loss"] += len(buys)
@@ -296,22 +322,23 @@ def run(
             "initial_cash": initial_cash,
             "risk_share": RISK_SHARE,
             "min_planned_share": MIN_PLANNED_SHARE,
-            "max_positions": MAX_POSITIONS,
+            "max_positions": terms.max_positions,
             "max_stock_share": MAX_STOCK_SHARE,
             "min_stop_distance": MIN_STOP_DISTANCE,
             "max_stop_distance": MAX_STOP_DISTANCE,
             "max_opening_gap": MAX_OPENING_GAP,
             "daily_loss_limit": DAILY_LOSS_LIMIT,
-            "cost_share": COST_SHARE,
-            "dividend_tax": DIVIDEND_TAX,
+            "cost_share": terms.cost_share,
+            "dividend_tax": terms.dividend_tax,
+            **({} if terms.price_limits else {"price_limits": False}),
             **({} if usd_try is None else {"currency": "USD", "conversion_cost": conversion_cost}),
         },
     )
 
 
-def _paid(shares: int, price: float, conversion_cost: float) -> float:
+def _paid(shares: int, price: float, cost_share: float, conversion_cost: float) -> float:
     """What a purchase takes from the cash; ``price`` is one share in the account's money."""
-    return shares * price * (1 + COST_SHARE) * (1 + conversion_cost)
+    return shares * price * (1 + cost_share) * (1 + conversion_cost)
 
 
 def _shares(
@@ -320,6 +347,7 @@ def _shares(
     equity: float,
     cash: float,
     weight: Optional[float],
+    cost_share: float,
     conversion_cost: float,
 ) -> int:
     """Whole shares to buy at ``price``; 0 when too little is left (the 35% rule).
@@ -332,8 +360,8 @@ def _shares(
     else:
         planned, per_share = weight * equity, price
     shares = math.floor(min(planned / per_share, MAX_STOCK_SHARE * equity / price) + _TOLERANCE)
-    shares = min(shares, math.floor(cash / _paid(1, price, conversion_cost)))
-    if _paid(shares, price, conversion_cost) > cash:  # rounding: the cash never goes below zero
+    shares = min(shares, math.floor(cash / _paid(1, price, cost_share, conversion_cost)))
+    if _paid(shares, price, cost_share, conversion_cost) > cash:  # rounding: never below zero
         shares -= 1
     if shares < 1 or shares * per_share < MIN_PLANNED_SHARE * planned * (1 - _TOLERANCE):
         return 0
@@ -343,7 +371,7 @@ def _shares(
 def _rates(
     days: Sequence[date], usd_try: Optional[Mapping[date, float]], conversion_cost: float
 ) -> dict[date, float]:
-    """The TRY for one unit of the account's money on each day: 1 for an account in TRY."""
+    """The market's money for one of the account's on each day: TRY for a dollar, else 1."""
     if usd_try is None:
         if conversion_cost:
             raise ValueError("a conversion cost belongs to an account in dollars")
@@ -385,10 +413,17 @@ def _ends(
     }
 
 
-def _check(days: Sequence[date], bars: Mapping[str, Mapping[date, Bar]]) -> None:
-    """Refuse an empty run, days out of order and bars that cannot be true."""
+def _check(
+    days: Sequence[date],
+    bars: Mapping[str, Mapping[date, Bar]],
+    final_prices: Mapping[str, float],
+) -> None:
+    """Refuse an empty run, days out of order and bars or final prices that cannot be true."""
     if not days:
         raise ValueError("no trading days")
+    for symbol, price in final_prices.items():
+        if not (math.isfinite(price) and price >= 0):
+            raise ValueError(f"{symbol}: the final price is {price}")
     for earlier, later in zip(days, days[1:]):
         if later <= earlier:
             raise ValueError(f"days out of order: {later} after {earlier}")

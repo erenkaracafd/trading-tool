@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 
 from trade_tool.indicators import TechnicalIndicators
-from trade_tool.stocks import signals
 from trade_tool.stocks.model import Candidate, Decision
 from trade_tool.stocks.rules import VERSIONS, Version, round_2
 from trade_tool.stocks.signals import RuleStrategy
@@ -239,9 +238,8 @@ def test_the_rows_each_indicator_needs(version, rows):
 
 
 @pytest.mark.parametrize("return_days, rows", [(60, 61), (5, 21)])
-def test_the_rank_needs_61_rows_for_the_return_and_21_for_the_deviation(monkeypatch, return_days, rows):
-    monkeypatch.setattr(signals, "RETURN_DAYS", return_days)
-    version = replace(VERSIONS["B4"], trend_sma=10)
+def test_the_rank_needs_61_rows_for_the_return_and_21_for_the_deviation(return_days, rows):
+    version = replace(VERSIONS["B4"], trend_sma=10, return_days=return_days)
 
     def bought(count):
         calendar = days(count)
