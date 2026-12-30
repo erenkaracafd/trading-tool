@@ -160,6 +160,7 @@ Known variables at this checkpoint:
 
 - `TWELVE_DATA_API_KEY` — Gate A market-data activation.
 - `CRYPTOPANIC_API_TOKEN` — optional legacy crypto-news token; not a BIST-news design substitute.
+- `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` — Gate E, the free US prices of the US stock test (#257). They belong to a paper-only account that cannot hold money or send a real order, and the program sends them to the data address only.
 
 Future provider variable names are added only by the issue/PR that introduces the corresponding normalized provider boundary.
 
