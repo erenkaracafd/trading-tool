@@ -93,3 +93,13 @@ day,kind,ticker,other,ratio,source,note
 2020-10-09,spin_off,FTV,VNT,0.4,https://investors.fortive.com/news-events/press-releases/detail/107/fortive-completes-spin-off-of-vontier,
 2020-10-09,wrong_split,FTV,,,https://investors.fortive.com/news-events/press-releases/detail/107/fortive-completes-spin-off-of-vontier,
 2020-11-17,spin_off,PFE,VTRS,0.124079,https://www.pfizer.com/news/press-release/press-release-detail/pfizer-completes-transaction-combine-its-upjohn-business,effective 2020-11-16
+2020-12-15,spin_off,AIV,AIRC,1,https://www.sec.gov/Archives/edgar/data/922864/000119312520317477/d772672d8k.htm,
+2020-12-15,wrong_split,AIV,,,https://www.sec.gov/Archives/edgar/data/922864/000119312520317477/d772672d8k.htm,
+2021-02-16,spin_off,FTI,THNPF,0.2,https://www.sec.gov/Archives/edgar/data/1681459/000114036121004982/nt10016372x18_8k.htm,Technip Energies; main listing Euronext Paris
+2021-06-03,spin_off,MRK,OGN,0.1,https://www.merck.com/news/merck-declares-record-date-and-dividend-for-the-organon-co-spinoff/,
+2021-07-01,spin_off,DTE,DTM,0.5,https://www.globenewswire.com/news-release/2021/07/01/2256594/0/en/DTE-Energy-Completes-Spin-Off-of-DT-Midstream.html,
+2021-08-03,spin_off,BBWI,VSCO,0.333333,https://investors.bbwinc.com/news-releases/news-release-details/bath-body-works-inc-completes-separation-victorias-secret,distributed 2021-08-02 after the close
+2021-08-03,ticker_change,LB,BBWI,1,https://investors.bbwinc.com/news-releases/news-release-details/bath-body-works-inc-completes-separation-victorias-secret,L Brands renamed Bath & Body Works
+2021-10-01,spin_off,IP,SLVM,0.090909,https://www.prnewswire.com/news-releases/international-paper-company-announces-completion-of-sylvamo-corporation-spin-off-301389456.html,
+2021-11-04,spin_off,IBM,KD,0.2,https://www.prnewswire.com/news-releases/kyndryl-completes-separation-from-ibm-301415957.html,distributed 2021-11-03 in the evening
+2021-11-15,spin_off,O,ONL,0.1,https://www.prnewswire.com/news-releases/realty-income-completes-spin-off-of-orion-office-reit-301423923.html,
