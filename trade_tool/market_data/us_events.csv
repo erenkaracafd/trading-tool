@@ -1,0 +1,41 @@
+# Events of S&P 500 members, 2016 to 2026, that the price source gets wrong or lacks. Each row is confirmed on the official page in "source".
+# day: the first morning without the right to the new shares. ratio of a spin_off: new shares per one share of the parent as it trades that morning (after a split of the same morning).
+day,kind,ticker,other,ratio,source,note
+2016-04-08,spin_off,UA,UA.C,1,https://www.sec.gov/Archives/edgar/data/0001336917/000133691716000068/exhibit991march162016.htm,class C stock dividend distributed 2016-04-07
+2016-05-16,spin_off,WRK,NGVT,0.166667,https://www.sec.gov/Archives/edgar/data/0001636023/000117184316009338/exh_991.htm,
+2016-05-16,wrong_split,WRK,,,https://www.sec.gov/Archives/edgar/data/0001636023/000117184316009338/exh_991.htm,
+2016-07-05,spin_off,DHR,FTV,0.5,https://www.sec.gov/Archives/edgar/data/0001659166/000119312516643459/d208926dex991.htm,
+2016-07-05,wrong_split,DHR,,,https://www.sec.gov/Archives/edgar/data/0001659166/000119312516643459/d208926dex991.htm,
+2016-10-03,spin_off,APD,VSM,0.5,https://www.prnewswire.com/news-releases/air-products-completes-spin-off-of-versum-materials-300337710.html,
+2016-10-03,spin_off,HON,ASIX,0.04,https://www.sec.gov/Archives/edgar/data/0001673985/000093041316008682/c86429_10q.htm,
+2016-10-03,wrong_split,HON,,,https://www.sec.gov/Archives/edgar/data/0001673985/000093041316008682/c86429_10q.htm,
+2016-10-31,spin_off,JCI,ADNT,0.1,https://investors.adient.com/news-releases/2016/10-31-2016-113127147,
+2016-11-01,new_company,AA,,,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,Alcoa Corporation takes the ticker
+2016-11-01,ticker_change,AA,ARNC,1,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,Alcoa Inc. renamed Arconic
+2016-11-01,wrong_split,AA,,,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,
+2016-11-01,spin_off,ARNC,AA,0.333333,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,
+2016-11-01,spin_off,HCP,QCP,0.2,https://ir.healthpeak.com/news/news-details/2016/HCP-Inc.-Completes-Spin-Off-of-Quality-Care-Properties-Inc.-10-31-2016/default.aspx,
+2016-11-01,wrong_split,HCP,,,https://ir.healthpeak.com/news/news-details/2016/HCP-Inc.-Completes-Spin-Off-of-Quality-Care-Properties-Inc.-10-31-2016/default.aspx,
+2016-11-01,spin_off,YUM,YUMC,1,https://www.sec.gov/Archives/edgar/data/1673358/000156459017003681/yumc-10k_20161231.htm,
+2017-01-03,spin_off,XRX,CNDT,0.2,https://www.news.xerox.com/news/Xerox-completes-separation-of-Conduent,distributed 2016-12-31
+2017-01-03,wrong_split,XRX,,,https://www.news.xerox.com/news/Xerox-completes-separation-of-Conduent,
+2017-01-04,spin_off,HLT,HGV,0.3,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1 per 10 shares before the 1-for-3 reverse split
+2017-01-04,spin_off,HLT,PK,0.6,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1 per 5 shares before the 1-for-3 reverse split
+2017-01-04,split,HLT,,0.333333,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1-for-3 reverse split
+2017-01-04,wrong_split,HLT,,,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,
+2017-01-30,spin_off,VAR,VREX,0.4,https://www.sec.gov/Archives/edgar/data/0001681622/000119312517022649/d146912dex992.htm,distributed 2017-01-28
+2017-02-02,spin_off,BIIB,BIVV,0.5,https://www.sec.gov/Archives/edgar/data/875045/000087504517000007/ex991pressrelease2-1x17.htm,
+2017-04-03,spin_off,HPE,DXC,0.085904,https://www.sec.gov/Archives/edgar/data/1645590/000162828017003399/hpe-040620178kxex991.htm,distributed 2017-04-01
+2017-04-03,wrong_split,HPE,,,https://www.sec.gov/Archives/edgar/data/1645590/000162828017003399/hpe-040620178kxex991.htm,
+2017-06-01,spin_off,TGNA,CARS,0.333333,https://www.sec.gov/Archives/edgar/data/0000039899/000119312517196074/d514170dex991.htm,
+2017-06-01,wrong_split,TGNA,,,https://www.sec.gov/Archives/edgar/data/0000039899/000119312517196074/d514170dex991.htm,
+2017-07-18,spin_off,VNO,JBGS,0.5,https://www.sec.gov/Archives/edgar/data/0001689796/000168979617000008/jbg-63017x10xq.htm,distributed 2017-07-17
+2017-07-18,wrong_split,VNO,,,https://www.sec.gov/Archives/edgar/data/0001689796/000168979617000008/jbg-63017x10xq.htm,
+2017-08-07,spin_off,MET,BHF,0.090909,https://www.sec.gov/Archives/edgar/data/1099219/000119312517249328/d420457dex991.htm,
+2017-08-07,wrong_split,MET,,,https://www.sec.gov/Archives/edgar/data/1099219/000119312517249328/d420457dex991.htm,
+2017-09-01,spin_off,HPE,MFGP,0.13732611,https://www.hpe.com/us/en/newsroom/press-release/2017/09/hewlett-packard-enterprise-completes-spin-off-and-merger-of-software-business-with-micro-focus.html,
+2017-09-01,wrong_split,HPE,,,https://www.hpe.com/us/en/newsroom/press-release/2017/09/hewlett-packard-enterprise-completes-spin-off-and-merger-of-software-business-with-micro-focus.html,
+2017-12-05,spin_off,APTV,DLPH,0.333333,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,distributed 2017-12-04
+2017-12-05,new_company,DLPH,,,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,Delphi Technologies takes the ticker
+2017-12-05,ticker_change,DLPH,APTV,1,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,Delphi Automotive renamed Aptiv
+2017-12-05,wrong_split,DLPH,,,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,
