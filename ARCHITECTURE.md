@@ -593,7 +593,7 @@ trading-tool/
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
 │   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
-│   ├── stocks/                   # the daily BIST strategy of DEC-8: engine, rules, signals, judgement, preparation of the data, command of the rounds (M5); not used by the app
+│   ├── stocks/                   # the daily stock strategies: one engine, rules and signals for BIST (DEC-8, M5) and US stocks (DEC-11, M10); data, judgement and command are those of BIST; not used by the app
 │   ├── sentiment.py
 │   ├── indicators.py
 │   ├── signals.py                # crypto 1H trend breakout + daily RSI/MACD signals
