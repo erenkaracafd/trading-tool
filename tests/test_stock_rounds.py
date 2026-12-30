@@ -254,6 +254,74 @@ def test_data_that_cannot_be_true_are_refused_without_a_price(damage, message, t
     assert message in str(found.value) and "123.456" not in str(found.value)
 
 
+# The US data folder
+
+
+def test_the_sha_256_of_a_bist_folder_is_what_it_was(tmp_path):
+    data.write(tmp_path, _small())
+    assert not (tmp_path / "ends.csv").exists()
+    (tmp_path / "ends.csv").write_text("not read for BIST\n", encoding="utf-8")
+
+    read = data.read(tmp_path)
+
+    assert read.sha256 == "979fb4aba84779af94c80816188a8026c770893f78ee917e7c772b63b59c4380"
+    assert read.final_prices == {}
+
+
+def _us() -> data.Market:
+    days = pd.DatetimeIndex(["2020-01-02", "2020-01-03", "2020-01-06"], name="day")
+    index = pd.DataFrame({"spy": 321.5, "spy_return": [1.0, 1.01, 0.99]}, index=days)
+    rows = _small().stocks["AAA"]
+    return data.Market(
+        index, {"AAA": rows, "DD-2017": rows.iloc[:2]},
+        final_prices={"DD-2017": 86.8}, end_reasons={"DD-2017": "failed"},
+    )
+
+
+def test_a_us_folder_holds_spy_and_the_ends_of_its_stocks(tmp_path):
+    data.write(tmp_path, _us(), data.US_MARKET_COLUMNS)
+    read = data.read(tmp_path, data.US_MARKET_COLUMNS)
+
+    assert list(read.index.columns) == ["spy", "spy_return"]
+    assert read.final_prices == {"DD-2017": 86.8} and read.end_reasons == {"DD-2017": "failed"}
+    assert (tmp_path / "ends.csv").read_bytes() == b"code,day,price,why\nDD-2017,2020-01-03,86.8,failed\n"
+
+    changed = data.Market(_us().index, _us().stocks, final_prices={"DD-2017": 86.9})
+    data.write(tmp_path, changed, data.US_MARKET_COLUMNS)
+    again = data.read(tmp_path, data.US_MARKET_COLUMNS)
+    assert again.sha256 != read.sha256 and again.end_reasons == {"DD-2017": ""}
+
+    data.write(tmp_path, data.Market(_us().index, _us().stocks), data.US_MARKET_COLUMNS)
+    assert data.read(tmp_path, data.US_MARKET_COLUMNS).final_prices == {}
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (lambda folder: (folder / "ends.csv").unlink(), "ends.csv: the file is missing"),
+        (_lines("ends.csv", lambda rows: []), "ends.csv: not a CSV file"),
+        (_lines("ends.csv", lambda rows: ["code,day,price"]), "ends.csv: the column why is missing"),
+        (_cell("ends.csv", 1, "code", "BBB"), "ends.csv row 2: no stock of the folder, or there twice"),
+        (_lines("ends.csv", lambda rows: [*rows, rows[1]]),
+         "ends.csv row 3: no stock of the folder, or there twice"),
+        (_cell("ends.csv", 1, "day", "2020-01-02"), "ends.csv row 2: the day is not the last row"),
+        (_lines("ends.csv", lambda rows: [rows[0], "AAA,2020-01-06,5,paid"]),
+         "ends.csv row 2: the day is not the last row of a stock that ends before the data"),
+        (_cell("ends.csv", 1, "price", "0"), "ends.csv row 2: price is missing or not positive"),
+        (_cell("ends.csv", 1, "price", "x"), "ends.csv row 2: price is missing or not positive"),
+        (_cell("market.csv", 1, "spy", "0"), "market.csv 2020-01-02: spy is missing or not positive"),
+    ],
+)
+def test_a_us_folder_that_cannot_be_true_is_refused(damage, message, tmp_path):
+    data.write(tmp_path, _us(), data.US_MARKET_COLUMNS)
+    damage(tmp_path)
+
+    with pytest.raises(data.MarketDataError) as found:
+        data.read(tmp_path, data.US_MARKET_COLUMNS)
+
+    assert message in str(found.value) and "86.8" not in str(found.value)
+
+
 # The rounds
 
 
