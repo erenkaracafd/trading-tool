@@ -124,6 +124,7 @@ day,kind,ticker,other,ratio,source,note
 2025-10-30,spin_off,HON,SOLS,0.25,https://www.honeywell.com/us/en/news/press-releases/2025/10/honeywell-completes-spin-off-of-solstice-advanced-materials,
 2025-11-03,spin_off,DD,Q,0.5,https://www.prnewswire.com/news-releases/dupont-completes-separation-of-qnity-electronics-302602038.html,distributed 2025-11-01
 2026-01-05,spin_off,CMCSA,VSNT,0.04,https://www.sec.gov/Archives/edgar/data/1166691/000095010326000079/dp239108_ex9901.htm,distributed 2026-01-02 after the close
+2026-02-10,spin_off,BDX,WAT,0.135343148384084,https://www.sec.gov/Archives/edgar/data/10795/000119312526042827/d104936d8k.htm,through a SpinCo merged into Waters; closed 2026-02-09 and ex-day is the next trading day
 2026-04-01,spin_off,APTV,VGNT,0.333333,https://ir.versigent.com/news/news-details/2026/Versigent-Launches-as-New-Publicly-Traded-Company/default.aspx,
 2026-06-01,spin_off,FDX,FDXF,0.5,https://newsroom.fedex.com/newsroom/global-english/fedex-completes-spin-off-of-fedex-freight,
 2026-06-29,spin_off,HON,HONA,1,https://www.honeywell.com/us/en/news/press-releases/2026/06/honeywell-technologies-launches-independent-pure-play-automation-company-following-honeywell-aerospace-spin-off,1 per 2 shares before the 1-for-2 reverse split
