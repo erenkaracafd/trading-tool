@@ -1,9 +1,24 @@
 # Data sources for a test of US stocks
 
-Study M10-1 (issue #249), the basis for DEC-11. The maintainer decides. All pages were read on 2026-12-28. Sharadar's terms, plans, FAQ, fund and download
+Study M10-1 (issue #249), the basis for DEC-11. The maintainer decides. The pages were read on 2026-12-28, those of Alpaca and QuantConnect's tiers on
+2026-12-30 in a browser. Sharadar's terms, plans, FAQ, fund and download
 pages and Norgate's packages were also read in full text in a browser; of Norgate's licence and Tiingo's terms the clauses named here. The other pages were
 read only by a page reader, which can shorten or misquote: read the named clauses before paying. This is a reading of the wording, not legal advice; a line
 marked "Conclusion" is this study's own reading of a clause. Prices are in US dollars.
+
+## Choice of 2026-12-30: free prices from 2016
+
+The maintainer spends no money on data. The source is therefore the free Basic plan of Alpaca (part 11), with the open list of index members (part 10). It
+needs an e-mail address and no card.
+
+- **What it covers:** daily bars of all US exchanges since January 2016. The rules of DEC-11 need up to 252 trading days before the first decision, so a test
+  can judge 2017 to 2026. The falls of 2000 and 2008 stay untested, and with fewer years luck weighs more.
+- **What is not proven yet:** that the free account really gives the full market's history, and that no delisted member is missing. Both are checked with the
+  maintainer's own key before any rule runs. An open project reports 784 membership spells of 734 companies since 2016, nearly all without gaps.
+- **What the maintainer does:** opens a paper-only account, makes a pair of keys and stores it on the own computer as `APCA_API_KEY_ID` and
+  `APCA_API_SECRET_KEY`. A key never goes into a chat, a file of the repository or a report.
+
+The answer below is that of 2026-12-28. It holds if money is spent one day.
 
 ## Answer
 
@@ -18,8 +33,8 @@ No limit on where a buyer lives was found.
   exam in it, and delete the data within 30 days of the end (§10); results may stay. Twelve paid months also give the right to keep the downloads, so
   starting by the month loses nothing if the work goes on. Next comes the 10-year plan, $199 a year (about 2017 to 2026, without 2000 and 2008).
 - **Best free: none fits.** Past S&P 500 members are free (an open list from 1996). No free source read gives a long history with delisted stocks that may
-  be kept. The nearest is QuantConnect's cloud (from 1998): the test would have to be written for its system, only summary results may leave (§2.6(e)), and
-  whether the free plan runs it is unclear.
+  be kept. Short but free: Alpaca (part 11). QuantConnect's cloud reaches back to 1998, but its free tier takes a one-time $1 charge since December 2026, the
+  test would have to be written for its system, and only summary results may leave (§2.6(e)).
 - Norgate reaches further back (1990 or 1950) and has more indices, but its data must be deleted when the subscription ends (cl. 21). Its AI limits (cl.
   2(vi)) do not apply where the AI has no access to the data. Conclusion: with no row in a chat and the data out of its reach, a personal AI account does
   not rule Norgate out; the deletion does.
@@ -49,7 +64,8 @@ smallest purchase found that gives the whole history.
 | EODHD | n.f.; prices only before 2018 | 1962 | S&P 500, start unclear | $19.99, 1 month (delisted: n.f.) | API, daily limit (3) | n.m. | yes (1); paper n.m. | n.m. | n.m. |
 | Massive | n.f. | 20+ years | n.f. | $199, 1 month | yes (§2) | unclear (§8) | yes (§2); paper n.m. | n.m. | no (§5(g)) |
 | FirstRate | 2000, with gaps | 2000 | n.f. | one-off, amount n.f. | n.m. | n.m. | yes (v); paper n.m. | in research (v) | n.m. |
-| QuantConnect | 1998 (stated) | 1998 | n.f. | platform, amount n.f. | official interfaces (§3.3(b)(x)) | data stays there (§2.6(b)) | yes (§2.1); paper n.m. | n.m.; own results may be exported (§2.6(e)) | n.m. |
+| Alpaca | 2016 (an open project) | 2016 | n.f. | free | yes, an interface for programs | n.m. | personal, non-commercial | data barred; figures n.m. | n.m. |
+| QuantConnect | 1998 (stated) | 1998 | n.f. | $1 once, for 40 backtests | official interfaces (§3.3(b)(x)) | data stays there (§2.6(b)) | yes (§2.1); paper n.m. | n.m.; own results may be exported (§2.6(e)) | n.m. |
 | SEC filings | - | 2019 | fund holdings | free | 10 requests a second | yes, copy | n.m. | yes | n.m. |
 | Wikipedia | - | n.f. | changes | free | n.m. | yes (CC BY-SA) | yes (CC BY-SA) | with credit, same licence | n.m. |
 | Open list | - | 1996 | members by date | free | n.m. | yes (MIT) | yes (MIT) | yes (MIT) | yes (MIT) |
@@ -81,6 +97,15 @@ smallest purchase found that gives the whole history.
 **Norgate**, if chosen instead: take unadjusted prices (turnover is never adjusted); the dividend column sits on the day before the ex-date; no split ratio
 field was found (compare unadjusted and capital-adjusted closes); a listing's end is only its last day; `assetid` and the `-YYYYMM` suffix tell reused
 tickers apart.
+
+**Alpaca**
+
+- Ask for `feed=sip` (all exchanges) and an end at least 15 minutes ago; `iex` is one exchange with a small part of the volume. Ask for raw bars and take splits,
+  dividends and spin-offs from the corporate actions, or from the difference between raw and adjusted bars.
+- `asof` reads a ticker as it was on a day and returns the whole history of that company, through changes of its ticker. So ask for each membership spell as
+  of a day inside it.
+- From the open project, to be checked: after a halt some stocks repeat their last price with a volume of zero, a reused ticker brings a second company under
+  the same name, and the corporate actions miss many older takeovers.
 
 **The open member list** names stocks by the symbol of each day: match them to the price source's ID, or a reused symbol gives the wrong company.
 
@@ -173,8 +198,8 @@ Pages: [licence](https://firstratedata.com/about/license), [FAQ](https://firstra
 Pages: [US equity docs](https://www.quantconnect.com/docs/v2/writing-algorithms/datasets/algoseek/us-equities), [terms](https://www.quantconnect.com/terms/), [pricing](https://www.quantconnect.com/pricing).
 - **Coverage:** US stocks from January 1998, about 27,500 securities, free of survivorship bias by its own statement, with splits and dividends, no OTC.
   Past index members, unadjusted prices, IDs and how a stock ended: not found.
-- **Price:** a free plan with limited backtesting; whether it runs US equity backtests is unclear from the plan table. Paid plan amounts were not shown.
-  Local copies are paid per file in credits (100 to the dollar).
+- **Price** ([tiers](https://www.quantconnect.com/docs/v2/cloud-platform/organizations/tier-features)): the free tier
+  takes a one-time $1 charge, which becomes a credit of $10. A backtest or a research session costs $0.25 of it, so it lasts for 40. All data sets can be used there from minutes to days. Local copies are paid per file in credits (100 to the dollar).
 - **Licence:** personal or internal use (§2.1). The data is used on the site only (§2.6(b)); own summary results may be taken out if not built to carry the
   data (§2.6(e)). Pulling data out through their interfaces is barred (§2.6(c)(vi)), except files bought under a separate agreement. Programs only through
   official interfaces (§3.3(b)(x)). Publishing and training: not mentioned.
@@ -201,6 +226,18 @@ Pages: [repository](https://github.com/fja05680/sp500), [licence file](https://g
 - MIT licence: use, copy, change, publish and pass on, keeping the notice. It is written for software and does not speak of data; whether others hold
   rights in the list: not found.
 
+### 11. Alpaca, Basic plan (free, chosen on 2026-12-30)
+Pages: [plans](https://docs.alpaca.markets/us/docs/about-market-data-api), [FAQ](https://docs.alpaca.markets/us/docs/market-data-faq), [paper trading](https://docs.alpaca.markets/us/docs/paper-trading), [terms](https://files.alpaca.markets/disclosures/library/TermsAndConditions.pdf) (PDF of August 2021), [open project](https://github.com/Ade-omole/sp500-survivorship-free-data).
+- **Coverage:** US stocks and funds since 2016, from the two consolidated feeds, which hold all of the market's volume. Without a subscription everything
+  except the last 15 minutes. Delisted stocks: not promised on the pages read; the open project fetched them.
+- **Rows, IDs, end:** open, high, low, close, volume and average price per day, raw or adjusted. Renames are linked by `asof`; no permanent ID in the bars. A
+  separate list of corporate actions has mergers and worthless removals.
+- **Access, price:** an interface with a key pair, 200 calls a minute, free. Anyone in the world may open a paper-only account with an e-mail address. The same
+  page says that such an account is entitled to the data of one exchange (IEX) only, while the FAQ opens the history of all exchanges to everyone: to be checked.
+- **Licence:** personal and non-commercial use. Nothing may be copied or passed on for publication, distribution or a business without written consent.
+  Conclusion: a private copy for one's own test is allowed, publishing prices is not. Statistics, how long a copy may be kept, training and AI services: not
+  mentioned. Access can end at any time. The terms call the service "intended for United States residents only"; the newer page invites everyone.
+
 ## Dropped
 
 - **Twelve Data** (already used here): its [US market page](https://support.twelvedata.com/en/articles/9935903-us-stock-market-data) speaks of listed
@@ -208,7 +245,6 @@ Pages: [repository](https://github.com/fja05680/sp500), [licence file](https://g
 - **Alpha Vantage:** full daily history needs a paid key; the [documentation](https://www.alphavantage.co/documentation/) read does not say delisted stocks
   have prices; its [terms](https://www.alphavantage.co/terms_of_service/) are a PDF the reader could not read.
 - **Databento:** its [stocks page](https://databento.com/stocks) gives history from 2018 and does not mention delisted stocks.
-- **Alpaca:** its [market data FAQ](https://docs.alpaca.markets/us/docs/market-data-faq) says nothing on delisted stocks or a first year.
 
 ## Not found or not read
 
