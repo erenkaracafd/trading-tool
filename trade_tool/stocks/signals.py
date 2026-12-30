@@ -1,4 +1,4 @@
-"""Which stocks a version of the BIST rules wants to buy and sell at each close (M5-6).
+"""Which stocks a version of the rules wants to buy and sell at each close (M5-6, M10-2).
 
 The histories keep the prices and shares of each day. For the indicators they are adjusted
 without looking ahead: with C the product of the splits up to and including a day, prices are
@@ -16,23 +16,12 @@ import pandas as pd
 
 from trade_tool.indicators import TechnicalIndicators
 from trade_tool.stocks.model import Candidate, Decision
-from trade_tool.stocks.rules import (
-    ADX_DAYS,
-    ATR_DAYS,
-    DEVIATION_DAYS,
-    KEPT_RANKS,
-    MEDIAN_DAYS,
-    RETURN_DAYS,
-    RSI_DAYS,
-    STOCKS_PER_DAY,
-    VOLUME_DAYS,
-    Version,
-)
+from trade_tool.stocks.rules import ADX_DAYS, ATR_DAYS, MEDIAN_DAYS, VOLUME_DAYS, Version
 
 # A split must leave no trace in the adjusted numbers, or equal prices stop being equal.
 _PRICE_DECIMALS = 8
 _VOLUME_DECIMALS = 2
-_NO_DEVIATION = 1e-6  # in percent: below it is rounding; one tick in 20 days is far above
+_NO_DEVIATION = 1e-6  # in percent: below it is rounding; one tick among the days is far above
 
 
 def _days(values, name: str) -> pd.DatetimeIndex:
@@ -49,6 +38,7 @@ def _indicators(history: pd.DataFrame, version: Version) -> dict[str, np.ndarray
     """What the rules need to know about one stock, for each day on which it traded.
 
     ``met``: every condition of a purchase holds. ``key``: the smaller, the more wanted.
+    ``exit``: a held stock is sold at the next opening.
     An indicator counts only when the stock has enough rows of its own.
     """
     factor = history["split"].cumprod()
@@ -59,9 +49,9 @@ def _indicators(history: pd.DataFrame, version: Version) -> dict[str, np.ndarray
     close = adjusted["close"]
     rows = np.arange(1, len(history) + 1)
     atr = TechnicalIndicators.atr(adjusted, ATR_DAYS).where(rows >= ATR_DAYS)
-    rsi = TechnicalIndicators.rsi(adjusted, RSI_DAYS)
+    rsi = TechnicalIndicators.rsi(adjusted, version.rsi_days)
 
-    # A candidate carries its ATR14, so its 14 rows are asked for, and they cover RSI(5) too.
+    # A candidate carries its ATR14, so its 14 rows are asked for, and they cover an RSI of 13.
     met = pd.Series(rows >= ATR_DAYS, index=history.index)
     if version.breakout_days:
         high = TechnicalIndicators.prior_high(adjusted, version.breakout_days)  # NaN until enough
@@ -71,6 +61,9 @@ def _indicators(history: pd.DataFrame, version: Version) -> dict[str, np.ndarray
         met &= (rows >= version.trend_ema) & (close > trend)
         if version.fast_ema:
             met &= TechnicalIndicators.ema(adjusted, version.fast_ema) > trend
+    if version.ema_pair:  # one average above the other, wherever the close is
+        first, second = (TechnicalIndicators.ema(adjusted, period) for period in version.ema_pair)
+        met &= (rows >= max(version.ema_pair)) & (first > second)
     if version.trend_sma:
         met &= (rows >= version.trend_sma) & (close > TechnicalIndicators.sma(adjusted, version.trend_sma))
     if version.min_adx is not None:
@@ -83,17 +76,26 @@ def _indicators(history: pd.DataFrame, version: Version) -> dict[str, np.ndarray
     if version.close_above_open:
         met &= close > adjusted["open"]
 
+    # The sale after a close above an average. Only here is it said on which day that is.
+    exits = pd.Series(False, index=history.index)
+    if version.exit_sma:
+        average = TechnicalIndicators.sma(adjusted, version.exit_sma)
+        exits = (rows >= version.exit_sma) & (close > average)
+
     if version.rebalance_days:  # the rank: the return over the deviation, the highest first
         daily = TechnicalIndicators.returns(adjusted).where(rows > 1)  # the first day has none
-        deviation = daily.rolling(DEVIATION_DAYS).std()
-        gain = TechnicalIndicators.returns(adjusted, RETURN_DAYS).where(rows > RETURN_DAYS)
+        deviation = daily.rolling(version.deviation_days).std()
+        # From the close return_days rows ago to the close skip_days rows ago.
+        gain = TechnicalIndicators.returns(adjusted, version.return_days - version.skip_days)
+        gain = gain.shift(version.skip_days).where(rows > version.return_days)
         key = -gain / deviation.where(deviation > _NO_DEVIATION)
     elif version.breakout_days:  # the distance above the broken high in ATR14, the smallest first
         key = (close - high) / atr
-    else:  # the lowest RSI(5) first
+    else:  # the lowest RSI first
         key = rsi
     return {
         "met": met.to_numpy(dtype=bool),
+        "exit": exits.to_numpy(dtype=bool),
         "key": key.to_numpy(dtype=float),
         "relative_volume": TechnicalIndicators.relative_volume(adjusted, VOLUME_DAYS).to_numpy(dtype=float),
         "close": history["close"].to_numpy(dtype=float),
@@ -102,7 +104,7 @@ def _indicators(history: pd.DataFrame, version: Version) -> dict[str, np.ndarray
 
 
 def _index_above_average(days: pd.DatetimeIndex, closes: pd.Series, period: int) -> np.ndarray:
-    """Per trading day, whether the BIST 100 closes above the average of its last *period* closes."""
+    """Per trading day, whether the index closes above the average of its last *period* closes."""
     closes = closes.dropna()
     numbers = days.get_indexer(_days(closes.index, "BIST 100"))
     average = TechnicalIndicators.sma(closes.to_frame("close"), period)
@@ -117,9 +119,9 @@ class RuleStrategy:
 
     *histories*: per stock, one row per day on which it traded, indexed by day, with ``open``,
     ``high``, ``low``, ``close``, ``volume``, ``value``, ``split``, ``dividend`` and
-    ``member``. *index_closes*: the closes of the BIST 100, indexed by day. *trading_days*: the
-    days of the exchange. *first_day*: one of them, the first day of the run, from which B4
-    counts its rebalancing days.
+    ``member``. *index_closes*: the closes of the market's index (BIST 100, SPY), indexed by
+    day. *trading_days*: the days of the exchange. *first_day*: one of them, the first day of
+    the run, from which a version with ``rebalance_days`` counts them.
     """
 
     def __init__(
@@ -139,7 +141,7 @@ class RuleStrategy:
         shape = (len(days), len(self._symbols))
         self._traded = np.zeros(shape, bool)
         self._member = np.zeros(shape, bool)
-        self._table = {"met": np.zeros(shape, bool)}
+        self._table = {name: np.zeros(shape, bool) for name in ("met", "exit")}
         self._table.update({name: np.full(shape, np.nan) for name in ("key", "relative_volume", "close", "atr")})
         value = np.zeros(shape)  # a day on which a stock did not trade counts as 0
         for column, symbol in enumerate(self._symbols):
@@ -165,11 +167,13 @@ class RuleStrategy:
         today = self._number(day)
         if self._version.rebalance_days:
             return self._rebalance(today, held)
+        # The sales of ``exit_sma`` happen also while the index keeps the purchases shut.
+        sells = tuple(s for s in held if self._table["exit"][today, self._columns[s]])
         if not self._index_open[today]:
-            return Decision()
+            return Decision(sells=sells)
         met = self._table["met"]
         wanted = [c for c in self._stocks_of_the_day(today) if met[today, c] and self._symbols[c] not in held]
-        return Decision(buys=self._candidates(today, self._ordered(today, wanted)))
+        return Decision(buys=self._candidates(today, self._ordered(today, wanted)), sells=sells)
 
     def _rebalance(self, today: int, held: Sequence[str]) -> Decision:
         since_start = today - self._first
@@ -183,8 +187,9 @@ class RuleStrategy:
         ranked = self._ordered(today, rankable)
         rank = {c: number for number, c in enumerate(ranked, start=1)}
         # A stock above its average that has no rank (no deviation) is neither sold nor bought.
+        kept = self._version.kept_ranks
         sells = tuple(
-            self._symbols[c] for c in held_and_traded if not met[today, c] or rank.get(c, 0) > KEPT_RANKS
+            self._symbols[c] for c in held_and_traded if not met[today, c] or rank.get(c, 0) > kept
         )
         buys: tuple[Candidate, ...] = ()
         if self._index_open[today]:  # what is not held is a stock of the day
@@ -192,15 +197,18 @@ class RuleStrategy:
         return Decision(buys=buys, sells=sells)
 
     def _stocks_of_the_day(self, today: int) -> list[int]:
-        """Of the members that traded today, those with the highest median of value."""
+        """Of the members that traded today, those with the highest median of value, or all."""
         members = np.flatnonzero(self._member[today])
         order = np.argsort(-self._median[today, members], kind="stable")  # ties: the name
-        return members[order][:STOCKS_PER_DAY].tolist()
+        return members[order][:self._version.stocks_per_day].tolist()
 
     def _ordered(self, today: int, columns: list[int]) -> list[int]:
-        """The most wanted first. Ties: relative volume, then median of value, then name."""
+        """The most wanted first. Ties: relative volume where it counts, median of value, name."""
         key, volume = self._table["key"], self._table["relative_volume"]
-        return sorted(columns, key=lambda c: (key[today, c], -volume[today, c], -self._median[today, c], c))
+        by_volume = self._version.volume_breaks_ties
+        return sorted(columns, key=lambda c: (
+            key[today, c], -volume[today, c] if by_volume else 0, -self._median[today, c], c,
+        ))
 
     def _candidates(self, today: int, columns: list[int]) -> tuple[Candidate, ...]:
         close, atr = self._table["close"], self._table["atr"]
