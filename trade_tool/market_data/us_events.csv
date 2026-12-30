@@ -64,6 +64,7 @@ day,kind,ticker,other,ratio,source,note
 2018-06-01,spin_off,DXC,PRSP,0.5,https://www.prnewswire.com/news-releases/perspecta-completes-separation-from-dxc-technology-begins-trading-today-on-the-nyse-300658082.html,
 2018-06-01,wrong_split,DXC,,,https://www.prnewswire.com/news-releases/perspecta-completes-separation-from-dxc-technology-begins-trading-today-on-the-nyse-300658082.html,
 2018-06-01,spin_off,WYN,WH,1,https://www.sec.gov/Archives/edgar/data/1361658/000110465918037818/a18-14563_28k.htm,distributed 2018-05-31 after the close; renamed Wyndham Destinations (WYND) that morning
+2018-06-15,dividend,SPY,,1.25,https://www.sec.gov/Archives/edgar/data/0000884394/000119312518334730/d613130dn30d.htm,to the cent: 5.02 per unit in the year to 2018-09-30 less 3.77 on the other three ex-days
 2018-10-01,spin_off,HON,GTX,0.1,https://investor.honeywell.com/news-releases/news-release-details/honeywell-completes-spin-garrett-motion-inc-announces,
 2018-10-01,wrong_split,HON,,,https://investor.honeywell.com/news-releases/news-release-details/honeywell-completes-spin-garrett-motion-inc-announces,
 2018-10-29,spin_off,HON,REZI,0.166667,https://www.prnewswire.com/news-releases/honeywell-completes-spin-off-of-resideo-technologies-inc-300739146.html,
