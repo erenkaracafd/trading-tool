@@ -58,6 +58,8 @@ day,kind,ticker,other,ratio,source,note
 2018-10-29,wrong_split,HON,,,https://www.prnewswire.com/news-releases/honeywell-completes-spin-off-of-resideo-technologies-inc-300739146.html,
 2018-11-13,spin_off,EQT,ETRN,0.8,https://www.sec.gov/Archives/edgar/data/33213/000104746918007182/a2237122z8-k.htm,distributed 2018-11-12 after the close
 2018-11-13,wrong_split,EQT,,,https://www.sec.gov/Archives/edgar/data/33213/000104746918007182/a2237122z8-k.htm,
+2019-02-08,spin_off,HSIC,CVET,0.4,https://www.prnewswire.com/news-releases/henry-schein-announces-new-distribution-date-and-anticipated-when-issued-trading-market-for-spin-off-of-animal-health-business-300779257.html,distributed 2019-02-07
+2019-02-08,wrong_split,HSIC,,,https://www.prnewswire.com/news-releases/henry-schein-announces-new-distribution-date-and-anticipated-when-issued-trading-market-for-spin-off-of-animal-health-business-300779257.html,
 2019-02-26,spin_off,GE,WAB,0.005371,https://www.ge.com/investor-relations/shareholder-services,due bills: GE had to be held through the close of 2019-02-25
 2019-03-04,spin_off,FMC,LTHM,0.935301,https://www.prnewswire.com/news-releases/livent-corporation-announces-completion-of-separation-from-fmc-corporation-300805242.html,distributed 2019-03-01 with due bills
 2019-03-04,wrong_split,FMC,,,https://www.prnewswire.com/news-releases/livent-corporation-announces-completion-of-separation-from-fmc-corporation-300805242.html,
@@ -77,3 +79,17 @@ day,kind,ticker,other,ratio,source,note
 2019-06-03,split,DD,,0.333333,https://www.sec.gov/Archives/edgar/data/1666700/000119312519163322/d715311d8k.htm,1-for-3 reverse split
 2019-06-03,wrong_split,DD,,,https://www.sec.gov/Archives/edgar/data/1666700/000119312519163322/d715311d8k.htm,
 2019-09-27,spin_off,JEF,SPB,0.0250589,https://www.sec.gov/Archives/edgar/data/96223/000119312519259224/d809899dex99.htm,record date 2019-09-30
+2020-03-02,new_company,IR,,,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,the former Gardner Denver takes the ticker
+2020-03-02,ticker_change,IR,TT,1,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,Ingersoll-Rand plc renamed Trane Technologies
+2020-03-02,spin_off,TT,IR,0.8824,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,industrial segment merged with Gardner Denver
+2020-03-02,wrong_split,TT,,,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,
+2020-04-01,new_company,ARNC,,,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,Arconic Corporation takes the ticker
+2020-04-01,ticker_change,ARNC,HWM,1,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,Arconic Inc. renamed Howmet Aerospace
+2020-04-01,wrong_split,ARNC,,,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,
+2020-04-01,spin_off,HWM,ARNC,0.25,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,distribution before the open
+2020-04-03,spin_off,RTX,CARR,1,https://www.sec.gov/Archives/edgar/data/101829/000114036120008397/nc10010681x2_8k.htm,
+2020-04-03,spin_off,RTX,OTIS,0.5,https://www.sec.gov/Archives/edgar/data/101829/000114036120008397/nc10010681x2_8k.htm,
+2020-04-03,wrong_split,UTX,,,https://www.sec.gov/Archives/edgar/data/101829/000114036120008397/nc10010681x2_8k.htm,
+2020-10-09,spin_off,FTV,VNT,0.4,https://investors.fortive.com/news-events/press-releases/detail/107/fortive-completes-spin-off-of-vontier,
+2020-10-09,wrong_split,FTV,,,https://investors.fortive.com/news-events/press-releases/detail/107/fortive-completes-spin-off-of-vontier,
+2020-11-17,spin_off,PFE,VTRS,0.124079,https://www.pfizer.com/news/press-release/press-release-detail/pfizer-completes-transaction-combine-its-upjohn-business,effective 2020-11-16
