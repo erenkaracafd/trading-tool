@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-30
-**Reviewed merged base:** `main` at `a5061ee` (merged 2026-12-30; the US rules in the stock engine).
-**Evidence used:** current code and tests, merged history through PR #254, GitHub issues #224 to
-#253, the GitHub run of `main` at `a5061ee` and the official runs of the BIST versions.
+**Reviewed merged base:** `main` at `870a688` (merged 2026-12-30; the fetch of the free US prices).
+**Evidence used:** current code and tests, merged history through PR #261, GitHub issues #224 to
+#260, the GitHub run of `main` at `870a688` and the official runs of the BIST versions.
 
 | Area | State |
 |------|-------|
@@ -14,13 +14,13 @@
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
-| US stocks (M10) | The next market since 2026-12-28. Rules, limits and periods are decided (DEC-11, 2026-12-30), and U1 to U6 are in the stock engine (#253). No money is spent on data: the prices will come from Alpaca's free plan, from 2016 ([study](docs/US_STOCK_DATA_SOURCES.md)). No rule has run on real prices |
+| US stocks (M10) | The next market since 2026-12-28. Rules, limits and periods are decided (DEC-11, 2026-12-30), and U1 to U6 are in the stock engine (#253). The free prices from 2016 are on the maintainer's computer (#256, #257; [what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)). No rule has run on real prices |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the free US prices and index members on disk (M10-3), then the judgement and the official rounds
-(M10-4). M3, the paper run, waits for a strategy that has passed its replay.
+**Next step:** the data of the US test, built from the stored prices (#259), then the judgement and the official
+rounds (M10-4, #260). M3, the paper run, waits for a strategy that has passed its replay.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -28,9 +28,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `a5061ee`
-  ([GitHub run 52781889957](https://github.com/erenkaracafd/trading-tool/actions/runs/52781889957)):
-  **3,499 passed**.
+- Full suite on `main` at `870a688`
+  ([GitHub run 52825563089](https://github.com/erenkaracafd/trading-tool/actions/runs/52825563089)):
+  **3,568 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -493,6 +493,16 @@ signal that is tried again on the same candle is asked about again.
 - The caller passes `max_positions` of a version to `Terms`. Without it U6 would run with 10 positions.
 - Tested on made-up data only. The official BIST rounds, repeated with this code, gave the same trades,
   days and figures.
+
+## M10-3: free US prices on disk (#256, #257)
+
+- `market_data/us_events.csv` lists what the price source lacks or gives wrongly about members of the S&P 500: 83 spin-offs,
+  changes of ticker, wrong and missing splits, missing payments and three failed banks, each with an official page.
+- `python -m trade_tool.market_data.us_history` stored the list of members, the daily bars of every stay in the index
+  (1.9 million rows), the corporate actions and the minutes of the days with a suspicious low or high under
+  `storage/history/us/` (gitignored). It runs once, an interrupted run goes on.
+- The planning chat had fetched the same data with a program of its own: every bar and every action was the same.
+- No price of the source goes into the repository, an issue or a chat.
 
 ## M6-1: news record and provider contract (#223)
 

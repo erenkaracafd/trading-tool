@@ -585,6 +585,8 @@ trading-tool/
 │   │   ├── stock_history.py      # daily candles of BIST stocks on disk and their check (#208)
 │   │   ├── bist_files.py         # official price files of Borsa Istanbul: one history per stock and a check (#231)
 │   │   ├── bist_lists.py         # the exchange's Excel lists and the central bank's table (#242)
+│   │   ├── us_history.py         # one-time fetch of the free US prices of Alpaca for the US test (#257)
+│   │   ├── us_events.py, us_events.csv   # what that source lacks or gives wrongly, with official pages (#256, #257)
 │   │   ├── smoke_test_twelve_data.py, smoke_test_yahoo_finance.py  # live checks
 │   │   └── providers/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider

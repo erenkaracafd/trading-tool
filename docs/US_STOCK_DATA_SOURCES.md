@@ -13,10 +13,31 @@ needs an e-mail address and no card.
 
 - **What it covers:** daily bars of all US exchanges since January 2016. The rules of DEC-11 need up to 252 trading days before the first decision, so a test
   can judge 2017 to 2026. The falls of 2000 and 2008 stay untested, and with fewer years luck weighs more.
-- **What is not proven yet:** that the free account really gives the full market's history, and that no delisted member is missing. Both are checked with the
-  maintainer's own key before any rule runs. An open project reports 784 membership spells of 734 companies since 2016, nearly all without gaps.
-- **What the maintainer does:** opens a paper-only account, makes a pair of keys and stores it on the own computer as `APCA_API_KEY_ID` and
+- **What was open** (whether the free account gives the full market's history, and whether delisted members are there) is answered: see the next part.
+- **What the maintainer did:** opened a paper-only account, made a pair of keys and stored it on the own computer as `APCA_API_KEY_ID` and
   `APCA_API_SECRET_KEY`. A key never goes into a chat, a file of the repository or a report.
+
+## What the free data really hold
+
+Looked at on 2026-12-30 with the maintainer's key, by programs that print dates, counts and ratios only. What is wrong or missing stands in
+`trade_tool/market_data/us_events.csv`, each row with an official page.
+
+- **Complete since January 2016.** The paper-only account gets the daily bars of all exchanges. All 782 stays of a company in the index since 2016 have bars,
+  delisted ones too; 726 have every trading day, the others lack one to five days between the last trading day and the removal from the index.
+- **Tickers.** `asof` links most renames. For four stays (AA, DLPH, FTI, IR) the bars have to be asked as the ticker traded (`asof=-`), because it went to
+  another company. Twelve changes of ticker are not linked or linked wrongly and stand in the events.
+- **After the end of a stock** the last price may go on for years with a volume of 0. Later another company may trade under the ticker, always after a pause
+  of at least 150 trading days, except on the days that the events name.
+- **Splits and spin-offs.** Real splits are right; one is missing (Charter, 2016). Before 2020 a spin-off is often written as a split or missing, so all 83
+  spin-offs of members stand in the events. Each ratio fits the price step of its morning, as far as the new company has a price. Left out are the warrants
+  of Occidental (2020, about 4% of the price): the stock stood below its 200-day average from October 2018 to November 2020, so no version could hold it.
+- **Dividends** are nearly complete. Against the yearly sums that about 500 companies reported to the SEC, few payments are missing; 14 stand in the events,
+  two cash parts of mergers among them. Some are entered twice, some under the company's later ticker. From 2023 on the amounts of Irish companies are after
+  25% Irish tax; they stay as they are (less than 0.02% of a portfolio a year).
+- **Wrong prices** are rare: single lows and highs that no trade around them supports; on 24 January 2023, when the opening auctions of the New York Stock
+  Exchange failed, also openings; and one day that mixes the trades of two stocks (Nordstrom, 26 March 2018). The minutes of those days show them. Of 188
+  openings on other days that looked wrong, 186 were real.
+- **Takeovers** are in the list of corporate actions from 2020 on. Before that the last close stands for the price paid.
 
 The answer below is that of 2026-12-28. It holds if money is spent one day.
 
@@ -104,8 +125,8 @@ tickers apart.
   dividends and spin-offs from the corporate actions, or from the difference between raw and adjusted bars.
 - `asof` reads a ticker as it was on a day and returns the whole history of that company, through changes of its ticker. So ask for each membership spell as
   of a day inside it.
-- From the open project, to be checked: after a halt some stocks repeat their last price with a volume of zero, a reused ticker brings a second company under
-  the same name, and the corporate actions miss many older takeovers.
+- After the end of a stock its last price may be repeated with a volume of zero, a reused ticker brings a second company under the same name, and the corporate
+  actions miss the older takeovers.
 
 **The open member list** names stocks by the symbol of each day: match them to the price source's ID, or a reused symbol gives the wrong company.
 
@@ -233,7 +254,7 @@ Pages: [plans](https://docs.alpaca.markets/us/docs/about-market-data-api), [FAQ]
 - **Rows, IDs, end:** open, high, low, close, volume and average price per day, raw or adjusted. Renames are linked by `asof`; no permanent ID in the bars. A
   separate list of corporate actions has mergers and worthless removals.
 - **Access, price:** an interface with a key pair, 200 calls a minute, free. Anyone in the world may open a paper-only account with an e-mail address. The same
-  page says that such an account is entitled to the data of one exchange (IEX) only, while the FAQ opens the history of all exchanges to everyone: to be checked.
+  page says that such an account is entitled to the data of one exchange (IEX) only, while the FAQ opens the history of all exchanges to everyone. The FAQ is right.
 - **Licence:** personal and non-commercial use. Nothing may be copied or passed on for publication, distribution or a business without written consent.
   Conclusion: a private copy for one's own test is allowed, publishing prices is not. Statistics, how long a copy may be kept, training and AI services: not
   mentioned. Access can end at any time. The terms call the service "intended for United States residents only"; the newer page invites everyone.
