@@ -103,3 +103,8 @@ day,kind,ticker,other,ratio,source,note
 2021-10-01,spin_off,IP,SLVM,0.090909,https://www.prnewswire.com/news-releases/international-paper-company-announces-completion-of-sylvamo-corporation-spin-off-301389456.html,
 2021-11-04,spin_off,IBM,KD,0.2,https://www.prnewswire.com/news-releases/kyndryl-completes-separation-from-ibm-301415957.html,distributed 2021-11-03 in the evening
 2021-11-15,spin_off,O,ONL,0.1,https://www.prnewswire.com/news-releases/realty-income-completes-spin-off-of-orion-office-reit-301423923.html,
+2022-02-02,spin_off,EXC,CEG,0.333333,https://www.sec.gov/Archives/edgar/data/1109357/000110465922010604/tm224978d1_ex99-1.htm,distributed 2022-02-01 before the open; CEG regular way from 2022-02-02
+2022-03-01,spin_off,ZBH,ZIMV,0.1,https://www.prnewswire.com/news-releases/zimmer-biomet-announces-completion-of-zimvie-spinoff-301492418.html,
+2022-04-01,spin_off,BDX,EMBC,0.2,https://news.bd.com/2022-04-01-BD-Announces-Completion-of-Embecta-Corp-Spinoff,
+2022-04-11,spin_off,T,WBD,0.241917,https://investors.att.com/stockholder-services/cost-basis-guide/worksheet/atandt-inc-wbd,distributed at the close of 2022-04-08
+2022-12-15,spin_off,FBIN,MBC,1,https://ir.fbin.com/news-releases/news-release-details/fortune-brands-completes-separation-masterbrand,distributed 2022-12-14 after the close
