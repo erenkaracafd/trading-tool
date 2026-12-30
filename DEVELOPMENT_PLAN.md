@@ -4,7 +4,7 @@
 **Base:** `main` at `f1f17c1`
 **Status:** in force since 2026-12-25 (PR #152). M0, M1 and the rounds of M2 are finished, and the
 crypto strategy is retired; the BIST strategy failed its official test and has ended. DEC-1 to
-DEC-4, DEC-8 and DEC-14 to DEC-16 are decided; the others wait until they are needed
+DEC-4, DEC-8, DEC-11 and DEC-14 to DEC-16 are decided; the others wait until they are needed
 ([section 4](#4-decisions-the-maintainer-makes))
 
 This file puts the work after 2026-12-25 in order and cuts it into issues that one
@@ -98,14 +98,14 @@ M4 AI shadow --> M5 BIST --> M6 News --> M7 AI analysts --> M8 Comparison --> M9
 R  ML research: any time after M1-2, never blocks the rest
 ```
 
-**Where this stands (2026-12-28).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
+**Where this stands (2026-12-30).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
 app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
 for a strategy that has passed its replay. The official test of the BIST strategy
 ended with RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round (DEC-16)
 ([evidence](docs/BIST_STRATEGY_TEST.md)). By DEC-16 the BIST attempts have ended; the last exam was
-never opened. On 2026-12-28 the maintainer chose US stocks (M10) as the next market. The study of
-the data sources is there ([M10-1](docs/US_STOCK_DATA_SOURCES.md)); next come the source, the
-rules and the limits (DEC-11).
+never opened. On 2026-12-28 the maintainer chose US stocks (M10) as the next market. Its
+rules are decided (DEC-11), and no money is spent on data. The free prices start in 2016, so the
+periods are asked again. Next come the rules in the engine and the reader of the prices.
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -177,8 +177,12 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 38 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
 | 39 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
 | 40 | M10-1 | Study of data sources for US stocks ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)) | S | low | M5-10 | Done ([PR #250](https://github.com/erenkaracafd/trading-tool/pull/250), [study](docs/US_STOCK_DATA_SOURCES.md)) |
-| 40 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
-| 41 | M7 to M10 | Later milestones | - | - | see section 7 | Outline |
+| 41 | M10-2 | Rules U1 to U6 and the US account in the stock engine | M | high | M5-10 | Decision DEC-11 |
+| 42 | M10-3 | Free US prices and index members on disk | M | high | M10-1, the maintainer's free data key | Outline |
+| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 | M | high | M10-2, M10-3 | Decision DEC-11 |
+| 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Outline |
+| 45 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
+| 46 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
@@ -372,6 +376,82 @@ them, the exam does not run.
   15.7-fold in TRY and fell by 11% in dollars.
 - Why 2022 belongs to the first period: it was an exceptional year and would make the exam easy.
 
+### DEC-11 The US stock strategy
+
+Decided on 2026-12-30, before any of these rules ran on real prices.
+
+**Data.** No money is spent on data. The prices come from the free plan of Alpaca: daily bars of
+all US exchanges since January 2016. The members of the S&P 500 on each day come from an open
+list ([study](docs/US_STOCK_DATA_SOURCES.md)).
+
+**Stocks.** At the close of every trading day: every stock that is in the S&P 500 on that day. A
+stock that leaves the index is not bought any more, but an open position keeps its own exits.
+
+**Direction and market filter.** Purchases only. A new one only while SPY closes above its
+200-day average. When it does not, open positions stay as they are, with their exits.
+
+**Versions.** At most two rounds with six fixed versions. No version is added after a result is
+known. For all of them: a first stop nearer than 2% of the price becomes 2%, and one farther than
+15% means no purchase on that day.
+
+| Version | Round | Purchase | First stop | Trailing stop | Other exits, size |
+|---------|-------|----------|------------|---------------|-------------------|
+| U1 | 1 | RSI(2) below 10, close above SMA200 | 3.0 x ATR14 | none | A close above SMA5, at the latest the close of the 10th trading day |
+| U2 | 1 | RSI(5) below 30, close above SMA200, EMA50 above EMA200 | 2.5 x ATR14 | none | As U1 |
+| U3 | 1 | Every 21 trading days: close above SMA200, the best by the return from 252 to 21 days ago divided by the deviation of the last 60 daily returns | 3.0 x ATR14 | 4.0 x ATR14 | Every 21 trading days: sold when no longer among the best 20 or below SMA200. Each position gets 10% of the equity |
+| U4 | 1 | As U3, with the return from 126 to 21 days ago | 3.0 x ATR14 | 3.5 x ATR14 | As U3 |
+| U5 | 2 | The best version of round 1, with the 150-day average of SPY as the filter | | | |
+| U6 | 2 | The best version of round 1. U1 or U2: the exit above SMA10 in place of SMA5. U3 or U4: 15 stocks with 6.67% each, sold outside the best 30 | | | |
+
+When there are more signals than free places, U1 first takes the stock with the lowest RSI(2), U2
+the one with the lowest RSI(5), U3 and U4 the one with the best rank. Ties go to the higher
+median traded value of the last 60 trading days.
+
+**Fills.** The decision is made at the close and the purchase at the next opening. Size and first
+stop use that real price. There is no purchase when the stock opens more than 3% above the last
+close, and no other stock takes its place. A stop that is reached sells at the stop price, or at
+the opening price when the stock opens below it. A stock whose trading was halted is sold at the
+opening of the day on which it trades again.
+
+**Risk.** U1 and U2 risk 0.5% of the equity per trade, U3 and U4 buy by the weight above. For
+all: at most 10 positions (15 when U6 comes from U3 or U4), at most 15% of the equity in one
+stock and 100% in all, no credit. After a day with a loss of 5% there is no purchase on the next
+day. An entry with less than 35% of the planned risk is skipped; for U3 and U4, one with less
+cash than 35% of the planned value.
+
+**Costs, dividends, cash.** 0.10% for each purchase and each sale; the result is also shown at
+0.05% and 0.20%. A dividend counts after 20% tax, and the stop falls by its gross amount.
+Indicators use prices that are adjusted for splits but not for dividends. Cash earns nothing. The
+account starts each period with 100,000 US dollars, apart from the other accounts, and buys whole
+shares only.
+
+**End of a stock.** A stock that is taken over closes at the price paid. One that disappears
+without a payment, for example after a bankruptcy, counts as sold 30% below its last price.
+
+| Outcome | Condition |
+|---------|-----------|
+| KEEP | In both periods, after costs: profit factor at least 1.25, average R at least +0.07, maximum drawdown at most 25%, a gain, the yearly gain divided by the maximum drawdown better than holding SPY with its dividends, and enough closed trades |
+| CHANGE | No version of round 1 meets KEEP in the first period, but the best one with enough trades has a profit factor of at least 1.15 after costs and a gain. Then U5 and U6 run |
+| RETIRE | Neither KEEP nor CHANGE after round 1, no version of round 2 that meets KEEP in the first period, or a failed exam. Then the US attempts end for good |
+
+The best version is the one with the highest yearly gain divided by maximum drawdown among those
+that meet every limit in the first period. Only this one sits the last exam, and only once. If
+none meets them, the exam does not run.
+
+**Still open.** The periods were set as 1999 to 2016 and, for the exam, 2017 to November 2026,
+with at least 600 and 300 closed trades for U1 and U2 and 300 and 150 for U3 and U4. The free
+prices start too late for that. So four points are with the maintainer again: the periods, the
+numbers of trades, whether U1 and U2 sell at the same close or at the next opening after a close
+above SMA5, and the price of a takeover whose payment the source does not give. Nothing runs on
+real prices before the answers stand here.
+
+- Why no breakouts: they were tried on crypto and on BIST. Buying a short dip in a rising trend
+  and holding the strongest stocks are two other effects, both known for a long time.
+- Why +0.07 R and not +0.10: U1 and U2 win often, but little against a wide stop.
+- Why cash earns nothing: interest in a falling market would look like a success of the rules.
+- Why an end for good: this is the third market, and every further try makes a lucky pass more
+  likely.
+
 ### DEC-14 The next crypto strategy
 
 Decided on 2026-12-27: crypto rests. A new idea is tried only when at least 6 to 12 months of
@@ -482,6 +562,21 @@ drawdown, the best version, the failed exam, the purchase that lapses and day 1 
 - Holding the BIST 100 includes its dividends, because the strategy receives dividends too. So the
   comparison uses the return index of the exchange; the filter uses the price index.
 
+For DEC-11. The readings of DEC-8 hold here too: rebalancing on the first day of a run and then
+every 21st trading day, a held stock that left the index ranked together with its members, the
+drawdown at every close with open positions, the best version for CHANGE, and the day of a
+purchase as day 1.
+
+- A spin-off counts like a rights issue: as if the received shares were sold at once and the
+  money went back into the share, without costs. The indicators are adjusted for it, so that the
+  fall of that morning is no signal.
+- SPY is held from the first close of a period with its gross dividends, the stricter comparison.
+  The yearly gain is the compound one.
+- There are no daily price limits, so nothing waits because a stock is locked at one.
+- The data key belongs to a paper-only account that cannot hold money or send a real order. The
+  program calls the data address only. Every credential that could trade stays out of the
+  project.
+
 What follows from DEC-1 to DEC-4:
 
 - **The counted run needs a computer that is always on.** Of 40 trades, only two may differ. In
@@ -505,7 +600,7 @@ What follows from DEC-1 to DEC-4:
 | DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
 | DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | [The study](docs/NEWS_SOURCES.md) is there. First choice KAP, once its operator agrees in writing; second choice GDELT, free with a credit. No hurry: news help only a strategy that has passed |
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
-| DEC-11 | financial | US stock strategy: rules, limits, periods, and the data source with its price | M10 | [The study](docs/US_STOCK_DATA_SOURCES.md) is there. Source: Sharadar, one month of the whole history ($39), paid only when the rules are fixed and everything runs on its free sample |
+| DEC-11 | financial | US stocks: the periods, the numbers of trades, the sale of U1 and U2, the price of a takeover | M10-2, M10-4 | The rules are decided ([DEC-11](#dec-11-the-us-stock-strategy)). Asked on 2026-12-30: 2017 to 2021 and, for the exam, 2022 to November 2026; 300 trades per period for U1 and U2, 75 for U3 and U4; the next opening; the last price |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
 | DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy, which DEC-14 puts off | Change pairs only between two runs, because the pairs belong to the rules of a run |
 
@@ -1218,7 +1313,7 @@ evidence](docs/BIST_STRATEGY_TEST.md).
 | M7 AI analysts | M7-1 market analyst in shadow, only for candidates the rules already found. M7-2 agreement report against the baseline. M7-3 post-trade reviewer for closed paper trades | M4-5, M6-4 |
 | M8 Comparison | M8-1 data set that links shadow answers to results, only after the model's training cutoff. M8-2 comparison report: wrong vetoes, wrong approvals, calibration, AI cost. M8-3 evidence report | M7, enough shadow records |
 | M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
-| M10 US stocks | M10-1 study of the data sources: done ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)). After DEC-11: a reader for the chosen source, written on its free sample; the rules in the stock engine; the data, the official rounds and the exam; paper trading only after KEEP | M5, DEC-11 |
+| M10 US stocks | M10-1 study of the data sources: done ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)). M10-2 rules U1 to U6 in the stock engine. M10-3 free prices and index members on disk, checked for gaps. M10-4 judgement, command, official rounds and exam. M10-5 paper trading, only after KEEP | M5, DEC-11 |
 
 ### R ML research
 

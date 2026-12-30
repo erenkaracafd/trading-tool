@@ -35,7 +35,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
   - `stocks/`: the daily BIST strategy of DEC-8 and DEC-16 (engine with its own account in TRY or US dollars, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds); nothing in the app uses it. Round 1 and the last round retired the strategy for good on 2026-12-27; a new version never runs on real prices before its own issue.
 - `tests/`: flat pytest suite with `conftest.py`.
-- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the evidence of the BIST test; the plan of the machine learning research; the study of news sources; older status records.
+- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the evidence of the BIST test; the plan of the machine learning research; the studies of news sources and of US stock data; older status records.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
 - `.agents/`, `.codex/`, `tools/automation/`: Codex skills/agents and the old orchestrator; that automation is no longer used.
 
