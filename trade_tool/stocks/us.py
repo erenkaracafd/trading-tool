@@ -1,0 +1,298 @@
+"""``python -m trade_tool.stocks.us``: the rounds and the last exam of DEC-11 (US stocks).
+
+``--round-1`` runs U1 to U4 on 2017 to 2021. ``--round-2`` runs U5 and U6 after a round 1
+that says CHANGE. ``--exam`` runs the best version once on 2022 to November 2026 after a
+report that says EXAM: that of round 2 when there is one, otherwise that of round 1. A step
+writes its report once, when all its runs are done; round 2 and the exam first repeat the run
+of the version they build on, on the same data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from dataclasses import asdict, fields, replace
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Callable, Optional, Sequence
+
+import pandas as pd
+
+from trade_tool.stocks.data import US_MARKET_COLUMNS, Market, read
+from trade_tool.stocks.engine import US_TERMS, RunResult, Trade, run
+from trade_tool.stocks.rules import US_VERSIONS, Version, us_round_2
+from trade_tool.stocks.signals import RuleStrategy
+from trade_tool.stocks.us_report import (
+    after_exam,
+    after_round_1,
+    after_round_2,
+    figures,
+    markdown,
+)
+
+DATA_DIR = Path("storage/history/us_test")
+OUTPUT_DIR = Path("storage/replay/us")
+FIRST_PERIOD = (date(2017, 1, 1), date(2021, 12, 31))
+EXAM_PERIOD = (date(2022, 1, 1), date(2026, 11, 30))
+DAYS_BEFORE = 252  # trading days before a period: the longest look back of the rules
+
+_CODE_DIR = Path(__file__).resolve().parents[1]
+_TITLES = {"round1": "round 1", "round2": "round 2", "exam": "the exam"}
+_REPORT_KEYS = ("stage", "data_sha256", "best", "next", "runs")
+
+Period = tuple[date, date]
+Simulation = Callable[[Version, Period], tuple[RunResult, dict]]
+
+
+class Refused(Exception):
+    """A step that may not run."""
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m trade_tool.stocks.us",
+        description="Run a round of the US versions of DEC-11, or their last exam.",
+    )
+    step = parser.add_mutually_exclusive_group(required=True)
+    step.add_argument("--round-1", dest="step", action="store_const", const="round1",
+                      help="U1 to U4 on the first period")
+    step.add_argument("--round-2", dest="step", action="store_const", const="round2",
+                      help="U5 and U6 after a round 1 that says CHANGE")
+    step.add_argument("--exam", dest="step", action="store_const", const="exam",
+                      help="the best version, once, on the last exam")
+    parser.add_argument("--data", type=Path, default=DATA_DIR, help="the prepared data")
+    parser.add_argument("--output", type=Path, default=OUTPUT_DIR, help="where the reports are")
+    args = parser.parse_args(argv)
+
+    try:
+        _not_run_yet(args.output, args.step)
+        steps = {"round1": _round_1, "round2": _round_2, "exam": _exam}
+        steps[args.step](args.data, args.output)
+    except (Refused, ValueError, OSError) as exc:
+        print(f"FAILED: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _round_1(folder: Path, output: Path) -> None:
+    market = read(folder, US_MARKET_COLUMNS)
+    _covered(market, FIRST_PERIOD)
+    commit = _commit()
+    simulate = _simulation(market)
+    runs = {name: simulate(version, FIRST_PERIOD) for name, version in US_VERSIONS.items()}
+    follows = after_round_1({name: numbers for name, (_, numbers) in runs.items()})
+    _write(output, "round1", market, US_VERSIONS, runs, follows, commit)
+
+
+def _round_2(folder: Path, output: Path) -> None:
+    before = _earlier_report(output, "round1", "CHANGE")
+    market = _same_data(folder, before)
+    _covered(market, FIRST_PERIOD)
+    commit = _commit()
+    simulate = _simulation(market)
+    base, best = before["best"], _best_version(before)
+    _repeat(simulate, base, best, before)
+    versions = us_round_2(best)
+    runs = {name: simulate(version, FIRST_PERIOD) for name, version in versions.items()}
+    follows = after_round_2({name: numbers for name, (_, numbers) in runs.items()})
+    _write(output, "round2", market, versions, runs, follows, commit, base)
+
+
+def _exam(folder: Path, output: Path) -> None:
+    stem = "round2" if (output / "round2.json").exists() else "round1"
+    before = _earlier_report(output, stem, "EXAM")
+    market = _same_data(folder, before)
+    _covered(market, FIRST_PERIOD)
+    _covered(market, EXAM_PERIOD)
+    name, base, version = before["best"], before.get("base"), _best_version(before)
+    commit = _commit()
+    simulate = _simulation(market)
+    _repeat(simulate, name, version, before)
+    runs = {name: simulate(version, EXAM_PERIOD)}
+    follows = {"best": name, "next": after_exam(runs[name][1])}
+    _write(output, "exam", market, {name: version}, runs, follows, commit, base)
+
+
+def _simulation(market: Market) -> Simulation:
+    """A function that runs one version on one period of *market*, with a new account."""
+    bars = market.bars()  # all of them: only they tell an ended stock from a suspended one
+    days = market.days
+    spy_return = market.by_day("spy_return")
+
+    def simulate(version: Version, period: Period) -> tuple[RunResult, dict]:
+        first, last = period
+        until = pd.Timestamp(last)  # the strategy gets nothing later than its period
+        strategy = RuleStrategy(
+            version,
+            {
+                code: frame.loc[:until]
+                for code, frame in market.stocks.items() if frame.index[0] <= until
+            },
+            market.index["spy"].loc[:until],
+            [day for day in days if day <= last],
+            next(day for day in days if day >= first),
+        )
+        result = run(
+            [day for day in days if first <= day <= last],
+            bars,
+            strategy,
+            first_stop_atr=version.first_stop_atr,
+            trailing_stop_atr=version.trailing_stop_atr,
+            max_days=version.max_days,
+            weight=version.weight,
+            terms=replace(US_TERMS, max_positions=version.max_positions),
+            final_prices=market.final_prices,
+        )
+        return result, figures(result, spy_return)
+
+    return simulate
+
+
+def _not_run_yet(output: Path, stem: str) -> None:
+    if any((output / f"{stem}{ending}").exists() for ending in (".json", ".md")):
+        raise Refused(f"the report of {_TITLES[stem]} is already in {output.as_posix()}")
+
+
+def _earlier_report(output: Path, stem: str, needed: str) -> dict:
+    """The report of an earlier step, which has to say *needed*."""
+    path = output / f"{stem}.json"
+    if not path.exists():
+        raise Refused(f"there is no report of {_TITLES[stem]} in {output.as_posix()}")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or not all(key in document for key in _REPORT_KEYS):
+        raise Refused(f"the report of {_TITLES[stem]} cannot be read")
+    if document["next"] != needed:
+        raise Refused(f"the report of {_TITLES[stem]} says {document['next']}, not {needed}")
+    return document
+
+
+def _best_version(report: dict) -> Version:
+    """The rules of the best version of a report; U5 and U6 come from its "base"."""
+    versions = dict(US_VERSIONS)
+    if report.get("base") in US_VERSIONS:
+        versions.update(us_round_2(US_VERSIONS[report["base"]]))
+    if report["best"] not in versions:
+        raise Refused(f"the report of {report['stage']} names no version that can run")
+    return versions[report["best"]]
+
+
+def _same_data(folder: Path, before: dict) -> Market:
+    market = read(folder, US_MARKET_COLUMNS)
+    if market.sha256 != before["data_sha256"]:
+        raise Refused(f"the data differ from those of the report of {before['stage']}")
+    return market
+
+
+def _covered(market: Market, period: Period) -> None:
+    """Refuse a period that the trading days of *market* do not cover."""
+    first, last = period
+    last_weekday = last - timedelta(days=max(last.weekday() - 4, 0))
+    days = market.days
+    if days[-1] < last_weekday:
+        raise Refused(f"market.csv ends on {days[-1]}, before the period ends on {last}")
+    before = sum(day < first for day in days)
+    if before < DAYS_BEFORE:
+        raise Refused(
+            f"market.csv has {before} trading days before {first}, {DAYS_BEFORE} are needed"
+        )
+
+
+def _repeat(simulate: Simulation, name: str, version: Version, before: dict) -> None:
+    """Run *name* again on the first period; every figure has to be that of the report."""
+    _, numbers = simulate(version, FIRST_PERIOD)
+    if json.loads(json.dumps(numbers)) != before["runs"].get(name):
+        raise Refused(f"the figures of {name} in the report of {before['stage']} do not repeat")
+
+
+def _write(
+    output: Path,
+    stem: str,
+    market: Market,
+    versions: dict[str, Version],
+    runs: dict[str, tuple[RunResult, dict]],
+    follows: dict,
+    commit: dict,
+    base: Optional[str] = None,
+) -> None:
+    """Write the report and the trades and days of each version, then show the result."""
+    document = {
+        "stage": "exam" if stem == "exam" else _TITLES[stem],
+        "best": follows["best"],
+        "next": follows["next"],
+        **({"base": base} if base else {}),  # the version of round 1 that U5 and U6 change
+        "runs": {name: numbers for name, (_, numbers) in runs.items()},
+        "rules": {name: asdict(version) for name, version in versions.items()},
+        "data_sha256": market.sha256,
+        "stocks": len(market.stocks),
+        "trading_days": len(market.index),
+        **commit,
+    }
+    report = _markdown(document)
+    files = {}
+    for name, (result, _) in runs.items():
+        files[f"{stem}_{name}_trades.csv"] = pd.DataFrame(
+            [asdict(trade) for trade in result.trades],
+            columns=[field.name for field in fields(Trade)],
+        ).to_csv(index=False, lineterminator="\n")
+        files[f"{stem}_{name}_days.csv"] = pd.DataFrame(
+            [asdict(end) for end in result.days]
+        ).to_csv(index=False, lineterminator="\n")
+    files[f"{stem}.json"] = json.dumps(document, indent=2, allow_nan=False) + "\n"
+    files[f"{stem}.md"] = report
+    output.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (output / name).write_text(text, encoding="utf-8")
+    print(report.split("\n## ")[0])  # the title, what follows and the table of the versions
+    print("Written to " + output.as_posix() + ": " + ", ".join(files))
+
+
+def _markdown(document: dict) -> str:
+    """The report of ``us_report.py``, followed by what the run used."""
+    modified = {True: "code modified", False: "code not modified", None: "code not checked"}
+    lines = [
+        markdown(document).rstrip("\n"),
+        "",
+        "## Run",
+        "",
+        f"- Best version: {document['best'] or 'none'}; next: {document['next']}",
+        f"- Data: SHA-256 {document['data_sha256']}, {document['stocks']} stocks, "
+        f"{document['trading_days']} trading days",
+        f"- Commit: {document['commit']} ({modified[document['code_modified']]})",
+    ]
+    for name, rules in document["rules"].items():
+        lines.append(f"- Rules of {name}: {json.dumps(rules)}")
+    return "\n".join(lines) + "\n"
+
+
+def _commit() -> dict:
+    """The commit of the running code, and whether files under trade_tool/ differ from it."""
+    commit = _git("rev-parse", "HEAD")
+    changes = None if commit is None else _git(
+        "status", "--porcelain", "--untracked-files=normal", "--", "."
+    )
+    return {
+        "commit": commit or "unknown",
+        "code_modified": None if changes is None else bool(changes),
+    }
+
+
+def _git(*arguments: str) -> Optional[str]:
+    """Output of git run in the code's folder; None outside a checkout or without git."""
+    try:
+        done = subprocess.run(
+            ["git", "--no-optional-locks", *arguments],
+            cwd=_CODE_DIR,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return done.stdout.strip()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
