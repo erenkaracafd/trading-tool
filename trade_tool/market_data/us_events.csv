@@ -1,12 +1,15 @@
 # Events of S&P 500 members, 2016 to 2026, that the price source gets wrong or lacks. Each row is confirmed on the official page in "source".
 # day: the first morning without the right to the new shares. ratio of a spin_off: new shares per one share of the parent as it trades that morning (after a split of the same morning).
 day,kind,ticker,other,ratio,source,note
+2016-01-15,new_company,CB,,,https://news.chubb.com/2016-01-14-ACE-Completes-Acquisition-of-Chubb-Adopts-Chubb-Name-and-Launches-New-Chubb-Brand,ACE takes the ticker
 2016-04-08,spin_off,UA,UA.C,1,https://www.sec.gov/Archives/edgar/data/0001336917/000133691716000068/exhibit991march162016.htm,class C stock dividend distributed 2016-04-07
 2016-05-13,spin_off,HOT,IILG,0.4309,https://boxoptions.com/assets/BOXOnnMemo203830-1.pdf,Vistana distributed and merged into ILG (then IILG)
 2016-05-16,spin_off,WRK,NGVT,0.166667,https://www.sec.gov/Archives/edgar/data/0001636023/000117184316009338/exh_991.htm,
 2016-05-16,wrong_split,WRK,,,https://www.sec.gov/Archives/edgar/data/0001636023/000117184316009338/exh_991.htm,
+2016-05-31,new_company,CCE,,,https://www.sec.gov/Archives/edgar/data/1650107/000119312516607803/d39308dex991.htm,Coca-Cola European Partners takes the ticker
 2016-07-05,spin_off,DHR,FTV,0.5,https://www.sec.gov/Archives/edgar/data/0001659166/000119312516643459/d208926dex991.htm,
 2016-07-05,wrong_split,DHR,,,https://www.sec.gov/Archives/edgar/data/0001659166/000119312516643459/d208926dex991.htm,
+2016-09-06,new_company,JCI,,,https://www.prnewswire.com/news-releases/johnson-controls-announces-preliminary-shareholder-merger-consideration-election-results-300320587.html,Tyco takes the ticker as Johnson Controls International
 2016-10-03,spin_off,APD,VSM,0.5,https://www.prnewswire.com/news-releases/air-products-completes-spin-off-of-versum-materials-300337710.html,
 2016-10-03,spin_off,HON,ASIX,0.04,https://www.sec.gov/Archives/edgar/data/0001673985/000093041316008682/c86429_10q.htm,
 2016-10-03,wrong_split,HON,,,https://www.sec.gov/Archives/edgar/data/0001673985/000093041316008682/c86429_10q.htm,
@@ -28,6 +31,7 @@ day,kind,ticker,other,ratio,source,note
 2017-01-04,spin_off,HLT,PK,0.6,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1 per 5 shares before the 1-for-3 reverse split
 2017-01-04,split,HLT,,0.333333,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1-for-3 reverse split
 2017-01-04,wrong_split,HLT,,,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,
+2017-01-17,new_company,FTI,,,https://www.technipfmc.com/en/investors/financial-news-releases/press-release/technipfmc-begins-operations-as-a-combined-company-after-completing-merger-of-fmc-technologies-and-technip/,TechnipFMC takes the ticker; announced on 2017-01-16 (a market holiday)
 2017-01-30,spin_off,VAR,VREX,0.4,https://www.sec.gov/Archives/edgar/data/0001681622/000119312517022649/d146912dex992.htm,distributed 2017-01-28
 2017-02-01,spin_off,CTXS,LOGM,0.171844291,https://www.sec.gov/Archives/edgar/data/877890/000119312517031807/d261814d8k.htm,distributed 2017-01-31
 2017-02-02,spin_off,BIIB,BIVV,0.5,https://www.sec.gov/Archives/edgar/data/875045/000087504517000007/ex991pressrelease2-1x17.htm,
@@ -109,10 +113,14 @@ day,kind,ticker,other,ratio,source,note
 2022-04-11,spin_off,T,WBD,0.241917,https://investors.att.com/stockholder-services/cost-basis-guide/worksheet/atandt-inc-wbd,distributed at the close of 2022-04-08
 2022-12-15,spin_off,FBIN,MBC,1,https://ir.fbin.com/news-releases/news-release-details/fortune-brands-completes-separation-masterbrand,distributed 2022-12-14 after the close
 2023-01-04,spin_off,GE,GEHC,0.333333,https://www.ge.com/news/press-releases/ge-completes-separation-of-ge-healthcare,distributed 2023-01-03 after the close
+2023-03-10,failure,SIVB,,,https://www.fdic.gov/resources/resolutions/bank-failures/failed-bank-list/silicon-valley.html,its bank closed by the regulator
+2023-03-13,failure,SBNY,,,https://www.fdic.gov/news/press-releases/2023/pr23017.html,bank closed on 2023-03-12
+2023-05-01,failure,FRC,,,https://www.fdic.gov/news/press-releases/2023/pr23034.html,bank closed by the regulator
 2023-07-03,spin_off,LH,FTRE,1,https://www.sec.gov/Archives/edgar/data/920148/000092014823000050/formpr7323ex991fortreaclos.htm,distributed 2023-06-30 before midnight
 2023-07-05,spin_off,BWA,PHIN,0.2,https://www.sec.gov/Archives/edgar/data/908255/000090825523000036/bwa-20230703.htm,distributed 2023-07-03 after the close; PHIN traded from 2023-07-05
 2023-10-02,spin_off,DHR,VLTO,0.333333,https://investors.danaher.com/2023-09-30-Danaher-Corporation-Completes-Separation-of-Veralto-Corporation,distributed 2023-09-30
 2023-10-02,spin_off,K,KLG,0.25,https://newsroom.kellanova.com/2023-10-02-KELLANOVA%2C-FORMERLY-KELLOGG-COMPANY%2C-ANNOUNCES-COMPLETION-OF-THE-SEPARATION-OF-ITS-NORTH-AMERICAN-CEREAL-BUSINESS,
+2024-03-04,new_company,DOC,,,https://ir.healthpeak.com/news/news-details/2024/Healthpeak-Properties-Closes-Merger-with-Physicians-Realty-Trust/default.aspx,Healthpeak takes the ticker of Physicians Realty
 2024-04-01,spin_off,MMM,SOLV,0.25,https://investors.3m.com/news-events/press-releases/detail/1835/3m-completes-spin-off-of-solventum,
 2024-04-02,spin_off,GE,GEV,0.25,https://www.gevernova.com/news/press-releases/ge-vernova-completes-spin-off-begins-trading-new-york-stock-exchange,
 2024-06-25,spin_off,ILMN,GRAL,0.166667,https://www.prnewswire.com/news-releases/illumina-board-of-directors-approves-spin-off-of-grail-declares-spin-off-dividend-of-grail-shares-302162479.html,distributed 2024-06-24; GRAL regular way from 2024-06-25
