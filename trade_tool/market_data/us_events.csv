@@ -1,0 +1,161 @@
+# Events of S&P 500 members, 2016 to 2026, that the price source gets wrong or lacks. Each row is confirmed on the official page in "source".
+# day: the first trading day on which the event holds (spin_off and dividend: the first morning without the right to them; failure: the first day without trading).
+# ratio: new shares or warrants per parent share as it trades that morning (spin_off); new per old share (split and ticker_change); dollars per share (dividend). A split replaces what the source lists that day; a dividend adds to it.
+day,kind,ticker,other,ratio,source,note
+2016-04-08,spin_off,UA,UA.C,1,https://www.sec.gov/Archives/edgar/data/0001336917/000133691716000068/exhibit991march162016.htm,class C stock dividend distributed 2016-04-07
+2016-05-13,spin_off,HOT,IILG,0.4309,https://boxoptions.com/assets/BOXOnnMemo203830-1.pdf,Vistana distributed and merged into ILG (then IILG)
+2016-05-16,spin_off,WRK,NGVT,0.166667,https://www.sec.gov/Archives/edgar/data/0001636023/000117184316009338/exh_991.htm,
+2016-05-16,wrong_split,WRK,,,https://www.sec.gov/Archives/edgar/data/0001636023/000117184316009338/exh_991.htm,
+2016-05-18,split,CHTR,,0.9042,https://corporate.charter.com/newsroom/charter-communications-time-warner-cable-and-bright-house-networks-complete-transactions,each old Charter share became 0.9042 shares of the new company
+2016-05-31,new_company,CCE,,,https://www.sec.gov/Archives/edgar/data/1650107/000119312516607803/d39308dex991.htm,Coca-Cola European Partners takes the ticker
+2016-06-29,dividend,RL,,0.5,https://www.sec.gov/Archives/edgar/data/1037038/000103703816000022/rl-20160702x10q.htm,record date 2016-07-01
+2016-07-05,spin_off,DHR,FTV,0.5,https://www.sec.gov/Archives/edgar/data/0001659166/000119312516643459/d208926dex991.htm,
+2016-07-05,wrong_split,DHR,,,https://www.sec.gov/Archives/edgar/data/0001659166/000119312516643459/d208926dex991.htm,
+2016-09-16,dividend,PHM,,0.09,https://www.prnewswire.com/news-releases/pultegroup-announces-quarterly-cash-dividend-of-009-per-share-300324661.html,record date 2016-09-20
+2016-09-27,dividend,SRE,,0.755,https://www.prnewswire.com/news-releases/sempra-energy-declares-common-dividend-300325602.html,record date 2016-09-29
+2016-09-28,dividend,HST,,0.2,https://www.sec.gov/Archives/edgar/data/1070750/000156459016027046/hst-10q_20160930.htm,record date 2016-09-30
+2016-10-03,spin_off,APD,VSM,0.5,https://www.prnewswire.com/news-releases/air-products-completes-spin-off-of-versum-materials-300337710.html,
+2016-10-03,wrong_split,APD,,,https://www.prnewswire.com/news-releases/air-products-completes-spin-off-of-versum-materials-300337710.html,stands for the Versum spin-off
+2016-10-03,spin_off,HON,ASIX,0.04,https://www.sec.gov/Archives/edgar/data/0001673985/000093041316008682/c86429_10q.htm,
+2016-10-03,wrong_split,HON,,,https://www.sec.gov/Archives/edgar/data/0001673985/000093041316008682/c86429_10q.htm,
+2016-10-31,spin_off,JCI,ADNT,0.1,https://investors.adient.com/news-releases/2016/10-31-2016-113127147,
+2016-11-01,new_company,AA,,,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,Alcoa Corporation takes the ticker
+2016-11-01,ticker_change,AA,ARNC,1,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,Alcoa Inc. renamed Arconic
+2016-11-01,wrong_split,AA,,,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,
+2016-11-01,spin_off,ARNC,AA,0.333333,https://news.alcoa.com/press-releases/press-release-details/2016/Alcoa-Corporation-Launches-as-an-Independent-Industry-Leader-in-Bauxite-Alumina-and-Aluminum-Products/default.aspx,
+2016-11-01,spin_off,HCP,QCP,0.2,https://ir.healthpeak.com/news/news-details/2016/HCP-Inc.-Completes-Spin-Off-of-Quality-Care-Properties-Inc.-10-31-2016/default.aspx,
+2016-11-01,wrong_split,HCP,,,https://ir.healthpeak.com/news/news-details/2016/HCP-Inc.-Completes-Spin-Off-of-Quality-Care-Properties-Inc.-10-31-2016/default.aspx,
+2016-11-01,spin_off,YUM,YUMC,1,https://www.sec.gov/Archives/edgar/data/1673358/000156459017003681/yumc-10k_20161231.htm,
+2016-11-10,spin_off,CAG,LW,0.333333,https://www.conagrabrands.com/investor-relations/stock-information/spin-off-information,
+2016-11-10,wrong_split,CAG,,,https://www.conagrabrands.com/investor-relations/stock-information/spin-off-information,
+2016-12-07,ticker_change,UA,UAA,1,https://www.prnewswire.com/news-releases/under-armour-announces-change-of-class-a-and-class-c-ticker-symbols-300368197.html,class A; UA now names the class C shares
+2016-12-07,ticker_change,UA.C,UA,1,https://www.prnewswire.com/news-releases/under-armour-announces-change-of-class-a-and-class-c-ticker-symbols-300368197.html,class C
+2017-01-03,spin_off,XRX,CNDT,0.2,https://www.news.xerox.com/news/Xerox-completes-separation-of-Conduent,distributed 2016-12-31
+2017-01-03,wrong_split,XRX,,,https://www.news.xerox.com/news/Xerox-completes-separation-of-Conduent,
+2017-01-04,spin_off,HLT,HGV,0.3,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1 per 10 shares before the 1-for-3 reverse split
+2017-01-04,spin_off,HLT,PK,0.6,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1 per 5 shares before the 1-for-3 reverse split
+2017-01-04,split,HLT,,0.333333,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,1-for-3 reverse split
+2017-01-04,wrong_split,HLT,,,https://stories.hilton.com/releases/hilton-board-of-directors-approves-spinoff-of-park-hotels-resorts-and-hilton-grand-vacations,
+2017-01-18,dividend,F,,0.15,https://www.sec.gov/Archives/edgar/data/37996/000003799617000004/exhibit99todeutschebankcon.htm,regular dividend; record date 2017-01-20
+2017-01-30,spin_off,VAR,VREX,0.4,https://www.sec.gov/Archives/edgar/data/0001681622/000119312517022649/d146912dex992.htm,distributed 2017-01-28
+2017-02-01,spin_off,CTXS,LOGM,0.171844291,https://www.sec.gov/Archives/edgar/data/877890/000119312517031807/d261814d8k.htm,distributed 2017-01-31
+2017-02-02,spin_off,BIIB,BIVV,0.5,https://www.sec.gov/Archives/edgar/data/875045/000087504517000007/ex991pressrelease2-1x17.htm,
+2017-04-03,spin_off,HPE,DXC,0.085904,https://www.sec.gov/Archives/edgar/data/1645590/000162828017003399/hpe-040620178kxex991.htm,distributed 2017-04-01
+2017-04-03,wrong_split,HPE,,,https://www.sec.gov/Archives/edgar/data/1645590/000162828017003399/hpe-040620178kxex991.htm,
+2017-06-01,spin_off,TGNA,CARS,0.333333,https://www.sec.gov/Archives/edgar/data/0000039899/000119312517196074/d514170dex991.htm,
+2017-06-01,wrong_split,TGNA,,,https://www.sec.gov/Archives/edgar/data/0000039899/000119312517196074/d514170dex991.htm,
+2017-07-05,dividend,BHGE,,17.5,https://investors.bakerhughes.com/news/press-releases/news-details/2017/Baker-Hughes-and-GE-Oil-Gas-Complete-Combination-Creating-the-Worlds-First-and-Only-Fullstream-Oil-and-Gas-Company-07-03-2017/default.aspx,special dividend of the combination
+2017-07-05,ticker_change,BHI,BHGE,1,https://investors.bakerhughes.com/news/press-releases/news-details/2017/Baker-Hughes-and-GE-Oil-Gas-Complete-Combination-Creating-the-Worlds-First-and-Only-Fullstream-Oil-and-Gas-Company-07-03-2017/default.aspx,one share of the new company for each share
+2017-07-18,spin_off,VNO,JBGS,0.5,https://www.sec.gov/Archives/edgar/data/0001689796/000168979617000008/jbg-63017x10xq.htm,distributed 2017-07-17
+2017-07-18,wrong_split,VNO,,,https://www.sec.gov/Archives/edgar/data/0001689796/000168979617000008/jbg-63017x10xq.htm,
+2017-08-07,spin_off,MET,BHF,0.090909,https://www.sec.gov/Archives/edgar/data/1099219/000119312517249328/d420457dex991.htm,
+2017-08-07,wrong_split,MET,,,https://www.sec.gov/Archives/edgar/data/1099219/000119312517249328/d420457dex991.htm,
+2017-09-01,spin_off,HPE,MFGP,0.13732611,https://www.hpe.com/us/en/newsroom/press-release/2017/09/hewlett-packard-enterprise-completes-spin-off-and-merger-of-software-business-with-micro-focus.html,
+2017-09-01,wrong_split,HPE,,,https://www.hpe.com/us/en/newsroom/press-release/2017/09/hewlett-packard-enterprise-completes-spin-off-and-merger-of-software-business-with-micro-focus.html,
+2017-11-09,spin_off,LEN,LEN.B,0.02,https://www.sec.gov/Archives/edgar/data/0000920760/000119312517377786/d479768ds4a.htm,class B stock dividend; filing adjusts prices from 2017-11-09
+2017-12-05,spin_off,APTV,DLPH,0.333333,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,distributed 2017-12-04
+2017-12-05,new_company,DLPH,,,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,Delphi Technologies takes the ticker
+2017-12-05,ticker_change,DLPH,APTV,1,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,Delphi Automotive renamed Aptiv
+2017-12-05,wrong_split,DLPH,,,https://www.sec.gov/Archives/edgar/data/1521332/000119312517363912/d453817d8k.htm,
+2018-01-29,dividend,F,,0.13,https://www.sec.gov/Archives/edgar/data/37996/000003799618000006/exhibit991todeutschebank.htm,supplemental dividend; record date 2018-01-30
+2018-05-01,spin_off,PNR,NVT,1,https://investors.pentair.com/news-releases/news-release-details/pentair-completes-separation-nvent,distributed 2018-04-30
+2018-05-09,spin_off,DOV,APY,0.5,https://www.sec.gov/Archives/edgar/data/0000029905/000002990518000043/a2018063010-q.htm,page names the distribution date
+2018-05-09,wrong_split,DOV,,,https://www.sec.gov/Archives/edgar/data/0000029905/000002990518000043/a2018063010-q.htm,
+2018-06-01,spin_off,DXC,PRSP,0.5,https://www.prnewswire.com/news-releases/perspecta-completes-separation-from-dxc-technology-begins-trading-today-on-the-nyse-300658082.html,
+2018-06-01,wrong_split,DXC,,,https://www.prnewswire.com/news-releases/perspecta-completes-separation-from-dxc-technology-begins-trading-today-on-the-nyse-300658082.html,
+2018-06-01,spin_off,WYN,WH,1,https://www.sec.gov/Archives/edgar/data/1361658/000110465918037818/a18-14563_28k.htm,distributed 2018-05-31 after the close; renamed Wyndham Destinations (WYND) that morning
+2018-06-15,dividend,SPY,,1.25,https://www.sec.gov/Archives/edgar/data/0000884394/000119312518334730/d613130dn30d.htm,to the cent: 5.02 per unit in the year to 2018-09-30 less 3.77 on the other three ex-days
+2018-10-01,spin_off,HON,GTX,0.1,https://investor.honeywell.com/news-releases/news-release-details/honeywell-completes-spin-garrett-motion-inc-announces,
+2018-10-01,wrong_split,HON,,,https://investor.honeywell.com/news-releases/news-release-details/honeywell-completes-spin-garrett-motion-inc-announces,
+2018-10-29,spin_off,HON,REZI,0.166667,https://www.prnewswire.com/news-releases/honeywell-completes-spin-off-of-resideo-technologies-inc-300739146.html,
+2018-10-29,wrong_split,HON,,,https://www.prnewswire.com/news-releases/honeywell-completes-spin-off-of-resideo-technologies-inc-300739146.html,
+2018-10-31,ticker_change,PX,LIN,1,https://www.linde.com/news-and-media/2018/business-combination-between-praxair-and-linde-ag-successfully-completed,one Linde plc share for each Praxair share
+2018-11-13,spin_off,EQT,ETRN,0.8,https://www.sec.gov/Archives/edgar/data/33213/000104746918007182/a2237122z8-k.htm,distributed 2018-11-12 after the close
+2018-11-13,wrong_split,EQT,,,https://www.sec.gov/Archives/edgar/data/33213/000104746918007182/a2237122z8-k.htm,
+2018-11-14,dividend,SBUX,,0.36,https://www.sec.gov/Archives/edgar/data/829224/000082922418000044/sbux-09302018xexhibit991.htm,record date 2018-11-15
+2018-11-16,dividend,SYMC,,0.075,https://investor.gendigital.com/news/news-details/2018/Symantec-Reports-Fiscal-Second-Quarter-2019-Results/default.aspx,record date 2018-11-19
+2018-12-18,dividend,STX,,0.63,https://www.seagate.com/stories/articles/seagate-technology-reports-fiscal-first-quarter-2019-financial-results-pr/,record date 2018-12-19
+2019-02-08,spin_off,HSIC,CVET,0.4,https://www.prnewswire.com/news-releases/henry-schein-announces-new-distribution-date-and-anticipated-when-issued-trading-market-for-spin-off-of-animal-health-business-300779257.html,distributed 2019-02-07
+2019-02-08,wrong_split,HSIC,,,https://www.prnewswire.com/news-releases/henry-schein-announces-new-distribution-date-and-anticipated-when-issued-trading-market-for-spin-off-of-animal-health-business-300779257.html,
+2019-02-21,dividend,AIV,,2.02,https://www.sec.gov/Archives/edgar/data/922864/000092286419000024/q1201910-q.htm,special dividend in cash and shares
+2019-02-26,spin_off,GE,WAB,0.005371,https://www.ge.com/investor-relations/shareholder-services,due bills: GE had to be held through the close of 2019-02-25
+2019-03-04,spin_off,FMC,LTHM,0.935301,https://www.prnewswire.com/news-releases/livent-corporation-announces-completion-of-separation-from-fmc-corporation-300805242.html,distributed 2019-03-01 with due bills
+2019-03-04,wrong_split,FMC,,,https://www.prnewswire.com/news-releases/livent-corporation-announces-completion-of-separation-from-fmc-corporation-300805242.html,
+2019-03-19,new_company,FOX,,,https://www.prnewswire.com/news-releases/21st-century-fox-announces-completion-of-distribution-in-connection-with-disney-acquisition-300814746.html,Fox Corporation takes the ticker
+2019-03-19,ticker_change,FOX,TFCF,1,https://www.prnewswire.com/news-releases/21st-century-fox-announces-completion-of-distribution-in-connection-with-disney-acquisition-300814746.html,21st Century Fox shares for their last day
+2019-03-19,new_company,FOXA,,,https://www.prnewswire.com/news-releases/21st-century-fox-announces-completion-of-distribution-in-connection-with-disney-acquisition-300814746.html,Fox Corporation takes the ticker
+2019-03-19,ticker_change,FOXA,TFCFA,1,https://www.prnewswire.com/news-releases/21st-century-fox-announces-completion-of-distribution-in-connection-with-disney-acquisition-300814746.html,21st Century Fox shares for their last day
+2019-03-19,spin_off,TFCF,FOX,0.452396,https://www.sec.gov/Archives/edgar/data/1308161/000119312519079034/d721340d8k.htm,1/3 per share before 0.263183 of each share was exchanged for it
+2019-03-19,split,TFCF,,0.736817,https://www.sec.gov/Archives/edgar/data/1308161/000119312519079034/d721340d8k.htm,0.263183 of each share was exchanged for the new shares
+2019-03-19,spin_off,TFCFA,FOXA,0.452396,https://www.sec.gov/Archives/edgar/data/1308161/000119312519079034/d721340d8k.htm,1/3 per share before 0.263183 of each share was exchanged for it
+2019-03-19,split,TFCFA,,0.736817,https://www.sec.gov/Archives/edgar/data/1308161/000119312519079034/d721340d8k.htm,0.263183 of each share was exchanged for the new shares
+2019-04-02,spin_off,DWDP,DOW,0.333333,https://www.sec.gov/Archives/edgar/data/1666700/000166670019000019/dowdupont1q19033119.htm,
+2019-04-02,wrong_split,DWDP,,,https://www.sec.gov/Archives/edgar/data/1666700/000166670019000019/dowdupont1q19033119.htm,
+2019-05-23,spin_off,VFC,KTB,0.142857,https://www.vfc.com/investors/financial-information/sec-filings/content/0001193125-19-155382/d749655d8k.htm,distributed 2019-05-22 after the close
+2019-05-23,wrong_split,VFC,,,https://www.vfc.com/investors/financial-information/sec-filings/content/0001193125-19-155382/d749655d8k.htm,
+2019-06-03,spin_off,DD,CTVA,1,https://www.sec.gov/Archives/edgar/data/1666700/000119312519163322/d715311d8k.htm,1 per 3 shares before the 1-for-3 reverse split
+2019-06-03,split,DD,,0.333333,https://www.sec.gov/Archives/edgar/data/1666700/000119312519163322/d715311d8k.htm,1-for-3 reverse split
+2019-06-03,wrong_split,DD,,,https://www.sec.gov/Archives/edgar/data/1666700/000119312519163322/d715311d8k.htm,
+2019-09-27,spin_off,JEF,SPB,0.0250589,https://www.sec.gov/Archives/edgar/data/96223/000119312519259224/d809899dex99.htm,record date 2019-09-30
+2019-09-27,dividend,SYK,,0.52,https://investors.stryker.com/stock-information/dividend-history/default.aspx,ex-dividend date as listed
+2020-03-02,new_company,IR,,,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,the former Gardner Denver takes the ticker
+2020-03-02,ticker_change,IR,TT,1,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,Ingersoll-Rand plc renamed Trane Technologies
+2020-03-02,wrong_split,IR,,,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,the TT distribution ratio listed under the new owner of the ticker
+2020-03-02,spin_off,TT,IR,0.8824,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,industrial segment merged with Gardner Denver
+2020-03-02,wrong_split,TT,,,https://investors.tranetechnologies.com/news-and-events/news-releases/news-release-details/2020/Trane-Technologies-Completes-Reverse-Morris-Trust-Transaction-and-Begins-Trading-Today-on-NYSE/default.aspx,
+2020-04-01,new_company,ARNC,,,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,Arconic Corporation takes the ticker
+2020-04-01,ticker_change,ARNC,HWM,1,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,Arconic Inc. renamed Howmet Aerospace
+2020-04-01,wrong_split,ARNC,,,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,
+2020-04-01,spin_off,HWM,ARNC,0.25,https://www.howmet.com/press-release/2020-02-06/arconic-inc-board-of-directors-approves-separation-of-company/,distribution before the open
+2020-04-03,spin_off,RTX,CARR,1,https://www.sec.gov/Archives/edgar/data/101829/000114036120008397/nc10010681x2_8k.htm,
+2020-04-03,spin_off,RTX,OTIS,0.5,https://www.sec.gov/Archives/edgar/data/101829/000114036120008397/nc10010681x2_8k.htm,
+2020-04-03,wrong_split,UTX,,,https://www.sec.gov/Archives/edgar/data/101829/000114036120008397/nc10010681x2_8k.htm,
+2020-10-09,spin_off,FTV,VNT,0.4,https://investors.fortive.com/news-events/press-releases/detail/107/fortive-completes-spin-off-of-vontier,
+2020-10-09,wrong_split,FTV,,,https://investors.fortive.com/news-events/press-releases/detail/107/fortive-completes-spin-off-of-vontier,
+2020-11-17,spin_off,PFE,VTRS,0.124079,https://www.pfizer.com/news/press-release/press-release-detail/pfizer-completes-transaction-combine-its-upjohn-business,effective 2020-11-16
+2020-12-15,spin_off,AIV,AIRC,1,https://www.sec.gov/Archives/edgar/data/922864/000119312520317477/d772672d8k.htm,
+2020-12-15,wrong_split,AIV,,,https://www.sec.gov/Archives/edgar/data/922864/000119312520317477/d772672d8k.htm,
+2021-02-16,spin_off,FTI,THNPF,0.2,https://www.sec.gov/Archives/edgar/data/1681459/000114036121004982/nt10016372x18_8k.htm,Technip Energies; main listing Euronext Paris
+2021-06-03,spin_off,MRK,OGN,0.1,https://www.merck.com/news/merck-declares-record-date-and-dividend-for-the-organon-co-spinoff/,
+2021-07-01,spin_off,DTE,DTM,0.5,https://www.globenewswire.com/news-release/2021/07/01/2256594/0/en/DTE-Energy-Completes-Spin-Off-of-DT-Midstream.html,
+2021-08-03,spin_off,BBWI,VSCO,0.333333,https://investors.bbwinc.com/news-releases/news-release-details/bath-body-works-inc-completes-separation-victorias-secret,distributed 2021-08-02 after the close
+2021-08-03,ticker_change,LB,BBWI,1,https://investors.bbwinc.com/news-releases/news-release-details/bath-body-works-inc-completes-separation-victorias-secret,L Brands renamed Bath & Body Works
+2021-10-01,spin_off,IP,SLVM,0.090909,https://www.prnewswire.com/news-releases/international-paper-company-announces-completion-of-sylvamo-corporation-spin-off-301389456.html,
+2021-11-04,spin_off,IBM,KD,0.2,https://www.prnewswire.com/news-releases/kyndryl-completes-separation-from-ibm-301415957.html,distributed 2021-11-03 in the evening
+2021-11-15,spin_off,O,ONL,0.1,https://www.prnewswire.com/news-releases/realty-income-completes-spin-off-of-orion-office-reit-301423923.html,
+2022-02-02,spin_off,EXC,CEG,0.333333,https://www.sec.gov/Archives/edgar/data/1109357/000110465922010604/tm224978d1_ex99-1.htm,distributed 2022-02-01 before the open; CEG regular way from 2022-02-02
+2022-03-01,spin_off,ZBH,ZIMV,0.1,https://www.prnewswire.com/news-releases/zimmer-biomet-announces-completion-of-zimvie-spinoff-301492418.html,
+2022-04-01,spin_off,BDX,EMBC,0.2,https://news.bd.com/2022-04-01-BD-Announces-Completion-of-Embecta-Corp-Spinoff,
+2022-04-11,spin_off,T,WBD,0.241917,https://investors.att.com/stockholder-services/cost-basis-guide/worksheet/atandt-inc-wbd,distributed at the close of 2022-04-08
+2022-12-15,spin_off,FBIN,MBC,1,https://ir.fbin.com/news-releases/news-release-details/fortune-brands-completes-separation-masterbrand,distributed 2022-12-14 after the close
+2023-01-04,spin_off,GE,GEHC,0.333333,https://www.ge.com/news/press-releases/ge-completes-separation-of-ge-healthcare,distributed 2023-01-03 after the close
+2023-03-10,failure,SIVB,,,https://www.fdic.gov/resources/resolutions/bank-failures/failed-bank-list/silicon-valley.html,its bank closed by the regulator
+2023-03-13,failure,SBNY,,,https://www.fdic.gov/news/press-releases/2023/pr23017.html,bank closed on 2023-03-12
+2023-04-13,wrong_split,RJF,,,https://www.raymondjames.com/investor-relations/shareholder-information/stock-split-history,the company lists no split or stock dividend after 2021
+2023-05-01,failure,FRC,,,https://www.fdic.gov/news/press-releases/2023/pr23034.html,bank closed by the regulator
+2023-07-03,spin_off,LH,FTRE,1,https://www.sec.gov/Archives/edgar/data/920148/000092014823000050/formpr7323ex991fortreaclos.htm,distributed 2023-06-30 before midnight
+2023-07-05,spin_off,BWA,PHIN,0.2,https://www.sec.gov/Archives/edgar/data/908255/000090825523000036/bwa-20230703.htm,distributed 2023-07-03 after the close; PHIN traded from 2023-07-05
+2023-10-02,spin_off,DHR,VLTO,0.333333,https://investors.danaher.com/2023-09-30-Danaher-Corporation-Completes-Separation-of-Veralto-Corporation,distributed 2023-09-30
+2023-10-02,spin_off,K,KLG,0.25,https://newsroom.kellanova.com/2023-10-02-KELLANOVA%2C-FORMERLY-KELLOGG-COMPANY%2C-ANNOUNCES-COMPLETION-OF-THE-SEPARATION-OF-ITS-NORTH-AMERICAN-CEREAL-BUSINESS,
+2024-04-01,spin_off,MMM,SOLV,0.25,https://investors.3m.com/news-events/press-releases/detail/1835/3m-completes-spin-off-of-solventum,
+2024-04-02,spin_off,GE,GEV,0.25,https://www.gevernova.com/news/press-releases/ge-vernova-completes-spin-off-begins-trading-new-york-stock-exchange,
+2024-06-25,spin_off,ILMN,GRAL,0.166667,https://www.prnewswire.com/news-releases/illumina-board-of-directors-approves-spin-off-of-grail-declares-spin-off-dividend-of-grail-shares-302162479.html,distributed 2024-06-24; GRAL regular way from 2024-06-25
+2024-07-08,dividend,SW,,5,https://www.sec.gov/Archives/edgar/data/1732845/000095014224001867/eh240504483_8k.htm,cash part of the combination of WestRock and Smurfit Kappa
+2024-09-30,spin_off,J,AMTM,1,https://www.prnewswire.com/news-releases/jacobs-solutions-announces-record-date-and-distribution-date-for-the-spin-off-of-its-critical-mission-solutions-and-cyber--intelligence-government-services-businesses-302247399.html,distributed 2024-09-27
+2025-01-21,spin_off,LEN,MRP,0.5,https://investors.lennar.com/press-releases/2025/01-21-2025-140503880,shares bought from the record date on got none; distributed 2025-02-07
+2025-02-24,spin_off,WDC,SNDK,0.333333,https://www.sec.gov/Archives/edgar/data/106040/000010604025000012/wdc8-khardxspin.htm,distributed 2025-02-21 before midnight; SNDK traded from 2025-02-24
+2025-05-16,spin_off,J,AMTM,0.060835,https://www.sec.gov/Archives/edgar/data/52988/000005298825000032/exhibit991-supplementalinf.htm,rest of the Amentum shares that Jacobs had kept
+2025-06-30,spin_off,FTV,RAL,0.333333,https://investors.fortive.com/sec-filings/all-sec-filings/content/0001659166-25-000104/ftv-20250627.htm,distributed 2025-06-28; RAL traded from 2025-06-30
+2025-08-07,ticker_change,PARA,PSKY,1,https://www.sec.gov/Archives/edgar/data/2041610/000119312525175046/d841914d8k12b.htm,holders who did not elect cash kept one share
+2025-10-30,spin_off,HON,SOLS,0.25,https://www.honeywell.com/us/en/news/press-releases/2025/10/honeywell-completes-spin-off-of-solstice-advanced-materials,
+2025-11-03,spin_off,DD,Q,0.5,https://www.prnewswire.com/news-releases/dupont-completes-separation-of-qnity-electronics-302602038.html,distributed 2025-11-01
+2026-01-05,spin_off,CMCSA,VSNT,0.04,https://www.sec.gov/Archives/edgar/data/1166691/000095010326000079/dp239108_ex9901.htm,distributed 2026-01-02 after the close
+2026-02-10,spin_off,BDX,WAT,0.135343148384084,https://www.sec.gov/Archives/edgar/data/10795/000119312526042827/d104936d8k.htm,through a SpinCo merged into Waters; closed 2026-02-09 and ex-day is the next trading day
+2026-04-01,spin_off,APTV,VGNT,0.333333,https://ir.versigent.com/news/news-details/2026/Versigent-Launches-as-New-Publicly-Traded-Company/default.aspx,
+2026-06-01,spin_off,FDX,FDXF,0.5,https://newsroom.fedex.com/newsroom/global-english/fedex-completes-spin-off-of-fedex-freight,
+2026-06-29,spin_off,HON,HONA,1,https://www.honeywell.com/us/en/news/press-releases/2026/06/honeywell-technologies-launches-independent-pure-play-automation-company-following-honeywell-aerospace-spin-off,1 per 2 shares before the 1-for-2 reverse split
+2026-06-29,split,HON,,0.5,https://www.honeywell.com/us/en/news/press-releases/2026/06/honeywell-technologies-launches-independent-pure-play-automation-company-following-honeywell-aerospace-spin-off,1-for-2 reverse split
+2026-07-01,spin_off,SPGI,MBGL,1,https://press.spglobal.com/2026-07-01-S-P-GLOBAL-INC-COMPLETES-SEPARATION-OF-MOBILITY-GLOBAL-INC,
+2026-10-01,spin_off,CTVA,VYLR,1,https://www.prnewswire.com/news-releases/corteva-announces-effectiveness-of-vylors-form-10-registration-statement-302889961.html,
+2026-10-14,spin_off,SKYD,SKYD.WS,1,https://ir.skydance.com/news-releases/news-release-details/skydance-provides-details-separate-trading-skyd-class-b-shares,one warrant to buy a share for each share
+2026-12-07,spin_off,IP,SMDS,0.359357,https://www.prnewswire.com/news-releases/confirmation-of-distribution-ratio-for-spin-off-of-emea-packaging-business-302956255.html,DS Smith ADSs per share; the ADS holds five ordinary shares
