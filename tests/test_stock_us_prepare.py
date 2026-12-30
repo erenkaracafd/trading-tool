@@ -501,6 +501,65 @@ def test_the_minutes_of_another_ticker_of_the_company_repair_it_too(source):
     assert column(market, "META", "low")[DAYS[10]] == 97.0
 
 
+# Mixed days
+
+
+def to_and_fro(jumps, other=110.0) -> list:
+    """Minutes whose average jumps between 100 and *other* that many times, then stays."""
+    averages = [100.0 if n % 2 == 0 else other for n in range(jumps + 1)]
+    return minutes(*averages, *[averages[-1]] * 10)
+
+
+@pytest.mark.parametrize(("jumps", "other", "dropped"), [
+    (51, 110.0, True),  # more than 50: the trades of two stocks
+    (50, 110.0, False),
+    (60, 104.3, True),  # more than 4% both ways
+    (60, 103.9, False),
+])
+def test_a_day_whose_average_jumps_more_than_50_times_is_dropped(source, jumps, other, dropped):
+    source.stay("AAA", {d: bar(100.0, 1000.0 + n) for n, d in enumerate(DAYS)})
+    source.stay("BBB", series(20))
+    source.minutes["AAA", DAYS[10]] = to_and_fro(jumps, other)
+    source.minutes["BBB", DAYS[10]] = []  # the source gave none
+    source.minutes["ZZZ", DAYS[10]] = to_and_fro(51)  # no file has this row: nothing to name
+
+    market, check = build(source)
+
+    assert DAYS[10] in column(market, "BBB", "close")
+    assert (DAYS[10] not in column(market, "AAA", "close")) == dropped
+    named = [{"ticker": "AAA", "day": DAYS[10]}] if dropped else []
+    assert check["lists"]["mixed_days_dropped"] == named
+    assert len(check["lists"]["days_of_a_stay_without_a_row"]) == len(named)
+
+
+def test_what_happened_on_a_dropped_day_falls_on_the_next_row(source):
+    rows = source.stay("AAA", flat(50.0))
+    rows[DAYS[11]].update(open=40.0, low=40.0)
+    source.minutes["AAA", DAYS[10]] = to_and_fro(51)
+    source.split("AAA", DAYS[10], 2)
+    source.dividend("AAA", DAYS[10], 1.0)
+    source.new["CHD", DAYS[10]] = {DAYS[10]: bar(10.0)}
+    source.event(DAYS[10], "spin_off", "AAA", "CHD", 0.5)
+
+    market, _ = build(source)
+
+    # The split of 2 and, without a price of the parent that day, the last close over the opening.
+    assert column(market, "AAA", "split")[DAYS[11]] == pytest.approx(2 * 50 / (2 * 40))
+    assert column(market, "AAA", "dividend")[DAYS[11]] == 2.0
+
+
+def test_a_dropped_day_is_gone_from_every_file_of_the_company(source):
+    rows = series(10)
+    source.stay("FB", rows, end=DAYS[50])
+    source.stay("META", {day: dict(row) for day, row in rows.items()}, start=DAYS[50])
+    source.minutes["META", DAYS[10]] = to_and_fro(51)  # a day of the stay of FB
+
+    market, check = build(source)
+
+    assert list(column(market, "META", "close")) == DAYS[:10] + DAYS[11:]
+    assert check["lists"]["mixed_days_dropped"] == [{"ticker": "META", "day": DAYS[10]}]
+
+
 # Splits and spin-offs
 
 
@@ -509,11 +568,13 @@ def test_a_split_row_stands_in_place_of_the_source(source):
     source.split("AAA", DAYS[10], 3)
     source.event(DAYS[10], "split", "AAA", ratio=2)
     source.event(DAYS[20], "split", "AAA", ratio=4)  # the source lists none
+    source.split("AAA", DAYS[30], 1, 2)
+    source.event(DAYS[30], "split", "AAA", ratio=0.5)  # what the source says: applied once
 
     market, _ = build(source)
 
     split = column(market, "AAA", "split")
-    assert [split[DAYS[10]], split[DAYS[20]]] == [2.0, 4.0]
+    assert [split[DAYS[10]], split[DAYS[20]], split[DAYS[30]]] == [2.0, 4.0, 0.5]
 
 
 def test_a_split_row_and_the_ratio_of_a_change_both_count(source):
@@ -725,7 +786,6 @@ def test_the_market_is_spy_with_its_full_dividends(source):
 
 @pytest.mark.parametrize(("day", "kind", "ticker", "other", "ratio"), [
     (DAYS[10], "wrong_split", "AAA", "", ""),
-    (DAYS[20], "split", "AAA", "", 2),  # what the source says
     (DAYS[10], "split", "ZZZ", "", 2),
     (DAYS[10], "spin_off", "ZZZ", "CHD", 1),
     (DAYS[0], "spin_off", "AAA", "CHD", 1),  # no row before it
@@ -737,7 +797,7 @@ def test_the_market_is_spy_with_its_full_dividends(source):
 ])
 def test_an_event_that_changes_nothing_stops(source, capsys, day, kind, ticker, other, ratio):
     source.stay("AAA", series(10))
-    source.split("AAA", DAYS[20], 2)
+    source.split("AAA", DAYS[20], 2)  # on a day that no row here names
     source.event(day, kind, ticker, other, ratio)
 
     assert f"us_events.csv: {day} {kind} {ticker} changes nothing" in failed(source, capsys)

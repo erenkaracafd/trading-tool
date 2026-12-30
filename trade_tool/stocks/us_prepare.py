@@ -10,8 +10,9 @@ bytes, and an earlier result stays when the build fails. No message and no file 
 holds a price, an amount or a volume.
 
 A stay is a row of the list of members from 2016 on, and a row a day on which a stock
-traded. The file of a stay is cut into parts where its history changes, and parts that are
-one company make one history.
+traded; a day whose minutes hold the trades of two stocks is dropped first. The file of a
+stay is cut into parts where its history changes, and parts that are one company make one
+history.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from trade_tool.stocks import data
 
 DATA_DIR = Path("storage") / "history" / "us_test"
 _PAUSE = 21  # more trading days than this without a row cut a history
+_JUMP, _JUMPS = 0.04, 50  # more such jumps of the average in a day: it holds two stocks
 _SHARED_DAYS, _EQUAL = 20, 95  # days, and the percent of them with equal bars: one company
 _FAR, _REACH = 0.07, 0.03  # a far low or high; how far from its reference a minute counts
 _AROUND = 11  # minutes of a reference
@@ -48,8 +50,8 @@ _MERGER_DAYS, _MERGER_GAP = 15, 0.10
 _LARGE_DIVIDEND, _LARGE_OPENING = 0.10, 0.25  # of the last close: named in the check
 _COLUMNS = ("open", "high", "low", "close", "volume", "average")
 _ENTRIES = ("cash_dividends", "forward_splits", "reverse_splits", "stock_dividends")
-_LISTS = ("companies_with_several_tickers", "days_of_a_stay_without_a_row", "spin_offs", "ends",
-          "entries_without_a_company", "dividends_above_10_percent",
+_LISTS = ("companies_with_several_tickers", "days_of_a_stay_without_a_row", "mixed_days_dropped",
+          "spin_offs", "ends", "entries_without_a_company", "dividends_above_10_percent",
           "openings_far_from_the_last_close")
 
 
@@ -127,11 +129,41 @@ def _cuts(ticker: str, days: list[str], events: tuple, numbers: dict, used: set)
     return sorted(pauses | changes)
 
 
-def _parts(source: Path, spells: list, events: tuple, numbers: dict, used: set) -> list[Part]:
+def _mixed(source: Path) -> list[tuple[str, str]]:
+    """(ticker, day) of the minutes that hold the trades of two stocks: the average jumps to
+    and fro between them."""
+    found = []
+    for path in (source / "minutes").glob("*.csv"):
+        average = pd.read_csv(path, usecols=["average"], dtype=float,
+                              float_precision="round_trip")["average"]
+        if ((average / average.shift() - 1).abs() > _JUMP).sum() > _JUMPS:
+            ticker, day = path.stem.rsplit("_", 1)
+            found.append((ticker, day))
+    return sorted(found)
+
+
+def _files(source: Path, spells: list, report: _Report) -> list[tuple]:
+    """(ticker, first day, end, rows) of the file of every stay, without the mixed days."""
+    files = [(ticker, start, end, _read_rows(source / "bars" / f"{ticker}_{start}.csv"))
+             for ticker, start, end, _ in spells]
+    gone = set()  # (day, close, volume): another file of the company holds the same row
+    for ticker, day in _mixed(source):
+        found = [rows.loc[day] for name, _, _, rows in files
+                 if name == ticker and day in rows.index]
+        gone.update((day, row["close"], row["volume"]) for row in found)
+        if found:
+            report.add("mixed_days_dropped", ticker=ticker, day=day)
+    kept = []
+    for ticker, start, end, rows in files:
+        keys = pd.MultiIndex.from_arrays([rows.index, rows["close"], rows["volume"]])
+        kept.append((ticker, start, end, rows[~keys.isin(gone)]))
+    return kept
+
+
+def _parts(files: list, events: tuple, numbers: dict, used: set) -> list[Part]:
     """The parts of every stay; one without a row inside its stay is dropped."""
     parts = []
-    for ticker, start, end, _ in spells:
-        rows = _read_rows(source / "bars" / f"{ticker}_{start}.csv")
+    for ticker, start, end, rows in files:
         days = rows.index.tolist()
         for day in days:
             if day not in numbers:
@@ -388,10 +420,9 @@ def _adjust(source: Path, companies: list, entries: list, days: list, events: tu
         if company is None:
             continue
         key = company.code, day
-        if event.kind == "split":
-            if round(math.prod(factors[key].values()), 6) != round(event.ratio, 6):
-                used.add(number)
+        if event.kind == "split":  # also when it says what the source says
             factors[key] = {round(event.ratio, 6): event.ratio}
+            used.add(number)
         elif event.kind == "ticker_change" and event.ratio != 1:
             factors[key][round(event.ratio, 6)] = event.ratio
             used.add(number)
@@ -598,7 +629,7 @@ def prepare(source: Path, target: Path, events_file: Path) -> dict:
     used: set = set()  # the rows of the events that changed something
     report = _Report()
 
-    parts = _parts(source, spells, events, numbers, used)
+    parts = _parts(_files(source, spells, report), events, numbers, used)
     companies = _join(parts, events, days, numbers, used)
     _name(companies)
     for company in companies:
