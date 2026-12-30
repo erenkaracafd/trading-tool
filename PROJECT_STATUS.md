@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2026-12-30
-**Reviewed merged base:** `main` at `870a688` (merged 2026-12-30; the fetch of the free US prices).
-**Evidence used:** current code and tests, merged history through PR #261, GitHub issues #224 to
-#260, the GitHub run of `main` at `870a688` and the official runs of the BIST versions.
+**Reviewed merged base:** `main` at `cdfc6d2` (merged 2026-12-30; the data and the command of the US rounds).
+**Evidence used:** current code and tests, merged history through PR #264, GitHub issues #224 to
+#260, the GitHub run of `main` at `cdfc6d2` and the official runs of the BIST and US versions.
 
 | Area | State |
 |------|-------|
@@ -14,13 +14,13 @@
 | Development plan | [Section 3 of the plan](DEVELOPMENT_PLAN.md#3-issue-list) holds the state of every issue |
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
-| US stocks (M10) | The next market since 2026-12-28. Rules, limits and periods are decided (DEC-11, 2026-12-30), and U1 to U6 are in the stock engine (#253). The free prices from 2016 are on the maintainer's computer (#256, #257; [what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)). No rule has run on real prices |
+| US stocks (M10) | Ended on 2026-12-30: of U1 to U4 (DEC-11) only U4 passed round 1 on 2017 to 2021, and it failed the last exam on 2022 to November 2026 ([evidence](docs/US_STRATEGY_TEST.md)). The free prices are on the maintainer's computer ([what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)) |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the data of the US test, built from the stored prices (#259), then the judgement and the official
-rounds (M10-4, #260). M3, the paper run, waits for a strategy that has passed its replay.
+**Next step:** the maintainer decides what follows. No strategy of crypto, BIST or US stocks has passed its test, so M3,
+the paper run, has nothing to run.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -28,9 +28,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `870a688`
-  ([GitHub run 52825563089](https://github.com/erenkaracafd/trading-tool/actions/runs/52825563089)):
-  **3,568 passed**.
+- Full suite on `main` at `cdfc6d2`
+  ([GitHub run 52834035612](https://github.com/erenkaracafd/trading-tool/actions/runs/52834035612)):
+  **3,761 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -503,6 +503,17 @@ signal that is tried again on the same candle is asked about again.
   `storage/history/us/` (gitignored). It runs once, an interrupted run goes on.
 - The planning chat had fetched the same data with a program of its own: every bar and every action was the same.
 - No price of the source goes into the repository, an issue or a chat.
+
+- `python -m trade_tool.stocks.us_prepare` (#259) builds the data folder of the US test, `storage/history/us_test/`, from the
+  stored prices without network: one history per company, spin-offs, repaired single prices, SPY with its dividends, and
+  `ends.csv` with what a position closes at when a stock ends. A program of the planning chat gave the same 1.7 million rows.
+
+## M10-4: judgement, command and official runs of the US versions (#260)
+
+- `us_report.py` judges a run by DEC-11 against SPY with its dividends, by the yearly gain per drawdown.
+  `python -m trade_tool.stocks.us` runs round 1, round 2 and the last exam; each step runs once.
+- Official runs of 2026-12-30: round 1 EXAM for U4, the last exam RETIRE ([evidence](docs/US_STRATEGY_TEST.md)). By DEC-11 the US
+  attempts have ended for good.
 
 ## M6-1: news record and provider contract (#223)
 

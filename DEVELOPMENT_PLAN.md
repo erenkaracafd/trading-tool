@@ -103,10 +103,10 @@ app opens no new crypto positions. So the path goes from M2 to M4 and M5, and th
 for a strategy that has passed its replay. The official test of the BIST strategy
 ended with RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round (DEC-16)
 ([evidence](docs/BIST_STRATEGY_TEST.md)). By DEC-16 the BIST attempts have ended; the last exam was
-never opened. On 2026-12-28 the maintainer chose US stocks (M10) as the next market. Its
-rules are decided (DEC-11) and in the stock engine (M10-2). No money is spent on data. The
-free prices are on disk since 2026-12-30. Next come the data of the test (M10-3) and the official
-rounds (M10-4).
+never opened. US stocks (M10) were the third market. On 2026-12-30 the version U4 passed round 1
+and failed the last exam ([evidence](docs/US_STRATEGY_TEST.md)), so by DEC-11 the US attempts
+have ended for good. No strategy of any market has passed. What comes next is the maintainer's
+decision; until then no new strategy work starts.
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -179,9 +179,9 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 39 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
 | 40 | M10-1 | Study of data sources for US stocks ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)) | S | low | M5-10 | Done ([PR #250](https://github.com/erenkaracafd/trading-tool/pull/250), [study](docs/US_STOCK_DATA_SOURCES.md)) |
 | 41 | M10-2 | Rules U1 to U6 and the US account in the stock engine ([#253](https://github.com/erenkaracafd/trading-tool/issues/253)) | M | high | M5-10 | Done ([PR #254](https://github.com/erenkaracafd/trading-tool/pull/254)) |
-| 42 | M10-3 | Free US prices and index members on disk ([#256](https://github.com/erenkaracafd/trading-tool/issues/256), [#257](https://github.com/erenkaracafd/trading-tool/issues/257), [#259](https://github.com/erenkaracafd/trading-tool/issues/259)) | M | high | M10-1 | In progress: events and prices done ([PR #261](https://github.com/erenkaracafd/trading-tool/pull/261), [PR #258](https://github.com/erenkaracafd/trading-tool/pull/258)), the data of the test (#259) not yet |
-| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 ([#260](https://github.com/erenkaracafd/trading-tool/issues/260)) | M | high | M10-2, M10-3 | In progress |
-| 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Outline |
+| 42 | M10-3 | Free US prices and index members on disk ([#256](https://github.com/erenkaracafd/trading-tool/issues/256), [#257](https://github.com/erenkaracafd/trading-tool/issues/257), [#259](https://github.com/erenkaracafd/trading-tool/issues/259)) | M | high | M10-1 | Done ([PR #258](https://github.com/erenkaracafd/trading-tool/pull/258), [PR #261](https://github.com/erenkaracafd/trading-tool/pull/261), [PR #264](https://github.com/erenkaracafd/trading-tool/pull/264)) |
+| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 ([#260](https://github.com/erenkaracafd/trading-tool/issues/260)) | M | high | M10-2, M10-3 | Done ([PR #263](https://github.com/erenkaracafd/trading-tool/pull/263)); round 1 EXAM for U4, the exam RETIRE ([evidence](docs/US_STRATEGY_TEST.md)) |
+| 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Dropped: no version passed |
 | 45 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 46 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
 
@@ -443,6 +443,11 @@ first answer, 1999 to 2016 and 2017 to 2026, had assumed older prices.
 The best version is the one with the highest yearly gain divided by maximum drawdown among those
 that meet every limit in the first period. Only this one sits the last exam, and only once. If
 none meets them, the exam does not run.
+
+**Outcome on 2026-12-30:** RETIRE ([evidence](docs/US_STRATEGY_TEST.md)). Round 1: only U4 met
+every limit (profit factor 1.383, drawdown 14.1%). The exam: profit factor 1.236, and a yearly
+gain per drawdown of 0.278 against 0.430 of SPY. By this decision the US attempts have ended for
+good.
 
 - Why no breakouts: they were tried on crypto and on BIST. Buying a short dip in a rising trend
   and holding the strongest stocks are two other effects, both known for a long time.
@@ -1322,7 +1327,7 @@ evidence](docs/BIST_STRATEGY_TEST.md).
 | M7 AI analysts | M7-1 market analyst in shadow, only for candidates the rules already found. M7-2 agreement report against the baseline. M7-3 post-trade reviewer for closed paper trades | M4-5, M6-4 |
 | M8 Comparison | M8-1 data set that links shadow answers to results, only after the model's training cutoff. M8-2 comparison report: wrong vetoes, wrong approvals, calibration, AI cost. M8-3 evidence report | M7, enough shadow records |
 | M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
-| M10 US stocks | M10-1 study of the data sources: done ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)). M10-2 rules U1 to U6 in the stock engine. M10-3 free prices and index members on disk, checked for gaps. M10-4 judgement, command, official rounds and exam. M10-5 paper trading, only after KEEP | M5, DEC-11 |
+| M10 US stocks | Ended on 2026-12-30: U4 passed round 1 and failed the last exam ([evidence](docs/US_STRATEGY_TEST.md)). M10-5, paper trading, is dropped | M5, DEC-11 |
 
 ### R ML research
 
