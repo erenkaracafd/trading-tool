@@ -1,5 +1,6 @@
 # Events of S&P 500 members, 2016 to 2026, that the price source gets wrong or lacks. Each row is confirmed on the official page in "source".
-# day: the first morning without the right to the new shares. ratio of a spin_off: new shares per one share of the parent as it trades that morning (after a split of the same morning).
+# day: the first trading day on which the event holds (spin_off and dividend: the first morning without the right to them; failure: the first day without trading).
+# ratio of a spin_off: new shares per one share of the parent as it trades that morning (after a split of the same morning). Of a dividend: dollars per share.
 day,kind,ticker,other,ratio,source,note
 2016-01-15,new_company,CB,,,https://news.chubb.com/2016-01-14-ACE-Completes-Acquisition-of-Chubb-Adopts-Chubb-Name-and-Launches-New-Chubb-Brand,ACE takes the ticker
 2016-04-08,spin_off,UA,UA.C,1,https://www.sec.gov/Archives/edgar/data/0001336917/000133691716000068/exhibit991march162016.htm,class C stock dividend distributed 2016-04-07
