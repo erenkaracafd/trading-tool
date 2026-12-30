@@ -108,3 +108,8 @@ day,kind,ticker,other,ratio,source,note
 2022-04-01,spin_off,BDX,EMBC,0.2,https://news.bd.com/2022-04-01-BD-Announces-Completion-of-Embecta-Corp-Spinoff,
 2022-04-11,spin_off,T,WBD,0.241917,https://investors.att.com/stockholder-services/cost-basis-guide/worksheet/atandt-inc-wbd,distributed at the close of 2022-04-08
 2022-12-15,spin_off,FBIN,MBC,1,https://ir.fbin.com/news-releases/news-release-details/fortune-brands-completes-separation-masterbrand,distributed 2022-12-14 after the close
+2023-01-04,spin_off,GE,GEHC,0.333333,https://www.ge.com/news/press-releases/ge-completes-separation-of-ge-healthcare,distributed 2023-01-03 after the close
+2023-07-03,spin_off,LH,FTRE,1,https://www.sec.gov/Archives/edgar/data/920148/000092014823000050/formpr7323ex991fortreaclos.htm,distributed 2023-06-30 before midnight
+2023-07-05,spin_off,BWA,PHIN,0.2,https://www.sec.gov/Archives/edgar/data/908255/000090825523000036/bwa-20230703.htm,distributed 2023-07-03 after the close; PHIN traded from 2023-07-05
+2023-10-02,spin_off,DHR,VLTO,0.333333,https://investors.danaher.com/2023-09-30-Danaher-Corporation-Completes-Separation-of-Veralto-Corporation,distributed 2023-09-30
+2023-10-02,spin_off,K,KLG,0.25,https://newsroom.kellanova.com/2023-10-02-KELLANOVA%2C-FORMERLY-KELLOGG-COMPANY%2C-ANNOUNCES-COMPLETION-OF-THE-SEPARATION-OF-ITS-NORTH-AMERICAN-CEREAL-BUSINESS,
