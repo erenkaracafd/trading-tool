@@ -104,8 +104,8 @@ for a strategy that has passed its replay. The official test of the BIST strateg
 ended with RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round (DEC-16)
 ([evidence](docs/BIST_STRATEGY_TEST.md)). By DEC-16 the BIST attempts have ended; the last exam was
 never opened. On 2026-12-28 the maintainer chose US stocks (M10) as the next market. Its
-rules are decided (DEC-11), and no money is spent on data. The free prices start in 2016, so the
-periods are asked again. Next come the rules in the engine and the reader of the prices.
+rules are decided (DEC-11) and in the stock engine (M10-2). No money is spent on data. Next come
+the free prices on disk (M10-3) and the official rounds (M10-4).
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -177,9 +177,9 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 38 | M6-1 | News record and provider contract ([#223](https://github.com/erenkaracafd/trading-tool/issues/223)) | S | low | M4-3 | Done ([PR #225](https://github.com/erenkaracafd/trading-tool/pull/225)) |
 | 39 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
 | 40 | M10-1 | Study of data sources for US stocks ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)) | S | low | M5-10 | Done ([PR #250](https://github.com/erenkaracafd/trading-tool/pull/250), [study](docs/US_STOCK_DATA_SOURCES.md)) |
-| 41 | M10-2 | Rules U1 to U6 and the US account in the stock engine | M | high | M5-10 | Decision DEC-11 |
-| 42 | M10-3 | Free US prices and index members on disk | M | high | M10-1, the maintainer's free data key | Outline |
-| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 | M | high | M10-2, M10-3 | Decision DEC-11 |
+| 41 | M10-2 | Rules U1 to U6 and the US account in the stock engine ([#253](https://github.com/erenkaracafd/trading-tool/issues/253)) | M | high | M5-10 | Done ([PR #254](https://github.com/erenkaracafd/trading-tool/pull/254)) |
+| 42 | M10-3 | Free US prices and index members on disk | M | high | M10-1 | Outline |
+| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 | M | high | M10-2, M10-3 | Outline |
 | 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Outline |
 | 45 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 46 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
@@ -378,7 +378,7 @@ them, the exam does not run.
 
 ### DEC-11 The US stock strategy
 
-Decided on 2026-12-30, before any of these rules ran on real prices.
+Decided on 2026-12-30 in two steps, before any of these rules ran on real prices.
 
 **Data.** No money is spent on data. The prices come from the free plan of Alpaca: daily bars of
 all US exchanges since January 2016. The members of the S&P 500 on each day come from an open
@@ -396,7 +396,7 @@ known. For all of them: a first stop nearer than 2% of the price becomes 2%, and
 
 | Version | Round | Purchase | First stop | Trailing stop | Other exits, size |
 |---------|-------|----------|------------|---------------|-------------------|
-| U1 | 1 | RSI(2) below 10, close above SMA200 | 3.0 x ATR14 | none | A close above SMA5, at the latest the close of the 10th trading day |
+| U1 | 1 | RSI(2) below 10, close above SMA200 | 3.0 x ATR14 | none | Sold at the opening after a close above SMA5, at the latest at the close of the 10th trading day |
 | U2 | 1 | RSI(5) below 30, close above SMA200, EMA50 above EMA200 | 2.5 x ATR14 | none | As U1 |
 | U3 | 1 | Every 21 trading days: close above SMA200, the best by the return from 252 to 21 days ago divided by the deviation of the last 60 daily returns | 3.0 x ATR14 | 4.0 x ATR14 | Every 21 trading days: sold when no longer among the best 20 or below SMA200. Each position gets 10% of the equity |
 | U4 | 1 | As U3, with the return from 126 to 21 days ago | 3.0 x ATR14 | 3.5 x ATR14 | As U3 |
@@ -425,12 +425,17 @@ Indicators use prices that are adjusted for splits but not for dividends. Cash e
 account starts each period with 100,000 US dollars, apart from the other accounts, and buys whole
 shares only.
 
-**End of a stock.** A stock that is taken over closes at the price paid. One that disappears
-without a payment, for example after a bankruptcy, counts as sold 30% below its last price.
+**End of a stock.** A stock that is taken over closes at the price paid, or at its last close
+when the source does not give that price. One that disappears without a payment, for example
+after a bankruptcy, counts as sold 30% below its last price.
+
+**Periods.** The versions compete in 2017 to 2021. 2022 to November 2026 is the last exam and
+runs once. The free prices start in January 2016, and the longest look back needs a year. The
+first answer, 1999 to 2016 and 2017 to 2026, had assumed older prices.
 
 | Outcome | Condition |
 |---------|-----------|
-| KEEP | In both periods, after costs: profit factor at least 1.25, average R at least +0.07, maximum drawdown at most 25%, a gain, the yearly gain divided by the maximum drawdown better than holding SPY with its dividends, and enough closed trades |
+| KEEP | In both periods, after costs: profit factor at least 1.25, average R at least +0.07, maximum drawdown at most 25%, a gain, the yearly gain divided by the maximum drawdown better than holding SPY with its dividends. In each period at least 300 closed trades for U1 and U2, at least 75 for U3 and U4; U5 and U6 need what their version needs |
 | CHANGE | No version of round 1 meets KEEP in the first period, but the best one with enough trades has a profit factor of at least 1.15 after costs and a gain. Then U5 and U6 run |
 | RETIRE | Neither KEEP nor CHANGE after round 1, no version of round 2 that meets KEEP in the first period, or a failed exam. Then the US attempts end for good |
 
@@ -438,19 +443,16 @@ The best version is the one with the highest yearly gain divided by maximum draw
 that meet every limit in the first period. Only this one sits the last exam, and only once. If
 none meets them, the exam does not run.
 
-**Still open.** The periods were set as 1999 to 2016 and, for the exam, 2017 to November 2026,
-with at least 600 and 300 closed trades for U1 and U2 and 300 and 150 for U3 and U4. The free
-prices start too late for that. So four points are with the maintainer again: the periods, the
-numbers of trades, whether U1 and U2 sell at the same close or at the next opening after a close
-above SMA5, and the price of a takeover whose payment the source does not give. Nothing runs on
-real prices before the answers stand here.
-
 - Why no breakouts: they were tried on crypto and on BIST. Buying a short dip in a rising trend
   and holding the strongest stocks are two other effects, both known for a long time.
 - Why +0.07 R and not +0.10: U1 and U2 win often, but little against a wide stop.
 - Why cash earns nothing: interest in a falling market would look like a success of the rules.
 - Why an end for good: this is the third market, and every further try makes a lucky pass more
   likely.
+- Why U1 and U2 sell at the next opening: the close decides, so an order at that same close would
+  look ahead. The tool decides after the close, too.
+- Why the limits stay although the periods are shorter: both periods have to pass, and one of them
+  holds March 2020.
 
 ### DEC-14 The next crypto strategy
 
@@ -600,7 +602,6 @@ What follows from DEC-1 to DEC-4:
 | DEC-7 | financial | What exactly does the AI risk score mean, and on which scale? | M4-6 | - |
 | DEC-9 | project | Which news source, and does its licence allow this use? | M6-3 | [The study](docs/NEWS_SOURCES.md) is there. First choice KAP, once its operator agrees in writing; second choice GDELT, free with a credit. No hurry: news help only a strategy that has passed |
 | DEC-10 | project | May AI block entries in a paper experiment? | M9 | Only if M8 shows a benefit after AI costs |
-| DEC-11 | financial | US stocks: the periods, the numbers of trades, the sale of U1 and U2, the price of a takeover | M10-2, M10-4 | The rules are decided ([DEC-11](#dec-11-the-us-stock-strategy)). Asked on 2026-12-30: 2017 to 2021 and, for the exam, 2022 to November 2026; 300 trades per period for U1 and U2, 75 for U3 and U4; the next opening; the last price |
 | DEC-12 | project | Remove the unused Codex automation, stop tracking `trades.json`, delete merged branches? | backlog | Yes to all three, each as its own small step |
 | DEC-13 | financial | Are the eight crypto pairs still the right ones? | The next crypto strategy, which DEC-14 puts off | Change pairs only between two runs, because the pairs belong to the rules of a run |
 
