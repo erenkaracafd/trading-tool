@@ -339,8 +339,8 @@ def _fetch(output: Path, session, keys: list[str], events: tuple, now, sleep) ->
     _new_companies(call, output / "new", events, days[-1], f"{days[-1]}T23:59:59Z")
     if not (output / "actions.json").exists():
         tickers = sorted({spell[0] for spell in spells} | {"SPY"})
-        # The source selects by the day it processed an action, which for a dividend is the day of
-        # payment, so the end lies a year ahead.
+        # The interval of the source seems to be one of the days it processes actions, which for a
+        # dividend may be the day of payment, so the end lies a year ahead.
         ahead = (today + timedelta(days=366)).isoformat()
         _actions(call, output / "actions.json", tickers, ahead)
     wanted = _minute_days(output / "bars", spells, days)
