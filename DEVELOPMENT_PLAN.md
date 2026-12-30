@@ -104,8 +104,9 @@ for a strategy that has passed its replay. The official test of the BIST strateg
 ended with RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round (DEC-16)
 ([evidence](docs/BIST_STRATEGY_TEST.md)). By DEC-16 the BIST attempts have ended; the last exam was
 never opened. On 2026-12-28 the maintainer chose US stocks (M10) as the next market. Its
-rules are decided (DEC-11) and in the stock engine (M10-2). No money is spent on data. Next come
-the free prices on disk (M10-3) and the official rounds (M10-4).
+rules are decided (DEC-11) and in the stock engine (M10-2). No money is spent on data. The
+free prices are on disk since 2026-12-30. Next come the data of the test (M10-3) and the official
+rounds (M10-4).
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -178,8 +179,8 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 39 | M6-2 | Study of news sources ([#224](https://github.com/erenkaracafd/trading-tool/issues/224)) | S | low | M4-3 | Done ([PR #233](https://github.com/erenkaracafd/trading-tool/pull/233)) |
 | 40 | M10-1 | Study of data sources for US stocks ([#249](https://github.com/erenkaracafd/trading-tool/issues/249)) | S | low | M5-10 | Done ([PR #250](https://github.com/erenkaracafd/trading-tool/pull/250), [study](docs/US_STOCK_DATA_SOURCES.md)) |
 | 41 | M10-2 | Rules U1 to U6 and the US account in the stock engine ([#253](https://github.com/erenkaracafd/trading-tool/issues/253)) | M | high | M5-10 | Done ([PR #254](https://github.com/erenkaracafd/trading-tool/pull/254)) |
-| 42 | M10-3 | Free US prices and index members on disk | M | high | M10-1 | Outline |
-| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 | M | high | M10-2, M10-3 | Outline |
+| 42 | M10-3 | Free US prices and index members on disk ([#256](https://github.com/erenkaracafd/trading-tool/issues/256), [#257](https://github.com/erenkaracafd/trading-tool/issues/257), [#259](https://github.com/erenkaracafd/trading-tool/issues/259)) | M | high | M10-1 | In progress: events and prices done ([PR #261](https://github.com/erenkaracafd/trading-tool/pull/261), [PR #258](https://github.com/erenkaracafd/trading-tool/pull/258)), the data of the test (#259) not yet |
+| 43 | M10-4 | Judgement, command and official rounds of U1 to U4 ([#260](https://github.com/erenkaracafd/trading-tool/issues/260)) | M | high | M10-2, M10-3 | In progress |
 | 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Outline |
 | 45 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 46 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
@@ -574,6 +575,13 @@ purchase as day 1.
   fall of that morning is no signal.
 - SPY is held from the first close of a period with its gross dividends, the stricter comparison.
   The yearly gain is the compound one.
+- Tradable warrants that every holder receives count like a spin-off.
+- When all shares of a company are changed one for one into those of a new one, a holder keeps
+  the position and the stock its history (Baker Hughes in 2017, Praxair into Linde in 2018,
+  Paramount in 2025). Cash paid on top counts as a dividend.
+- Wrong single prices of the source are put right by the minutes of the day, by one rule for all
+  stocks that was fixed before any version ran
+  ([#259](https://github.com/erenkaracafd/trading-tool/issues/259)).
 - There are no daily price limits, so nothing waits because a stock is locked at one.
 - The data key belongs to a paper-only account that cannot hold money or send a real order. The
   program calls the data address only. Every credential that could trade stays out of the
