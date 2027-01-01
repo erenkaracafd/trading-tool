@@ -439,8 +439,8 @@ FILLED_WITH_A_STOP = (
     "oynamanın 2 katı kadar aşağısını yazdım. İkisini de değiştirebilirsin."
 )
 FILLED_WITHOUT_ONE = (
-    "Alış fiyatına son kapanışı yazdım. Zararı kesme fiyatını kendin yaz, onu hesaplamaya "
-    "yetecek geçmiş fiyat yok."
+    "Alış fiyatına son kapanışı yazdım. Zararı kesme fiyatı için uygun bir sayı çıkmadı, "
+    "onu kendin yaz."
 )
 
 

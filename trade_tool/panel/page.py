@@ -29,8 +29,8 @@ _FILLED = (
     "oynamanın 2 katı kadar aşağısını yazdım. İkisini de değiştirebilirsin."
 )
 _NO_STOP = (
-    "Alış fiyatına son kapanışı yazdım. Zararı kesme fiyatını kendin yaz, onu hesaplamaya "
-    "yetecek geçmiş fiyat yok."
+    "Alış fiyatına son kapanışı yazdım. Zararı kesme fiyatı için uygun bir sayı çıkmadı, "
+    "onu kendin yaz."
 )
 _NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
 _OPEN_RISK = "Açık olan diğer alışlarının toplam riski"
