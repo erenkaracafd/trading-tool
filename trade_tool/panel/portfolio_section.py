@@ -1,0 +1,501 @@
+"""``Karnem``: what the maintainer has bought and what it has brought (DEC-17).
+
+The purchases are in the file of ``positions.py`` and every gain and fall comes from
+``calculate_portfolio``; this asks for the series and puts the figures into words. Texts in
+Turkish. Typed text is never read as Markdown.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+
+import pandas as pd
+import streamlit as st
+
+from trade_tool.instruments import AssetClass, Instrument, instrument_from_canonical_id
+from trade_tool.market_data.provider import InstrumentNotFoundError
+from trade_tool.panel.market_section import (
+    MONTHS, NO_PRICE, NOT_ADDED, PLACES, SPY, closes_of, is_old, price_decimals, state_of,
+    today, turkey_series,
+)
+from trade_tool.panel.portfolio import PortfolioFigures, PositionFigures, calculate_portfolio
+from trade_tool.panel.positions import Position, PositionFile, PositionFileError
+from trade_tool.panel.prices import alpaca_keys, instrument_for, written_code
+from trade_tool.panel.turkish_numbers import read_number, write_number
+
+_LOG = logging.getLogger(__name__)
+
+_BEFORE = timedelta(days=15)  # closes are asked from so long before a purchase
+_UNKNOWN = "Belli değil"
+_NOT_WRITTEN = "Karnene yazılamadı. Biraz sonra yine dene."
+_WRONG_PRICE = (
+    "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış yazmış olabilirsin ya da hisse "
+    "bölünmüş olabilir. Bölündüyse yeni adedi ve fiyatı yaz."
+)
+_NO_TURKEY = {
+    "needs_evds": "Dolar karşılıkları ve BIST 100 kıyası için Merkez Bankası'nın ücretsiz "
+    "anahtarı gerekiyor.",
+    "key_refused": "Merkez Bankası anahtarı kabul edilmedi.",
+}
+_TURKEY_FAILED = "Merkez Bankası'ndan veri şu an alınamadı."
+_INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
+_FIELDS = ("bought_code", "bought_quantity", "bought_price", "bought_day", "bought_stop")
+# What follows a day, as in "1 Haziran'da" and "15 Aralık 2025'te".
+_AFTER_MONTH = ("ta", "ta", "ta", "da", "ta", "da", "da", "ta", "de", "de", "da", "ta")
+_AFTER_YEAR = dict(zip(range(1990, 2030), (
+    "da de de te te te da de de da "
+    "de de de te te te da de de da "
+    "da de de te te te da de de da "
+    "de de de te te te da de de da"
+).split()))
+
+
+@dataclass(frozen=True)
+class OpenRisk:
+    """What the open purchases lose down to their stops; ``None`` when it cannot be told."""
+
+    lira: float | None
+    dollars: float | None
+    without_stop: int
+
+
+def portfolio_section() -> OpenRisk | None:
+    """Draw ``Karnem``. Gives the open risk for the calculator, ``None`` without an open
+    purchase."""
+    st.subheader("Karnem", anchor=False)
+    risk = None
+    try:
+        positions = PositionFile().load()
+    except PositionFileError:
+        _LOG.warning("The positions cannot be read", exc_info=True)
+        positions, risk = None, OpenRisk(None, None, 0)
+        st.write("Karnen okunamadı, dosyaya dokunmadım.")
+    if positions == []:
+        st.write("Henüz alış girmedin. Aldıklarını yazarsan ne kazandırdığını burada görürsün.")
+    with st.expander("Alış ekle"):
+        _purchase_form(broken=positions is None)
+    if positions:
+        risk = _show(positions)
+    st.caption("Komisyon, vergi ve aldığın temettüler hesapta yok.")
+    return risk
+
+
+def _show(positions: list[Position]) -> OpenRisk | None:
+    closes, indexes, rate, reasons = _series(positions)
+    result = calculate_portfolio(positions, closes=closes, dollar_in_lira=rate, indexes=indexes)
+    if reasons:
+        st.caption(" ".join(reasons))
+    opened = [one for one in result.positions if one.position.sold_day is None]
+    opened = sorted(reversed(opened), key=lambda one: one.position.day, reverse=True)
+    complete = all(one.value is not None for one in opened)  # each open one has a value
+    if opened:
+        # The fall also needs the closes of what is sold: without them it stays flat.
+        every_close = all(one.position.instrument in closes for one in result.positions)
+        _totals(result, complete, every_close)
+    for one in opened:
+        _open_box(one, closes.get(one.position.instrument))
+    _sold(result)
+    if not opened:
+        return None
+    totals = result.open_totals
+    return OpenRisk(
+        totals.open_risk_try if complete else None,
+        totals.open_risk_usd if complete else None,
+        totals.without_stop,
+    )
+
+
+def _series(positions: list[Position]):
+    """The closes, the indexes and the dollar rate that the calculation takes, and why
+    some of them are missing."""
+    closes, reasons, spy = {}, [], None
+    for canonical_id in dict.fromkeys(each.instrument for each in positions):
+        own = [each for each in positions if each.instrument == canonical_id]
+        instrument = instrument_from_canonical_id(canonical_id)
+        found = closes_of(instrument, min(each.day for each in own) - _BEFORE)
+        held = any(each.sold_day is None for each in own)
+        # An old last close is no value of what is held; a sale needs only the past.
+        if not isinstance(found, str) and held and is_old(found.index[-1].date()):
+            found = "old"
+        if isinstance(found, str):
+            reasons.append(_why(instrument, found))
+        else:
+            closes[canonical_id] = found
+    open_days = [each.day for each in positions if each.sold_day is None]
+    if open_days:  # only what is held is compared with the indexes
+        fund = instrument_from_canonical_id(SPY)
+        spy = closes_of(fund, min(open_days) - _BEFORE, total_return=True)
+        if isinstance(spy, str):
+            reasons.append(_why(fund, spy))
+            spy = None
+    turkish = turkey_series()
+    if isinstance(turkish, str):
+        reasons.append(_NO_TURKEY.get(turkish, _TURKEY_FAILED))
+        bist = rate = None
+    else:
+        _, bist, rate = turkish
+    indexes = {"SPY": (spy, "USD"), "BIST100": (bist, "TRY")}
+    return closes, indexes, rate, list(dict.fromkeys(reasons))
+
+
+def _why(instrument: Instrument, reason: str) -> str:
+    if reason == "yahoo_off":
+        return "Borsa İstanbul fiyatları kapalı."
+    if reason in ("needs_key", "key_refused"):
+        return NO_PRICE[reason]
+    return f"{instrument.symbol}: {NO_PRICE[reason]}"
+
+
+# -- the boxes ---------------------------------------------------------------------
+
+
+def _totals(result: PortfolioFigures, complete: bool, every_close: bool) -> None:
+    totals = result.open_totals
+    fall = result.worst_fall_pct if complete and every_close else None
+    if not complete:  # without one of the purchases it would not be all of them
+        totals = replace(
+            totals, value_try=None, value_usd=None, gain_pct_try=None, gain_pct_usd=None,
+            index_gain_pct=dict.fromkeys(totals.index_gain_pct),
+        )
+    with st.container(border=True):
+        st.markdown("**Hepsi birlikte**")
+        lira, dollars = st.columns(2)
+        lira.metric("Değeri (TL)", _money(totals.value_try, "TL"))
+        dollars.metric("Değeri (dolar)", _money(totals.value_usd, r"\$"))
+        _gains(totals, fall)
+        st.write(_compared(totals.index_gain_pct))
+
+
+def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
+    position = one.position
+    instrument = instrument_from_canonical_id(position.instrument)
+    with st.container(border=True):
+        _title(position, instrument)
+        sentence = _bought(position, instrument)
+        if closes is not None and not one.waiting:
+            last = Decimal(str(float(closes.iloc[-1])))
+            day = closes.index[-1].date()
+            sentence += f", {_long_day(day)} kapanışı {_price(last, instrument)}"
+        st.write(f"{sentence}.")
+        if one.waiting:
+            st.write("Henüz kapanış yok.")
+        if not one.fits_the_day:
+            st.warning(_WRONG_PRICE)
+        _gains(one, one.worst_fall_pct)
+        st.write(_compared(one.index_gain_pct))
+        _actions(position)
+
+
+def _sold(result: PortfolioFigures) -> None:
+    sold = [one for one in result.positions if one.position.sold_day is not None]
+    if not sold:
+        return
+    with st.expander("Sattıkların"):
+        st.markdown("**Hepsi**")
+        _gains(result.sold_totals, with_fall=False)
+        for one in sorted(sold, key=lambda one: one.position.sold_day, reverse=True):
+            position = one.position
+            instrument = instrument_from_canonical_id(position.instrument)
+            with st.container(border=True):
+                _title(position, instrument)
+                st.write(
+                    f"{_bought(position, instrument)}, {_on(position.sold_day)} "
+                    f"{_price(position.sold_price, instrument)}{_ending(instrument)} sattın."
+                )
+                _gains(one, with_fall=False)
+
+
+def _title(position: Position, instrument: Instrument) -> None:
+    st.markdown(f"**{instrument.symbol}** · {_plain(position.quantity)} adet")
+
+
+def _gains(figures, fall: float | None = None, *, with_fall: bool = True) -> None:
+    """The gain in lira and in dollars, with the amount under it, and the largest fall."""
+    columns = st.columns(3 if with_fall else 2)
+    for column, label, percent, value, cost, sign in (
+        (columns[0], "Kazanç (TL)", figures.gain_pct_try, figures.value_try, figures.cost_try,
+         "TL"),
+        (columns[1], "Kazanç (dolar)", figures.gain_pct_usd, figures.value_usd,
+         figures.cost_usd, r"\$"),
+    ):
+        column.metric(label, _UNKNOWN if percent is None else _percent(percent))
+        if percent is not None:
+            column.caption(f"{_amount(value - cost)} {sign}")
+    if with_fall:
+        columns[2].metric(
+            "En büyük düşüş", _UNKNOWN if fall is None else f"%{_amount(fall, 1)}")
+
+
+def _compared(gains: dict[str, float | None]) -> str:
+    """What the same money would have brought in each index."""
+    told = {name: _rounded(gain, 1) for name, gain in gains.items() if gain is not None}
+    sentences = []
+    if told:
+        verbs = ["kaybederdin" if gain < 0 else "kazanırdın" for gain in told.values()]
+        same = len(set(verbs)) == 1  # then one verb serves both
+        parts = [
+            f"{_INDEXES[name][0]} koysaydın %{write_number(abs(gain), 1)}"
+            f"{'' if same else ' ' + verb}"
+            for (name, gain), verb in zip(told.items(), verbs)
+        ]
+        sentences.append(
+            f"Aynı parayı aynı günlerde {', '.join(parts)}{' ' + verbs[0] if same else ''} "
+            "(dolar olarak, temettüler dahil)."
+        )
+    missing = [_INDEXES[name][1] for name in gains if name not in told]
+    if missing:
+        sentences.append(f"{' ve '.join(missing)} kıyası: {_UNKNOWN}.")
+    return " ".join(sentences)
+
+
+# -- words and numbers -------------------------------------------------------------
+
+
+def _long_day(day: date) -> str:
+    """``1 Haziran``, with the year when it is not this one."""
+    year = "" if day.year == today().year else f" {day.year}"
+    return f"{day.day} {MONTHS[day.month - 1]}{year}"
+
+
+def _on(day: date) -> str:
+    """``1 Haziran'da`` or ``15 Aralık 2025'te``."""
+    if day.year == today().year:
+        return f"{_long_day(day)}'{_AFTER_MONTH[day.month - 1]}"
+    return f"{_long_day(day)}'{_AFTER_YEAR.get(day.year, 'de')}"
+
+
+def _bought(position: Position, instrument: Instrument) -> str:
+    price = _price(position.price, instrument)
+    return f"{_on(position.day)} tanesini {price}{_ending(instrument)} aldın"
+
+
+def _ending(instrument: Instrument) -> str:
+    return "'den" if instrument.venue == "XIST" else "'dan"  # after "TL" and after "$"
+
+
+def _price(price: Decimal, instrument: Instrument) -> str:
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    sign = "TL" if instrument.venue == "XIST" else r"\$"
+    return f"{write_number(price, price_decimals(price, crypto=crypto))} {sign}"
+
+
+def _plain(amount: Decimal) -> str:
+    """*amount* with the decimals that it has, without zeros at the end."""
+    written = write_number(amount, max(0, -amount.as_tuple().exponent))
+    return written.rstrip("0").rstrip(",") if "," in written else written
+
+
+def _rounded(value: float, decimals: int) -> Decimal:
+    step = Decimal(1).scaleb(-decimals)
+    return Decimal(str(value)).quantize(step, rounding=ROUND_HALF_UP) + 0  # no "-0"
+
+
+def _amount(value: float, decimals: int = 2) -> str:
+    return write_number(_rounded(value, decimals), decimals)
+
+
+def _money(amount: float | None, sign: str) -> str:
+    return _UNKNOWN if amount is None else f"{_amount(amount)} {sign}"
+
+
+def _percent(value: float) -> str:
+    rounded = _rounded(value, 1)
+    return f"{'-' if rounded < 0 else ''}%{write_number(abs(rounded), 1)}"
+
+
+# -- entering and changing ---------------------------------------------------------
+
+
+def _purchase_form(*, broken: bool) -> None:
+    place = st.radio("Nerede?", list(PLACES), horizontal=True, key="bought_place")
+    st.text_input("Kodu", placeholder=PLACES[place][1], key="bought_code")
+    st.text_input("Kaç adet aldın?", placeholder="100", key="bought_quantity")
+    st.text_input("Tanesini kaça aldın?", placeholder="50", key="bought_price")
+    st.text_input("Ne zaman aldın?", placeholder="15.12.2026", key="bought_day")
+    st.text_input("Zararı kesme fiyatı (varsa)", placeholder="47", key="bought_stop")
+    st.button("Kaydet", key="save_purchase", on_click=_save_purchase, disabled=broken)
+    for sentence in st.session_state.pop("purchase_errors", []):
+        st.error(sentence)
+    if "refused_code" in st.session_state:
+        st.text(st.session_state.pop("refused_code"))  # st.text: typed text is no Markdown
+
+
+def _save_purchase() -> None:
+    """Write the typed purchase; the form is emptied only when it is written."""
+    errors: list[str] = []
+    typed = st.session_state.get("bought_code", "").strip()
+    if not typed:
+        errors.append("Kodu: bu alanı doldur.")
+    quantity = _number_of("Kaç adet aldın?", "bought_quantity", errors)
+    price = _number_of("Tanesini kaça aldın?", "bought_price", errors)
+    day = _day_of("Ne zaman aldın?", "bought_day", errors)
+    stop = _number_of("Zararı kesme fiyatı (varsa)", "bought_stop", errors, optional=True)
+    if not errors:
+        market = PLACES[st.session_state["bought_place"]][0]
+        instrument, code = _bought_instrument(market, typed)
+        if instrument is None:
+            st.session_state["refused_code"] = NOT_ADDED["unknown"].format(code)
+            return
+        try:
+            PositionFile().add(
+                instrument=instrument.canonical_id, quantity=quantity, price=price, day=day,
+                stop=stop,
+            )
+        except PositionFileError:
+            _LOG.warning("The positions cannot be written", exc_info=True)
+            errors.append(_NOT_WRITTEN)
+        else:
+            st.session_state.update(dict.fromkeys(_FIELDS, ""))
+            return
+    st.session_state["purchase_errors"] = errors
+
+
+def _bought_instrument(market: str, typed: str) -> tuple[Instrument | None, str]:
+    """The instrument of a bought code, ``None`` when there is no such code, and the code
+    as it is shown. A source that gives no answer does not lose the purchase."""
+    try:
+        code = written_code(typed)
+    except InstrumentNotFoundError:
+        return None, typed
+    try:
+        if market != "US":
+            instrument = instrument_for(os.environ, market, code)
+            known = state_of(instrument, again=True) != "unknown"
+            return (instrument if known else None), code
+        if alpaca_keys(os.environ) is not None:
+            try:
+                return instrument_for(os.environ, market, code), code
+            except InstrumentNotFoundError:
+                raise
+            except Exception:  # no answer: the purchase is a fact all the same
+                _LOG.warning("Alpaca gave no listing for %s", code, exc_info=True)
+        return Instrument.equity(venue="XNAS", symbol=code), code  # the listing not asked
+    except (InstrumentNotFoundError, ValueError):  # ValueError: a code that cannot be named
+        return None, code
+
+
+def _actions(position: Position) -> None:
+    buttons = (
+        ("sell", "Sattım"), ("stop", "Zararı kesme fiyatını değiştir"), ("delete", "Sil"),
+    )
+    for column, (action, label) in zip(st.columns(len(buttons)), buttons):
+        column.button(label, key=f"{action} {position.id}", on_click=_open,
+                      args=(action, position))
+    action, chosen = st.session_state.get("doing") or (None, None)
+    if chosen != position.id:
+        return
+    if action == "sell":
+        st.text_input("Tanesini kaça sattın?", key="sold_price")
+        st.text_input("Ne zaman sattın?", placeholder="15.12.2026", key="sold_day")
+        st.button("Kaydet", key="save_sale", on_click=_sell, args=(position,))
+    elif action == "stop":
+        st.text_input("Zararı kesme fiyatı (varsa)", key="new_stop")
+        st.button("Kaydet", key="save_stop", on_click=_move_stop, args=(position,))
+    else:
+        st.write("Bu alışı listeden silmek istediğine emin misin?")
+        yes, no = st.columns(2)
+        yes.button("Evet, sil", key="delete_yes", on_click=_delete, args=(position,))
+        no.button("Vazgeç", key="delete_no", on_click=_close)
+    for sentence in st.session_state.pop("action_errors", []):
+        st.error(sentence)
+
+
+def _open(action: str, position: Position) -> None:
+    """Show the fields of *action* under the purchase, or close them again."""
+    shown = st.session_state.get("doing") == (action, position.id)
+    st.session_state["doing"] = None if shown else (action, position.id)
+    stop = "" if position.stop is None else _plain(position.stop)
+    st.session_state.update(sold_price="", sold_day="", new_stop=stop)
+
+
+def _close() -> None:
+    st.session_state["doing"] = None
+
+
+def _sell(position: Position) -> None:
+    errors: list[str] = []
+    price = _number_of("Tanesini kaça sattın?", "sold_price", errors)
+    day = _day_of("Ne zaman sattın?", "sold_day", errors)
+    if day is not None and day < position.day:
+        errors.append("Ne zaman sattın: alış gününden önce olamaz.")
+    _change(errors, lambda file: file.replace(replace(position, sold_price=price, sold_day=day)))
+
+
+def _move_stop(position: Position) -> None:
+    errors: list[str] = []
+    stop = _number_of("Zararı kesme fiyatı (varsa)", "new_stop", errors, optional=True)
+    _change(errors, lambda file: file.replace(replace(position, stop=stop)))
+
+
+def _delete(position: Position) -> None:
+    _change([], lambda file: file.remove(position.id))
+
+
+def _change(errors: list[str], write: Callable[[PositionFile], None]) -> None:
+    if not errors:
+        try:
+            write(PositionFile())
+        except PositionFileError:
+            _LOG.warning("The positions cannot be written", exc_info=True)
+            errors.append(_NOT_WRITTEN)
+        except ValueError:  # removed in another window
+            errors.append("Bu alış artık karnende yok.")
+    if errors:
+        st.session_state["action_errors"] = errors
+    else:
+        _close()
+
+
+def _number_of(
+    label: str, key: str, errors: list[str], *, optional: bool = False,
+) -> Decimal | None:
+    """The number above 0 in the field *key*, or ``None`` with what is wrong in *errors*."""
+    label = label.rstrip("?")  # the errors name the field
+    typed = st.session_state.get(key, "").strip()
+    if not typed:
+        if not optional:
+            errors.append(f"{label}: bu alanı doldur.")
+        return None
+    try:
+        number = read_number(typed)
+    except ValueError:
+        errors.append(f"{label}: bunu sayı olarak okuyamadım. Örnek: 100.000 ya da 2.500,50")
+        return None
+    if number <= 0:
+        errors.append(f"{label}: 0'dan büyük olmalı.")
+        return None
+    return number
+
+
+def _day_of(label: str, key: str, errors: list[str]) -> date | None:
+    label = label.rstrip("?")
+    typed = st.session_state.get(key, "").strip()
+    day = read_day(typed)
+    if not typed:
+        errors.append(f"{label}: bu alanı doldur.")
+    elif day is None:
+        errors.append(f"{label}: bunu tarih olarak okuyamadım. Örnek: 15.12.2026")
+    elif day > today():
+        errors.append(f"{label}: bugünden sonra olamaz.")
+    else:
+        return day
+    return None
+
+
+def read_day(typed: str) -> date | None:
+    """``15.12.2026``, ``15/12/2026`` or ``15.12.26`` as a day; ``None`` for anything else."""
+    found = re.fullmatch(r"([0-9]{1,2})([./])([0-9]{1,2})\2([0-9]{2}|[0-9]{4})", typed)
+    if not found:
+        return None
+    day, _, month, year = found.groups()
+    year = int(year) + (2000 if len(year) == 2 else 0)
+    try:  # a year before 1900 is a slip of the hand
+        return date(year, int(month), int(day)) if year >= 1900 else None
+    except ValueError:  # there is no such day
+        return None

@@ -4,7 +4,7 @@ which instrument a typed code is."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -13,11 +13,12 @@ from trade_tool.instruments import (
     AdjustmentPolicy, AssetClass, Instrument, MarketType, Timeframe,
 )
 from trade_tool.market_data.bootstrap import build_application_market_data_service
+from trade_tool.market_data.calendar import day_kind
 from trade_tool.market_data.provider import InstrumentNotFoundError
 from trade_tool.market_data.providers.alpaca import AlpacaProvider
 from trade_tool.market_data.service import MarketDataService
 
-_ISTANBUL = ZoneInfo("Europe/Istanbul")
+ISTANBUL = ZoneInfo("Europe/Istanbul")
 _BIST_DAY_OVER = time(18, 30)
 
 
@@ -26,6 +27,11 @@ def alpaca_keys(environ: Mapping[str, str]) -> tuple[str, str] | None:
     key_id = environ.get("APCA_API_KEY_ID", "").strip()
     secret_key = environ.get("APCA_API_SECRET_KEY", "").strip()
     return (key_id, secret_key) if key_id and secret_key else None
+
+
+def evds_key(environ: Mapping[str, str]) -> str | None:
+    """The key of the central bank's EVDS when it is set and not blank."""
+    return environ.get("EVDS_API_KEY", "").strip() or None
 
 
 def market_service(environ: Mapping[str, str], *, yahoo: bool) -> MarketDataService:
@@ -39,25 +45,49 @@ def market_service(environ: Mapping[str, str], *, yahoo: bool) -> MarketDataServ
 
 def closed_candles(
     service: MarketDataService, instrument: Instrument, *, now: datetime,
+    since: date | None = None, total_return: bool = False,
 ) -> pd.DataFrame:
     """The daily candles of *instrument*, without a day that may still be running.
 
     Binance says that its last day runs, and Alpaca gives closed days only. Yahoo says
-    nothing, so the day of Borsa Istanbul is left out until 18:30 there.
+    nothing, so the day of Borsa Istanbul is left out until 18:30 there. With *since*,
+    the candles reach back to that day where that is possible; *total_return* gives
+    prices with the dividends in them.
     """
     crypto = instrument.asset_class is AssetClass.CRYPTO
+    adjustment = AdjustmentPolicy.RAW if crypto else AdjustmentPolicy.SPLIT_ADJUSTED
     result = service.fetch_ohlcv(
         instrument,
         Timeframe("1d"),
-        limit=400 if crypto else 300,
-        adjustment=AdjustmentPolicy.RAW if crypto else AdjustmentPolicy.SPLIT_ADJUSTED,
+        limit=_limit(instrument, since, now),
+        adjustment=AdjustmentPolicy.TOTAL_RETURN if total_return else adjustment,
     )
     candles = result.candles if result.last_candle_complete else result.candles.iloc[:-1]
-    there = now.astimezone(_ISTANBUL)
+    there = now.astimezone(ISTANBUL)
     if (instrument.venue == "XIST" and there.time() < _BIST_DAY_OVER
             and candles.index[-1].date() == there.date()):
         candles = candles.iloc[:-1]
     return candles
+
+
+def _limit(instrument: Instrument, since: date | None, now: datetime) -> int:
+    """How many daily candles are asked for: 400 of crypto and 300 otherwise, and more
+    for closes since an earlier day, at most 1,000 and 5,000.
+
+    Yahoo refuses more days than a stock has, so for Borsa Istanbul they are the days
+    on which the exchange was open, less 3% for days on which the stock was halted.
+    """
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    usual, most = (400, 1000) if crypto else (300, 5000)
+    if since is None:
+        return usual
+    days = (now.astimezone(ISTANBUL).date() - since).days + 1
+    if instrument.venue == "XIST":
+        open_days = sum(
+            day_kind("XIST", since + timedelta(step)) != "closed" for step in range(days)
+        )
+        days = open_days * 97 // 100
+    return max(usual, min(days, most))
 
 
 def written_code(typed: str) -> str:

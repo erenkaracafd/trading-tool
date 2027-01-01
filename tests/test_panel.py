@@ -97,10 +97,12 @@ def page(tmp_path, monkeypatch):
     """The page under Streamlit's test runner, in an empty folder that stays empty.
 
     The section of the markets is left out: it asks the network for prices, and
-    tests/test_panel_market.py tests it.
+    tests/test_panel_market.py tests it. Karnem is left out too, and
+    tests/test_panel_portfolio_page.py tests it.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("trade_tool.panel.page.market_section", lambda: None)
+    monkeypatch.setattr("trade_tool.panel.page.portfolio_section", lambda: None)
     app = AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run()
     yield app
     assert len(app.exception) == 0
