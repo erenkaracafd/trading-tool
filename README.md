@@ -29,6 +29,8 @@ buy or sell.
 - The panel, a plain page in Turkish: how many units can be bought without losing more than a chosen
   share of the money, whether the markets and the stocks of an own list are rising, falling or
   restless, and what the purchases entered by hand have brought beside SPY and the BIST 100.
+- Its summary as a daily message to the phone, sent by a Telegram bot of one's own. It holds words and
+  percentages, no amounts.
 - Crypto signals and the state of the Bitcoin market, on a web dashboard or in the terminal.
 - A deterministic risk engine: position size from volatility, portfolio limits, and a verdict of
   allow, reduce or block.
@@ -80,6 +82,7 @@ Run them in the folder of the repository. On Linux and macOS write `.venv/bin/py
 | Task | Command |
 |------|---------|
 | The panel | `panel.cmd` |
+| Its daily message, only printed | `.venv\Scripts\python.exe -m trade_tool.panel.message` |
 | One scan | `.venv\Scripts\python.exe app.py` |
 | Scan every 60 seconds | `.venv\Scripts\python.exe app.py --loop` |
 | End-of-day report | `.venv\Scripts\python.exe app.py --report` |
@@ -99,6 +102,7 @@ The replay reads the downloaded history, so download it first. `--help` lists ev
 | Daily stock candles of Borsa Istanbul, only when asked for | Yahoo Finance | none |
 | Daily candles of SPY and US stocks for the panel | Alpaca, free plan | `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` |
 | BIST 100 and dollar rate for the panel | EVDS of the central bank (TCMB) | `EVDS_API_KEY`, free |
+| The daily message, with `--connect` once and then `--send` | a Telegram bot of one's own | `TELEGRAM_BOT_TOKEN`, free |
 | Fear and Greed index and news headlines | alternative.me, CryptoPanic, CryptoCompare | `CRYPTOPANIC_API_TOKEN`, optional |
 
 Which stocks a Twelve Data key may read depends on its plan. Keys are read from environment
