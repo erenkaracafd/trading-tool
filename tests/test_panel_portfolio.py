@@ -108,6 +108,25 @@ def test_closes_that_begin_long_after_a_purchase_give_no_largest_fall(first_clos
     assert (one.value, one.worst_fall_pct, result.worst_fall_pct) == (80, fall, fall)
 
 
+@pytest.mark.parametrize("stop, closes, sold, at_stop", [
+    (None, {"2026-06-01": 80}, None, False),
+    ("90", {"2026-06-01": 90.01}, None, False),
+    ("90", {"2026-06-01": 90}, None, True),
+    ("90", {"2026-06-01": 80}, None, True),
+    ("90", {"2026-06-01": 80, "2026-06-02": 95}, None, False),  # only the last close counts
+    ("434.1", {"2026-06-01": 434.1000061}, None, True),  # 434,10 as Yahoo gives it
+    ("90", {"2026-05-29": 80}, None, False),  # no close since the purchase: it waits
+    ("90", None, None, False),  # no closes at all
+    ("90", {"2026-06-01": 80}, ("80", "2026-09-01"), False),
+], ids=["no-stop", "above", "at", "below", "back-above", "noise", "waiting", "no-closes", "sold"])
+def test_whether_the_last_close_of_a_holding_is_at_its_stop(stop, closes, sold, at_stop):
+    known = {} if closes is None else {"EQUITY:XNAS:AAPL": closes}
+
+    [one] = calculate([held(stop=stop, sold=sold)], known).positions
+
+    assert one.at_stop is at_stop
+
+
 def test_an_instrument_without_prices_has_no_value_and_the_rest_is_calculated():
     positions = [held(), held("EQUITY:XNYS:KO", number="other", stop="90")]
 

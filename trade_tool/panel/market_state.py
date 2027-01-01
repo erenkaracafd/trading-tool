@@ -15,7 +15,7 @@ from trade_tool.indicators import TechnicalIndicators
 
 _AVERAGE_DAYS = 200
 _CHANGE_DAYS = 14  # daily changes of the volatility where there are closes only
-_ATR_DAYS = 14  # ATR14 is there from this day of a history on
+_ATR_DAYS = 14  # the days that ATR14 needs
 _PEAK_WINDOW = timedelta(days=364)  # 52 weeks
 
 
@@ -40,8 +40,9 @@ def market_state(candles: pd.DataFrame, *, year: int) -> MarketState:
     *year* is the number of daily candles in a year: 365 for crypto, 252 for stocks
     and funds. *candles* are not changed.
     """
-    atr = TechnicalIndicators.atr_pct(candles)  # has a value from the first candle on
-    return _state(candles["close"], atr, "atr", year, early=_ATR_DAYS - 1)
+    # atr_pct has a value from the first candle on; ATR14 is there from the 14th
+    atr = TechnicalIndicators.atr_pct(candles).iloc[_ATR_DAYS - 1:]
+    return _state(candles["close"], atr, "atr", year)
 
 
 def closes_state(closes: pd.Series, *, year: int) -> MarketState:
@@ -56,11 +57,8 @@ def closes_state(closes: pd.Series, *, year: int) -> MarketState:
     return _state(closes, movement, "daily_change", year)
 
 
-def _state(
-    close: pd.Series, movement: pd.Series, measure: str, year: int, *, early: int = 0,
-) -> MarketState:
-    """What both kinds of history share; *movement* is the volatility of each day, and its first
-    *early* values are none yet."""
+def _state(close: pd.Series, movement: pd.Series, measure: str, year: int) -> MarketState:
+    """What both kinds of history share; *movement* is the volatility of each day."""
     last = float(close.iloc[-1])
 
     distance = rising = None
@@ -69,10 +67,9 @@ def _state(
         distance = (last / average - 1) * 100
         rising = last > average
 
-    known = len(movement) - early  # days that have a volatility
-    now = float(movement.iloc[-1]) if known > 0 else None
+    now = float(movement.iloc[-1]) if len(movement) else None
     volatility = None
-    if known >= year / 2:  # half a year of them
+    if len(movement) >= year / 2:  # half a year of values
         past = movement.iloc[-year:]
         if now < past.quantile(1 / 3):
             volatility = "calm"

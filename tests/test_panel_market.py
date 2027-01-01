@@ -109,6 +109,16 @@ def test_the_movement_of_candles_needs_14_days(days, pct):
     assert market_state(candles([100] * days), year=252).volatility_pct == pct
 
 
+def test_the_thirds_are_not_taken_from_the_first_13_values(monkeypatch):
+    values = pd.Series([9.0] * 13 + [1.0] * 85 + [2.0] * 40 + [1.9])  # ATR14 from day 14 on
+    monkeypatch.setattr(
+        "trade_tool.panel.market_state.TechnicalIndicators.atr_pct", lambda frame: values)
+
+    state = market_state(candles([100] * len(values)), year=252)
+
+    assert state.volatility == "restless"  # with the first 13 among them it is "normal"
+
+
 @pytest.mark.parametrize("days_ago, peak", [(364, 200), (365, 150)],
                          ids=["52-weeks-ago-counts", "a-day-older-does-not"])
 def test_only_the_peak_of_the_last_52_weeks_counts(days_ago, peak):

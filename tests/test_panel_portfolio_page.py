@@ -574,16 +574,6 @@ def test_the_line_of_the_stop_follows_a_changed_stop(panel):
     assert "Zararı kesme fiyatın 360,00 TL, fiyat buraya indi." in written(app)
 
 
-def test_a_close_that_is_written_as_the_stop_has_come_to_it(panel):
-    panel.service.answers["THYAO"] = candles(
-        {"2026-12-31": 300.1000061035156})  # 300,10 as Yahoo's short numbers give it
-    keep(THYAO, "100", "300", date(2026, 12, 31), stop="300.10")
-
-    app = panel.run()
-
-    assert "Zararı kesme fiyatın 300,10 TL, fiyat buraya indi." in written(app)
-
-
 def only_a_running_day(service, symbol):
     """*service* has one candle of *symbol*, and says that its day still runs."""
     usual = service.fetch_ohlcv
