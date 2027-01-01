@@ -100,7 +100,7 @@ def page(tmp_path, monkeypatch):
     tests/test_panel_market.py tests it.
     """
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("trade_tool.panel.page._market_section", lambda: None)
+    monkeypatch.setattr("trade_tool.panel.page.market_section", lambda: None)
     app = AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run()
     yield app
     assert len(app.exception) == 0

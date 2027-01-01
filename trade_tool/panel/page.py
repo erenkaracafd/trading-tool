@@ -1,63 +1,32 @@
 """The page of the panel. Its texts are in Turkish: it is made for one reader.
 
-The page reads and writes no file. Only the section of the markets calls an address,
-for the closing prices of Binance and Alpaca. It never says buy or sell.
+Only the section of the markets asks for prices and writes files, its own in
+``storage/panel/``. The page never says buy or sell.
 """
 
 from __future__ import annotations
 
-import logging
-import os
-from datetime import date
 from decimal import Decimal
 
 import streamlit as st
 
-from trade_tool.instruments import AssetClass, Instrument, MarketType
-from trade_tool.market_data.provider import AuthenticationError
-from trade_tool.panel.market_state import MarketState, market_state
+from trade_tool.instruments import AssetClass, instrument_from_canonical_id
+from trade_tool.panel.market_section import (
+    BITCOIN, listed, market_section, price_text, state_of,
+)
 from trade_tool.panel.position_size import plan_position
-from trade_tool.panel.prices import alpaca_keys, closed_candles, market_service
 from trade_tool.panel.turkish_numbers import read_number, write_number
-
-_LOG = logging.getLogger(__name__)
 
 # The sign after an amount, and "from" and "to" as they follow that sign. The dollar
 # sign is escaped: a pair of them would make Streamlit set the text as mathematics.
 _CURRENCIES = {"TL": ("TL", "'den", "'ye"), "Dolar": (r"\$", "'dan", "'a")}
 _WHOLE_UNITS = {"Hisse (tam adet)": True, "Kripto (küsuratlı)": False}
 _RISK_SHARES = [Decimal(tenths) / 10 for tenths in range(5, 11)]  # 0.5 to 1 percent
-
-# The markets of the page: what is asked for, and the daily candles that make a year.
-_MARKETS = {
-    "Bitcoin": (
-        Instrument.crypto(
-            venue="BINANCE", symbol="BTC", base_currency="BTC", quote_currency="USDT",
-            market_type=MarketType.SPOT,
-        ),
-        365,
-    ),
-    "ABD borsası (SPY)": (Instrument.etf(venue="ARCX", symbol="SPY"), 252),
-}
-_NEEDS_KEY = "Fiyat için ücretsiz Alpaca anahtarı gerekiyor."
-_KEY_REFUSED = "Alpaca anahtarı kabul edilmedi."
-_NOT_NOW = 'Fiyat şu an alınamadı. Biraz sonra "Fiyatları yenile" düğmesine bas.'
-_UNKNOWN = ("Belli değil", "Yeterli geçmiş fiyat yok")
-_MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
-_MONTHS = (
-    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
-    "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
+_FILLED = (
+    "Alış fiyatına son kapanışı, zararı kesme fiyatına da bundan günlük ortalama "
+    "oynamanın 2 katı kadar aşağısını yazdım. İkisini de değiştirebilirsin."
 )
-_MEANINGS = (
-    'Yön: Fiyat son 200 günün ortalamasının üstündeyse "yükselişte", '
-    'altındaysa "düşüşte" yazar.',
-    "Hareket: Fiyatın bir günde ortalama ne kadar oynadığına bakar ve kendi son bir "
-    "yılıyla karşılaştırır.",
-    "Zirveden uzaklık: Son bir yılın en yüksek kapanışından ne kadar aşağıda olduğunu "
-    "gösterir.",
-    "SPY, Amerika'nın en büyük 500 şirketini birlikte takip eden bir fondur.",
-    "Bunlar olanı anlatır, ne olacağını söylemez.",
-)
+_NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
 
 
 def run_panel() -> None:
@@ -78,109 +47,70 @@ def run_panel() -> None:
     _position_size()
     st.caption("Yatırım tavsiyesi değildir.")
     with markets:
-        _market_section()
+        market_section()
 
 
-def _market_section() -> None:
-    st.subheader("Piyasanın havası", anchor=False)
-    for name in _MARKETS:
-        _market_box(name)
-    with st.expander("Bunlar ne demek?"):
-        for sentence in _MEANINGS:
-            st.write(sentence)
-    st.caption("Fiyatlar son kapanıştandır, anlık değildir. Kaynak: Binance ve Alpaca.")
-    st.button("Fiyatları yenile", on_click=_look_at.clear)
+def _choice() -> None:
+    """The calculator's first field: nothing, Bitcoin or an entry of the list."""
+    names = {"": "Kendim yazacağım", BITCOIN: "Bitcoin"}
+    names.update((entry.canonical_id, entry.symbol) for entry in listed() or []
+                 if entry.canonical_id != BITCOIN)
+    st.selectbox(
+        "Listemden seç", list(names), format_func=names.get, key="choice", on_change=_fill,
+        filter_mode=None,  # to pick only: a search box would answer "No results" in English
+    )
 
 
-def _market_box(name: str) -> None:
-    with st.container(border=True):
-        st.markdown(f"**{name}**")
-        found = _look_at(name)
-        if isinstance(found, str):
-            st.write(found)
-            return
-        close_line, parts = found
-        st.write(close_line)
-        for column, (label, value, under) in zip(st.columns(len(parts)), parts):
-            column.metric(label, value)
-            column.caption(under)
+def _fill() -> None:
+    """Write the chosen entry into the calculator. A field that the program fills gets
+    its value here, before it is drawn."""
+    chosen = st.session_state["choice"]
+    if not chosen:
+        return
+    instrument = instrument_from_canonical_id(chosen)
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    st.session_state["currency"] = "TL" if instrument.venue == "XIST" else "Dolar"
+    st.session_state["kind"] = "Kripto (küsuratlı)" if crypto else "Hisse (tam adet)"
+    found = state_of(instrument)
+    priced = not isinstance(found, str)
+    entry, stop = _entry_and_stop(found.close, found.volatility_pct) if priced else ("", "")
+    st.session_state.update(entry=entry, stop=stop, priced=priced)
 
 
-@st.cache_data(ttl=15 * 60, show_spinner="Fiyatlar geliyor...")
-def _look_at(name: str) -> tuple[str, list[tuple[str, str, str]]] | str:
-    """The texts of one box, or the sentence that says why there are no prices.
+def _entry_and_stop(close: float, atr_pct: float) -> tuple[str, str]:
+    """The last close and the stop two times ATR14 below it, as the fields take them.
+    A stop that would not be above 0 stays empty."""
+    entry = Decimal(str(close))
+    stop = entry - 2 * entry * Decimal(str(atr_pct)) / 100
 
-    A failure is returned and not raised: the cache keeps no call that raised, and
-    Streamlit runs the page again at every input.
-    """
-    instrument, year = _MARKETS[name]
-    try:
-        if instrument.asset_class is not AssetClass.CRYPTO and alpaca_keys(os.environ) is None:
-            return _NEEDS_KEY
-        candles = closed_candles(market_service(os.environ), instrument)
-        return _texts(market_state(candles, year=year))
-    except AuthenticationError:
-        return _KEY_REFUSED
-    except Exception:  # the reader gets one sentence, the console gets the reason
-        _LOG.warning("No prices for %s", name, exc_info=True)
-        return _NOT_NOW
-
-
-def _texts(state: MarketState) -> tuple[str, list[tuple[str, str, str]]]:
-    """The line under the name, and label, value and explanation of the three parts."""
-    direction = movement = _UNKNOWN
-    if state.rising is not None:
-        side = "üstünde" if state.rising else "altında"
-        direction = (
-            "Yükselişte" if state.rising else "Düşüşte",
-            f"200 günlük ortalamasının %{_number(abs(state.distance_pct), 1)} {side}",
-        )
-    if state.volatility is not None:
-        movement = (
-            _MOVEMENT[state.volatility],
-            f"Günde ortalama %{_number(state.volatility_pct, 1)} oynuyor",
-        )
-    fall = _number(abs(state.fall_pct), 1)
-    parts = [
-        ("Yön", *direction),
-        ("Hareket", *movement),
-        (
-            "Zirveden uzaklık",
-            "Zirvede" if fall == "0,0" else f"%{fall} aşağıda",
-            f"Son bir yılın zirvesi: {_day(state.peak_day)}",
-        ),
-    ]
-    return f"{_day(state.day)} kapanışı: {_number(state.close, 2)} \\$", parts
-
-
-def _number(value: float, decimals: int) -> str:
-    return write_number(Decimal(str(value)), decimals)
-
-
-def _day(day: date) -> str:
-    return f"{day.day} {_MONTHS[day.month - 1]}"
+    above_zero = stop > 0 and read_number(price_text(stop)) > 0
+    return price_text(entry), price_text(stop) if above_zero else ""
 
 
 def _position_size() -> None:
     st.subheader("Ne kadar alabilirim?", anchor=False)
-    currency = st.radio("Para birimi", list(_CURRENCIES), horizontal=True)
-    kind = st.radio("Ne alıyorsun?", list(_WHOLE_UNITS), horizontal=True)
+    _choice()
+    currency = st.radio("Para birimi", list(_CURRENCIES), horizontal=True, key="currency")
+    kind = st.radio("Ne alıyorsun?", list(_WHOLE_UNITS), horizontal=True, key="kind")
     typed = {
-        "Toplam paran": st.text_input("Toplam paran", placeholder="100.000"),
-        "Alış fiyatı": st.text_input("Alış fiyatı", placeholder="50"),
+        "Toplam paran": st.text_input("Toplam paran", placeholder="100.000", key="capital"),
+        "Alış fiyatı": st.text_input("Alış fiyatı", placeholder="50", key="entry"),
         "Zararı kesme fiyatı": st.text_input(
-            "Zararı kesme fiyatı", placeholder="47",
+            "Zararı kesme fiyatı", placeholder="47", key="stop",
             help="Fiyat buraya düşerse satacağın yer.",
         ),
     }
+    if st.session_state["choice"]:  # as long as the choice stands
+        st.caption(_FILLED if st.session_state["priced"] else _NOT_FILLED)
     risk_pct = st.select_slider(
         "Bu alış kötü giderse paranın en fazla ne kadarını kaybetmeye razısın?",
         options=_RISK_SHARES,
         format_func=lambda share: f"%{share}".replace(".", ","),
+        key="risk",
     )
     open_label = "Açık olan diğer alışlarının toplam riski"
     open_typed = st.text_input(
-        open_label, value="0",
+        open_label, value="0", key="open_risk",
         help="Elindekiler zararı kesme fiyatına düşerse toplam ne kaybedersin? "
         "Bilmiyorsan 0 bırak.",
     )
