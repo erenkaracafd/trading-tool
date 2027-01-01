@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -25,22 +24,20 @@ from trade_tool.market_data.service import MarketDataService
 from trade_tool.panel.market_state import MarketState, closes_state, market_state
 from trade_tool.panel.positions import PositionFile, PositionFileError
 from trade_tool.panel.prices import (
-    ISTANBUL, alpaca_keys, closed_candles, evds_key, instrument_for, market_service,
-    written_code,
+    BITCOIN, ISTANBUL, SPY, alpaca_keys, closed_candles, evds_key, instrument_for, is_too_old,
+    market_service, written_code,
 )
-from trade_tool.panel.settings import load_yahoo, save_yahoo
-from trade_tool.panel.turkey import turkey
+from trade_tool.panel.settings import WATCHLIST_PATH, load_yahoo, save_yahoo
+from trade_tool.panel.turkey import ASKED_BACK, turkey
 from trade_tool.panel.turkish_numbers import write_number
+from trade_tool.panel.words import (
+    BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, day_in_words,
+)
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
 _LOG = logging.getLogger(__name__)
 
-WATCHLIST_PATH = Path("storage") / "panel" / "watchlist.json"
-BITCOIN = "CRYPTO:BINANCE:SPOT:BTC-USDT"
-SPY = "ETF:ARCX:SPY"
-_FIXED = {BITCOIN: "Bitcoin", SPY: "ABD borsası (SPY)"}
-# The central bank is asked from here, or from the oldest purchase when that is earlier.
-_TURKEY_DAYS = timedelta(days=420)
+_FIXED = {BITCOIN: BITCOIN_NAME, SPY: SPY_NAME}
 # What the box of the BIST 100 says; for other reasons it says what every box says.
 _NO_BIST = {
     "needs_evds": "BIST 100 için Merkez Bankası'nın ücretsiz anahtarı gerekiyor.",
@@ -51,8 +48,6 @@ PLACES = {
     "Borsa İstanbul": ("XIST", "THYAO"), "ABD borsası": ("US", "AAPL"),
     "Kripto": ("CRYPTO", "ETH"),
 }
-# A last closed day further back than this is no price: it may not trade any more.
-_OLD_AFTER_DAYS = 14
 _NOT_NOW = 'Fiyat şu an alınamadı. Biraz sonra "Fiyatları yenile" düğmesine bas.'
 # Why there are no prices: what a box says, and what "Ekle" says.
 NO_PRICE = {
@@ -75,11 +70,6 @@ NOT_ADDED = {
     "not_now": "Fiyat şu an alınamadı, eklemedim. Biraz sonra yine dene.",
 }
 _UNKNOWN = ("Belli değil", "Yeterli geçmiş fiyat yok")
-_MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
-MONTHS = (
-    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
-    "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
-)
 _MEANINGS = (
     'Yön: Fiyat son 200 günün ortalamasının üstündeyse "yükselişte", '
     'altındaysa "düşüşte" yazar.',
@@ -139,7 +129,7 @@ def today() -> date:
 
 def is_old(day: date) -> bool:
     """Whether a last close of *day* is too far back to be a price."""
-    return (_now().date() - day).days > _OLD_AFTER_DAYS
+    return is_too_old(day, _now())
 
 
 def _source(instrument: Instrument) -> MarketDataService | str:
@@ -188,7 +178,7 @@ def turkey_series() -> tuple[pd.Series, pd.Series, pd.Series] | str:
         oldest = min((each.day for each in PositionFile().load()), default=None)
     except PositionFileError:  # Karnem says so
         oldest = None
-    return _ask_turkey(oldest if oldest and oldest < today() - _TURKEY_DAYS else None, key)
+    return _ask_turkey(oldest if oldest and oldest < today() - ASKED_BACK else None, key)
 
 
 def clear_prices() -> None:
@@ -238,7 +228,7 @@ def _closes(
 def _ask_turkey(since: date | None, key: str):
     """``turkey`` from *since*, or from 420 days ago without it, or why it failed."""
     try:
-        return turkey(key, since or today() - _TURKEY_DAYS, today())
+        return turkey(key, since or today() - ASKED_BACK, today())
     except Exception as error:
         return _reason(error, "EVDS")
 
@@ -278,7 +268,7 @@ def _box(instrument: Instrument, name: str, *, removable: bool = False) -> None:
 
 def _bist_box() -> None:
     with st.container(border=True):
-        st.markdown("**BIST 100**")
+        st.markdown(f"**{BIST_NAME}**")
         series = turkey_series()
         if isinstance(series, str):
             state = series
@@ -386,7 +376,7 @@ def _texts(
         )
     if state.volatility is not None:
         movement = (
-            _MOVEMENT[state.volatility],
+            MOVEMENT[state.volatility],
             f"Günde ortalama %{_number(state.volatility_pct, 1)} oynuyor",
         )
     fall = _number(abs(state.fall_pct), 1)
@@ -396,12 +386,12 @@ def _texts(
         (
             "Zirveden uzaklık",
             "Zirvede" if fall == "0,0" else f"%{fall} aşağıda",
-            f"Son bir yılın zirvesi: {_day(state.peak_day)}",
+            f"Son bir yılın zirvesi: {day_in_words(state.peak_day)}",
         ),
     ]
     close = Decimal(str(state.close))
     written = write_number(close, price_decimals(close, crypto=crypto))
-    return f"{_day(state.day)} kapanışı: {written} {sign}".rstrip(), parts
+    return f"{day_in_words(state.day)} kapanışı: {written} {sign}".rstrip(), parts
 
 
 def price_decimals(price: Decimal, *, crypto: bool) -> int:
@@ -415,7 +405,3 @@ def price_decimals(price: Decimal, *, crypto: bool) -> int:
 
 def _number(value: float, decimals: int) -> str:
     return write_number(Decimal(str(value)), decimals)
-
-
-def _day(day: date) -> str:
-    return f"{day.day} {MONTHS[day.month - 1]}"
