@@ -344,6 +344,44 @@ def test_one_service_serves_every_market(panel):
     assert sorted(panel.service.asked) == ["AAPL", "BTC", "ETH", "SPY"]
 
 
+def only_a_running_day(service, symbol):
+    """*service* has one candle of *symbol*, and says that its day still runs."""
+    usual = service.fetch_ohlcv
+
+    def fetch_ohlcv(instrument, timeframe, limit, adjustment):
+        answer = usual(instrument, timeframe, limit, adjustment)
+        if instrument.symbol == symbol:
+            answer = SimpleNamespace(
+                candles=answer.candles.iloc[-1:], last_candle_complete=False)
+        return answer
+
+    service.fetch_ohlcv = fetch_ohlcv
+
+
+def test_a_young_stock_shows_what_a_short_history_can_tell(panel):
+    save_yahoo(True)
+    keep(THYAO)
+    month = candles().iloc[-30:].copy()
+    month.iloc[10, month.columns.get_loc("close")] = 150  # its peak, a fifth above today
+    panel.service.answers["THYAO"] = month
+
+    app = panel.run()
+
+    assert "31 Aralık kapanışı: 120,00 TL" in written(app)
+    assert [metric.value for metric in app.metric][-3:] == [
+        "Belli değil", "Belli değil", "%20,0 aşağıda"]
+
+
+def test_a_coin_with_only_a_running_day_has_too_short_a_history(panel):
+    only_a_running_day(panel.service, "ETH")
+    app = panel.run()
+
+    assert add(app, "Kripto", "eth") == ["Fiyat geçmişi çok kısa."]
+    assert not WATCHLIST_PATH.exists()
+    keep(ETH)  # one that was listed before
+    assert "Fiyat geçmişi çok kısa." in written(panel.run())
+
+
 # -- the calculator ----------------------------------------------------------------
 
 
@@ -394,6 +432,30 @@ def test_the_filled_numbers_give_a_quantity_and_can_be_typed_over(panel):
 
     assert app.text_input(key="entry").value == "125"
     assert app.text_input(key="stop").value == "113,29"
+
+
+FILLED_WITH_A_STOP = (
+    "Alış fiyatına son kapanışı, zararı kesme fiyatına da bundan günlük ortalama "
+    "oynamanın 2 katı kadar aşağısını yazdım. İkisini de değiştirebilirsin."
+)
+FILLED_WITHOUT_ONE = (
+    "Alış fiyatına son kapanışı yazdım. Zararı kesme fiyatını kendin yaz, onu hesaplamaya "
+    "yetecek geçmiş fiyat yok."
+)
+
+
+@pytest.mark.parametrize("history, price, stop, sentence", [
+    (candles().iloc[-13:], "120,00", "", FILLED_WITHOUT_ONE),
+    (candles().iloc[-14:], "120,00", "113,29", FILLED_WITH_A_STOP),
+    (candles(10, 3), "10,00", "", FILLED_WITHOUT_ONE),  # a stop that would be below 0
+], ids=["13-days", "14-days", "stop-below-0"])
+def test_without_a_usable_stop_the_calculator_says_so(panel, history, price, stop, sentence):
+    keep(AAPL)
+    panel.service.answers["AAPL"] = history
+    app = panel.run()
+
+    assert choose(app, AAPL)[2:] == (price, stop)
+    assert sentence in [caption.value for caption in app.caption]
 
 
 def test_writing_by_hand_again_changes_no_field(panel):

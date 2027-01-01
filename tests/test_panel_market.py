@@ -97,11 +97,16 @@ def test_the_movement_word_compares_the_last_value_with_its_own_year(spreads, wo
     assert state.volatility == word
 
 
-@pytest.mark.parametrize("days, year, word", [
-    (125, 252, None), (126, 252, "normal"), (182, 365, None), (183, 365, "normal"),
+@pytest.mark.parametrize("days, year, word", [  # the values count from the 14th day on
+    (138, 252, None), (139, 252, "normal"), (195, 365, None), (196, 365, "normal"),
 ])
 def test_the_movement_word_needs_half_a_year_of_values(days, year, word):
     assert market_state(candles([100] * days), year=year).volatility == word
+
+
+@pytest.mark.parametrize("days, pct", [(1, None), (13, None), (14, 2)])
+def test_the_movement_of_candles_needs_14_days(days, pct):
+    assert market_state(candles([100] * days), year=252).volatility_pct == pct
 
 
 @pytest.mark.parametrize("days_ago, peak", [(364, 200), (365, 150)],

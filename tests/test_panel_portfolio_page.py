@@ -540,6 +540,50 @@ def test_a_young_stock_bought_on_its_second_day_has_all_its_figures(panel):
     assert metric(app, "En büyük düşüş") == ["%10,0", "%10,0"]
 
 
+@pytest.mark.parametrize("stop, line", [  # the last close of THYAO is 360
+    (None, []),
+    ("250", ["Zararı kesme fiyatın 250,00 TL."]),
+    ("360", ["Zararı kesme fiyatın 360,00 TL, fiyat buraya indi."]),
+    ("400", ["Zararı kesme fiyatın 400,00 TL, fiyat buraya indi."]),
+], ids=["no-stop", "above-it", "at-it", "below-it"])
+def test_the_box_of_a_purchase_shows_its_stop(panel, stop, line):
+    keep(THYAO, "100", "300", date(2026, 6, 1), stop=stop)
+
+    app = panel.run()
+
+    assert [text for text in written(app) if text.startswith("Zararı kesme")] == line
+
+
+def test_the_stop_is_not_reached_without_a_close_since_the_purchase(panel):
+    keep(THYAO, "100", "300", date(2027, 1, 1), stop="400")  # the closes end the day before
+
+    app = panel.run()
+
+    assert "Henüz kapanış yok." in written(app)
+    assert "Zararı kesme fiyatın 400,00 TL." in written(app)
+
+
+def test_the_line_of_the_stop_follows_a_changed_stop(panel):
+    one = keep(THYAO, "100", "300", date(2026, 6, 1), stop="250")
+    app = panel.run()
+
+    press(app, f"stop {one.id}")
+    app.text_input(key="new_stop").set_value("360")
+    press(app, "save_stop")
+
+    assert "Zararı kesme fiyatın 360,00 TL, fiyat buraya indi." in written(app)
+
+
+def test_a_close_that_is_written_as_the_stop_has_come_to_it(panel):
+    panel.service.answers["THYAO"] = candles(
+        {"2026-12-31": 300.1000061035156})  # 300,10 as Yahoo's short numbers give it
+    keep(THYAO, "100", "300", date(2026, 12, 31), stop="300.10")
+
+    app = panel.run()
+
+    assert "Zararı kesme fiyatın 300,10 TL, fiyat buraya indi." in written(app)
+
+
 def only_a_running_day(service, symbol):
     """*service* has one candle of *symbol*, and says that its day still runs."""
     usual = service.fetch_ohlcv

@@ -185,11 +185,14 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
     with st.container(border=True):
         _title(position, instrument)
         sentence = _bought(position, instrument)
+        last = None  # the last close since the purchase
         if closes is not None and not one.waiting:
             last = Decimal(str(float(closes.iloc[-1])))
             day = closes.index[-1].date()
             sentence += f", {_long_day(day)} kapanışı {_price(last, instrument)}"
         st.write(f"{sentence}.")
+        if position.stop is not None:
+            st.write(_stop_line(position.stop, last, instrument))
         if one.waiting:
             st.write("Henüz kapanış yok.")
         if not one.fits_the_day:
@@ -197,6 +200,15 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
         _gains(one, one.worst_fall_pct)
         st.write(_compared(one.index_gain_pct))
         _actions(position)
+
+
+def _stop_line(stop: Decimal, last: Decimal | None, instrument: Instrument) -> str:
+    """The stop of a purchase, and that the price is there when its last close, as it is
+    written, is at the stop or below it."""
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    reached = last is not None and _rounded(last, price_decimals(last, crypto=crypto)) <= stop
+    came = ", fiyat buraya indi" if reached else ""
+    return f"Zararı kesme fiyatın {_price(stop, instrument)}{came}."
 
 
 def _sold(result: PortfolioFigures) -> None:
@@ -298,7 +310,7 @@ def _plain(amount: Decimal) -> str:
     return written.rstrip("0").rstrip(",") if "," in written else written
 
 
-def _rounded(value: float, decimals: int) -> Decimal:
+def _rounded(value: float | Decimal, decimals: int) -> Decimal:
     step = Decimal(1).scaleb(-decimals)
     return Decimal(str(value)).quantize(step, rounding=ROUND_HALF_UP) + 0  # no "-0"
 

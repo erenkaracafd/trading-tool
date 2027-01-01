@@ -28,6 +28,10 @@ _FILLED = (
     "Alış fiyatına son kapanışı, zararı kesme fiyatına da bundan günlük ortalama "
     "oynamanın 2 katı kadar aşağısını yazdım. İkisini de değiştirebilirsin."
 )
+_NO_STOP = (
+    "Alış fiyatına son kapanışı yazdım. Zararı kesme fiyatını kendin yaz, onu hesaplamaya "
+    "yetecek geçmiş fiyat yok."
+)
 _NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
 _OPEN_RISK = "Açık olan diğer alışlarının toplam riski"
 
@@ -79,20 +83,22 @@ def _fill() -> None:
     st.session_state["currency"] = "TL" if instrument.venue == "XIST" else "Dolar"
     st.session_state["kind"] = "Kripto (küsuratlı)" if crypto else "Hisse (tam adet)"
     found = state_of(instrument)
-    priced = not isinstance(found, str)
-    entry, stop = (
-        _entry_and_stop(found.close, found.volatility_pct, crypto=crypto)
-        if priced else ("", "")
-    )
-    st.session_state.update(entry=entry, stop=stop, priced=priced)
+    if isinstance(found, str):
+        entry, stop, note = "", "", _NOT_FILLED
+    else:
+        entry, stop = _entry_and_stop(found.close, found.volatility_pct, crypto=crypto)
+        note = _FILLED if stop else _NO_STOP
+    st.session_state.update(entry=entry, stop=stop, note=note)
 
 
-def _entry_and_stop(close: float, atr_pct: float, *, crypto: bool) -> tuple[str, str]:
+def _entry_and_stop(close: float, atr_pct: float | None, *, crypto: bool) -> tuple[str, str]:
     """The last close and the stop two times ATR14 below it, as the fields take them.
-    A stop that would not be above 0 stays empty."""
+    Without an ATR14, or when it would not be above 0, the stop stays empty."""
     entry = Decimal(str(close))
-    stop = entry - 2 * entry * Decimal(str(atr_pct)) / 100
     decimals = price_decimals(entry, crypto=crypto)  # the stop gets those of the entry
+    if atr_pct is None:
+        return write_number(entry, decimals), ""
+    stop = entry - 2 * entry * Decimal(str(atr_pct)) / 100
     written = write_number(stop, decimals)
     above_zero = stop > 0 and read_number(written) > 0
     return write_number(entry, decimals), written if above_zero else ""
@@ -113,7 +119,7 @@ def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
         ),
     }
     if st.session_state["choice"]:  # as long as the choice stands
-        st.caption(_FILLED if st.session_state["priced"] else _NOT_FILLED)
+        st.caption(st.session_state["note"])
     risk_pct = st.select_slider(
         "Bu alış kötü giderse paranın en fazla ne kadarını kaybetmeye razısın?",
         options=_RISK_SHARES,
