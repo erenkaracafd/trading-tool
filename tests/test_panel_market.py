@@ -24,6 +24,7 @@ from trade_tool.panel.prices import closed_candles, market_service
 
 ROOT = Path(__file__).resolve().parents[1]
 END = date(2026, 12, 31)
+NOW = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)  # "today" of the page
 BTC = Instrument.crypto(
     venue="BINANCE", symbol="BTC", base_currency="BTC", quote_currency="USDT",
     market_type=MarketType.SPOT,
@@ -188,6 +189,7 @@ def show(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APCA_API_KEY_ID", "made-up-id")
     monkeypatch.setenv("APCA_API_SECRET_KEY", "made-up-secret")
+    monkeypatch.setattr("trade_tool.panel.market_section._now", lambda: NOW)
     st.cache_data.clear()
     st.cache_resource.clear()  # the page keeps one service
 

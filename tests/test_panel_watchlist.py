@@ -22,12 +22,15 @@ from trade_tool.panel.market_section import WATCHLIST_PATH
 from trade_tool.panel.prices import closed_candles, instrument_for
 from trade_tool.panel.settings import DEFAULT_PATH as SETTINGS_PATH
 from trade_tool.panel.settings import load_yahoo, save_yahoo
+from trade_tool.panel.turkish_numbers import read_number
 from trade_tool.watchlists import WatchlistStore
 
 ROOT = Path(__file__).resolve().parents[1]
 THYAO, AAPL = "EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"
 ETH = "CRYPTO:BINANCE:SPOT:ETH-USDT"
 NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
+TOO_OLD = "Son fiyat çok eski, artık işlem görmüyor olabilir."
+NOW = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)  # "today" of the page
 
 
 def candles(close=120.0, spread=1.6785, end=date(2026, 12, 31)) -> pd.DataFrame:
@@ -86,6 +89,7 @@ def panel(tmp_path, monkeypatch):
 
     monkeypatch.setattr("trade_tool.panel.market_section.market_service", market_service)
     monkeypatch.setattr("trade_tool.panel.prices.AlpacaProvider", FakeAlpaca)
+    monkeypatch.setattr("trade_tool.panel.market_section._now", lambda: NOW)
 
     def run():
         clear_caches()  # as a restart of the panel does
@@ -187,10 +191,12 @@ def test_a_code_of_each_market_is_added(panel, place, typed, sentence, entry):
      "Fiyat şu an alınamadı, eklemedim. Biraz sonra yine dene."),
     ("Kripto", "eth", InsufficientDataError("two days"), "Fiyat geçmişi çok kısa."),
     ("Borsa İstanbul", "thyao", None, "Önce aşağıdaki Yahoo seçeneğini açman gerekiyor."),
+    ("Kripto", "eth", candles(end=date(2026, 12, 17)),
+     "ETH eklenmedi: son fiyatı çok eski, artık işlem görmüyor olabilir."),
 ], ids=["unknown-coin", "unknown-ticker", "not-a-code", "no-connection", "too-short",
-        "yahoo-off"])
+        "yahoo-off", "too-old"])
 def test_what_cannot_be_added_says_why_and_writes_nothing(panel, place, typed, fault, sentence):
-    if fault:
+    if fault is not None:
         panel.service.answers["ETH"] = fault
     app = panel.run()
 
@@ -251,11 +257,16 @@ def test_an_entry_is_removed_also_when_the_calculator_has_chosen_it(panel):
     assert app.text_input(key="entry").value == "120,00"  # what was written stays
 
 
-def test_a_price_below_1_is_shown_with_6_decimals(panel):
-    keep(ETH)
-    panel.service.answers["ETH"] = candles(0.25, 0.005)
+@pytest.mark.parametrize("last_day, boxes", [
+    (date(2026, 12, 18), 0), (date(2026, 12, 17), 5),
+], ids=["14-days", "15-days"])
+def test_a_close_more_than_14_days_old_is_no_price(panel, last_day, boxes):
+    save_yahoo(True)
+    keep(THYAO, AAPL, ETH)
+    for symbol in panel.service.answers:  # these three, Bitcoin and SPY
+        panel.service.answers[symbol] = candles(end=last_day)
 
-    assert r"31 Aralık kapanışı: 0,250000 \$" in written(panel.run())
+    assert written(panel.run()).count(TOO_OLD) == boxes
 
 
 # -- the files and the switch ------------------------------------------------------
@@ -342,19 +353,32 @@ def choose(app, entry):
             app.text_input(key="entry").value, app.text_input(key="stop").value)
 
 
-@pytest.mark.parametrize("entry, history, filled", [
-    (THYAO, candles(), ("TL", "Hisse (tam adet)", "120,00", "113,29")),
-    (AAPL, candles(), ("Dolar", "Hisse (tam adet)", "120,00", "113,29")),
-    (ETH, candles(0.25, 0.005),
-     ("Dolar", "Kripto (küsuratlı)", "0,250000", "0,230000")),
-    (ETH, candles(10, 3), ("Dolar", "Kripto (küsuratlı)", "10,00", "")),
-], ids=["lira-stock", "us-stock", "coin-below-1", "stop-below-0"])
-def test_a_choice_fills_the_calculator(panel, entry, history, filled):
+@pytest.mark.parametrize("entry, close, spread, currency, kind, price, stop", [
+    (THYAO, 120, 1.6785, "TL", "Hisse (tam adet)", "120,00", "113,29"),
+    (AAPL, 3.42, 0.04, "Dolar", "Hisse (tam adet)", "3,42", "3,26"),
+    (AAPL, 0.85, 0.012, "Dolar", "Hisse (tam adet)", "0,8500", "0,8020"),
+    (ETH, 1599.62, 10, "Dolar", "Kripto (küsuratlı)", "1.599,62", "1.559,62"),
+    (ETH, 1.8712, 0.0501, "Dolar", "Kripto (küsuratlı)", "1,8712", "1,6708"),
+    (ETH, 0.25, 0.005, "Dolar", "Kripto (küsuratlı)", "0,250000", "0,230000"),
+    (ETH, 0.00000712, 0.00000031, "Dolar", "Kripto (küsuratlı)",
+     "0,000007120", "0,000005880"),
+    (ETH, 10, 3, "Dolar", "Kripto (küsuratlı)", "10,0000", ""),
+], ids=["lira-stock", "us-stock", "stock-below-1", "coin-above-100", "coin-above-1",
+        "coin-below-1", "cheapest-coin", "stop-below-0"])
+def test_a_choice_fills_the_calculator(
+    panel, entry, close, spread, currency, kind, price, stop,
+):
     save_yahoo(True)
     keep(entry)
-    panel.service.answers[entry.split(":")[-1].split("-")[0]] = history
+    panel.service.answers[entry.split(":")[-1].split("-")[0]] = candles(close, spread)
+    app = panel.run()
+    sign = "TL" if entry == THYAO else r"\$"
 
-    assert choose(panel.run(), entry) == filled
+    assert f"31 Aralık kapanışı: {price} {sign}" in written(app)  # the box alike
+    assert choose(app, entry) == (currency, kind, price, stop)
+    if stop:  # two times ATR14, which is twice the spread, within 1%
+        distance = float(read_number(price) - read_number(stop))
+        assert distance == pytest.approx(4 * spread, rel=0.01)
 
 
 def test_the_filled_numbers_give_a_quantity_and_can_be_typed_over(panel):
@@ -380,9 +404,12 @@ def test_writing_by_hand_again_changes_no_field(panel):
     assert not any(caption.value.startswith("Alış fiyatına") for caption in app.caption)
 
 
-def test_a_choice_without_a_price_empties_the_price_fields(panel):
+@pytest.mark.parametrize("answer", [
+    NetworkError("down"), candles(end=date(2026, 12, 17)),
+], ids=["no-connection", "too-old"])
+def test_a_choice_without_a_price_empties_the_price_fields(panel, answer):
     keep(ETH)
-    panel.service.answers["ETH"] = NetworkError("down")
+    panel.service.answers["ETH"] = answer
     app = panel.run()
     choose(app, "CRYPTO:BINANCE:SPOT:BTC-USDT")
 

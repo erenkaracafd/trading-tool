@@ -12,7 +12,7 @@ import streamlit as st
 
 from trade_tool.instruments import AssetClass, instrument_from_canonical_id
 from trade_tool.panel.market_section import (
-    BITCOIN, listed, market_section, price_text, state_of,
+    BITCOIN, listed, market_section, price_decimals, state_of,
 )
 from trade_tool.panel.position_size import plan_position
 from trade_tool.panel.turkish_numbers import read_number, write_number
@@ -73,18 +73,22 @@ def _fill() -> None:
     st.session_state["kind"] = "Kripto (küsuratlı)" if crypto else "Hisse (tam adet)"
     found = state_of(instrument)
     priced = not isinstance(found, str)
-    entry, stop = _entry_and_stop(found.close, found.volatility_pct) if priced else ("", "")
+    entry, stop = (
+        _entry_and_stop(found.close, found.volatility_pct, crypto=crypto)
+        if priced else ("", "")
+    )
     st.session_state.update(entry=entry, stop=stop, priced=priced)
 
 
-def _entry_and_stop(close: float, atr_pct: float) -> tuple[str, str]:
+def _entry_and_stop(close: float, atr_pct: float, *, crypto: bool) -> tuple[str, str]:
     """The last close and the stop two times ATR14 below it, as the fields take them.
     A stop that would not be above 0 stays empty."""
     entry = Decimal(str(close))
     stop = entry - 2 * entry * Decimal(str(atr_pct)) / 100
-
-    above_zero = stop > 0 and read_number(price_text(stop)) > 0
-    return price_text(entry), price_text(stop) if above_zero else ""
+    decimals = price_decimals(entry, crypto=crypto)  # the stop gets those of the entry
+    written = write_number(stop, decimals)
+    above_zero = stop > 0 and read_number(written) > 0
+    return write_number(entry, decimals), written if above_zero else ""
 
 
 def _position_size() -> None:

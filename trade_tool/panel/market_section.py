@@ -38,6 +38,8 @@ _PLACES = {
     "Borsa İstanbul": ("XIST", "THYAO"), "ABD borsası": ("US", "AAPL"),
     "Kripto": ("CRYPTO", "ETH"),
 }
+# A last closed day further back than this is no price: it may not trade any more.
+_OLD_AFTER_DAYS = 14
 _NOT_NOW = 'Fiyat şu an alınamadı. Biraz sonra "Fiyatları yenile" düğmesine bas.'
 # Why there are no prices: what a box says, and what "Ekle" says.
 _NO_PRICE = {
@@ -46,6 +48,7 @@ _NO_PRICE = {
     "needs_key": "Fiyat için ücretsiz Alpaca anahtarı gerekiyor.",
     "key_refused": "Alpaca anahtarı kabul edilmedi.",
     "short": "Fiyat geçmişi çok kısa.",
+    "old": "Son fiyat çok eski, artık işlem görmüyor olabilir.",
     "unknown": _NOT_NOW,
     "not_now": _NOT_NOW,
 }
@@ -54,6 +57,7 @@ _NOT_ADDED = {
     "needs_key": "ABD hisseleri için ücretsiz Alpaca anahtarı gerekiyor.",
     "key_refused": "Alpaca anahtarı kabul edilmedi.",
     "short": "Fiyat geçmişi çok kısa.",
+    "old": "{} eklenmedi: son fiyatı çok eski, artık işlem görmüyor olabilir.",
     "unknown": "{} diye bir kod bulamadım. Yazımı kontrol et.",
     "not_now": "Fiyat şu an alınamadı, eklemedim. Biraz sonra yine dene.",
 }
@@ -139,11 +143,17 @@ def _look_at(canonical_id: str, _service: MarketDataService) -> MarketState | st
     """
     instrument = instrument_from_canonical_id(canonical_id)
     year = 365 if instrument.asset_class is AssetClass.CRYPTO else 252
+    now = _now()
     try:
-        candles = closed_candles(_service, instrument, now=datetime.now(timezone.utc))
-        return market_state(candles, year=year)
+        candles = closed_candles(_service, instrument, now=now)
+        state = market_state(candles, year=year)
     except Exception as error:  # the reader gets one sentence, the console the reason
         return _reason(error, canonical_id)
+    return "old" if (now.date() - state.day).days > _OLD_AFTER_DAYS else state
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _reason(error: Exception, what: str) -> str:
@@ -165,7 +175,9 @@ def _box(instrument: Instrument, name: str, *, removable: bool = False) -> None:
             st.write(_NO_PRICE[found])
         else:
             # The dollar sign is escaped: a pair of them would be set as mathematics.
-            close_line, parts = _texts(found, "TL" if instrument.venue == "XIST" else r"\$")
+            sign = "TL" if instrument.venue == "XIST" else r"\$"
+            crypto = instrument.asset_class is AssetClass.CRYPTO
+            close_line, parts = _texts(found, sign, crypto=crypto)
             st.write(close_line)
             for column, (label, value, under) in zip(st.columns(len(parts)), parts):
                 column.metric(label, value)
@@ -248,7 +260,9 @@ def _save_choice() -> None:
         st.session_state["yahoo"] = load_yahoo() is True
 
 
-def _texts(state: MarketState, sign: str) -> tuple[str, list[tuple[str, str, str]]]:
+def _texts(
+    state: MarketState, sign: str, *, crypto: bool,
+) -> tuple[str, list[tuple[str, str, str]]]:
     """The line under the name, and label, value and explanation of the three parts."""
     direction = movement = _UNKNOWN
     if state.rising is not None:
@@ -272,13 +286,18 @@ def _texts(state: MarketState, sign: str) -> tuple[str, list[tuple[str, str, str
             f"Son bir yılın zirvesi: {_day(state.peak_day)}",
         ),
     ]
-    close = price_text(Decimal(str(state.close)))
-    return f"{_day(state.day)} kapanışı: {close} {sign}", parts
+    close = Decimal(str(state.close))
+    written = write_number(close, price_decimals(close, crypto=crypto))
+    return f"{_day(state.day)} kapanışı: {written} {sign}", parts
 
 
-def price_text(price: Decimal) -> str:
-    """A price as the panel writes it: 2 decimals from 1 upward and 6 below it."""
-    return write_number(price, 2 if price >= 1 else 6)
+def price_decimals(price: Decimal, *, crypto: bool) -> int:
+    """The decimals a price is written with. A stop gets those of its entry price."""
+    if price >= (100 if crypto else 1):
+        return 2
+    if price >= 1 or not crypto:
+        return 4
+    return max(6, 3 - price.adjusted())  # at least four significant digits
 
 
 def _number(value: float, decimals: int) -> str:
