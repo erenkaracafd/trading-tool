@@ -20,12 +20,14 @@ The evidence: [crypto, the first rules](docs/CRYPTO_1H_REPLAY_EVIDENCE.md),
 [Borsa Istanbul](docs/BIST_STRATEGY_TEST.md) and [US stocks](docs/US_STRATEGY_TEST.md).
 
 Automatic trading is on hold, not given up: [the checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) holds
-the way back. Next on the [plan](DEVELOPMENT_PLAN.md) is a panel for daily use: the state of the
-market, the size of a position and the portfolio. It shows and calculates, and never says buy or
+the way back. The [plan](DEVELOPMENT_PLAN.md) goes on with a panel for daily use. It shows the state
+of the market and calculates the size of a position; the portfolio follows. It never says buy or
 sell.
 
 ## What works today
 
+- The panel, a plain page in Turkish: how many units can be bought without losing more than a chosen
+  share of the money, and whether Bitcoin and the US market are rising, falling or restless.
 - Crypto signals and the state of the Bitcoin market, on a web dashboard or in the terminal.
 - A deterministic risk engine: position size from volatility, portfolio limits, and a verdict of
   allow, reduce or block.
@@ -48,7 +50,9 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt -r requirements-bist.txt
 ```
 
-Then the dashboard, one scan in the terminal and the tests:
+The panel opens with a double click on `panel.cmd`, in the browser of this computer only.
+
+The dashboard of the crypto strategy, one scan in the terminal and the tests:
 
 ```powershell
 .venv\Scripts\python.exe -m streamlit run app.py   # stop it with Ctrl+C
@@ -74,6 +78,7 @@ Run them in the folder of the repository. On Linux and macOS write `.venv/bin/py
 
 | Task | Command |
 |------|---------|
+| The panel | `panel.cmd` |
 | One scan | `.venv\Scripts\python.exe app.py` |
 | Scan every 60 seconds | `.venv\Scripts\python.exe app.py --loop` |
 | End-of-day report | `.venv\Scripts\python.exe app.py --report` |
@@ -91,6 +96,7 @@ The replay reads the downloaded history, so download it first. `--help` lists ev
 | Crypto candles and prices | Binance public data | none |
 | Daily stock candles of Borsa Istanbul and the US | Twelve Data | `TWELVE_DATA_API_KEY` |
 | Daily stock candles of Borsa Istanbul, only when asked for | Yahoo Finance | none |
+| Daily candles of SPY and US stocks for the panel | Alpaca, free plan | `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` |
 | Fear and Greed index and news headlines | alternative.me, CryptoPanic, CryptoCompare | `CRYPTOPANIC_API_TOKEN`, optional |
 
 Which stocks a Twelve Data key may read depends on its plan. Keys are read from environment
