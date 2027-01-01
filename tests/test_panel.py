@@ -110,7 +110,9 @@ def fill(app, capital: str, entry: str, stop: str, open_risk: str = "0") -> None
 
 def test_the_page_opens_without_input(page):
     assert [title.value for title in page.title] == ["Panel"]
-    assert [info.value for info in page.info] == ["Üç alanı doldur, hesap burada çıkar."]
+    assert [info.value for info in page.info] == [
+        "Üç alanı doldur ve Enter'a bas, hesap burada çıkar."
+    ]
     assert len(page.metric) == 0
     assert page.caption[-1].value == "Yatırım tavsiyesi değildir."
 
@@ -133,6 +135,13 @@ def test_the_first_case_shows_the_result(page):
         "Yatırım tavsiyesi değildir.",
     ]
     assert len(page.error) + len(page.warning) + len(page.info) == 0
+
+
+def test_an_emptied_open_risk_counts_as_none(page):
+    fill(page, "100.000", "50", "47", open_risk="")
+
+    assert len(page.error) == 0
+    assert page.metric[4].value == "498,00 TL (%0,5)"
 
 
 def test_dollars_and_parts_of_a_coin(page):
@@ -172,10 +181,10 @@ def test_the_page_says_why_the_quantity_is_small(page, amounts, notice):
     (("100.000", "0", "47"), "Alış fiyatı 0'dan büyük olmalı."),
     (("100.000", "elli", "47"),
      "Alış fiyatı: bunu sayı olarak okuyamadım. Örnek: 100.000 ya da 2.500,50"),
-    (("100.000", "50", "47", ""),
+    (("100.000", "50", "47", "yok"),
      "Açık olan diğer alışlarının toplam riski: bunu sayı olarak okuyamadım. "
      "Örnek: 100.000 ya da 2.500,50"),
-], ids=["stop-above-entry", "no-capital", "no-price", "unreadable", "open-risk-cleared"])
+], ids=["stop-above-entry", "no-capital", "no-price", "unreadable", "open-risk-unreadable"])
 def test_a_wrong_input_shows_its_error_and_no_result(page, amounts, error):
     fill(page, *amounts)
 

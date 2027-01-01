@@ -21,6 +21,9 @@ _RISK_SHARES = [Decimal(tenths) / 10 for tenths in range(5, 11)]  # 0.5 to 1 per
 
 def run_panel() -> None:
     st.set_page_config(page_title="Panel", page_icon="📊")
+    # Streamlit's hint under a text field, "Press Enter to apply", is English and the
+    # reader knows none; the message under the fields says in Turkish what to do.
+    st.html("<style>[data-testid='InputInstructions'] {display: none}</style>")
     st.title("Panel", anchor=False)
     st.write("Al ya da sat demez. Durumu gösterir ve hesabı yapar, kararı sen verirsin.")
     _position_size()
@@ -51,10 +54,10 @@ def _position_size() -> None:
         "Bilmiyorsan 0 bırak.",
     )
     if not all(text.strip() for text in typed.values()):
-        st.info("Üç alanı doldur, hesap burada çıkar.")
+        st.info("Üç alanı doldur ve Enter'a bas, hesap burada çıkar.")
         return
 
-    typed[open_label] = open_typed
+    typed[open_label] = open_typed.strip() or "0"  # an emptied field: no open risk
     numbers = []
     for label, text in typed.items():
         try:

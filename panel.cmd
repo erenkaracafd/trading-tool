@@ -7,4 +7,4 @@ if not exist .venv\Scripts\python.exe (
 )
 rem No "Deploy" button and no menu at the top of the page: both are in English.
 set STREAMLIT_CLIENT_TOOLBAR_MODE=minimal
-.venv\Scripts\python.exe -m streamlit run panel.py --server.address 127.0.0.1 --browser.gatherUsageStats false
+.venv\Scripts\python.exe -m streamlit run panel.py --server.address 127.0.0.1 --browser.gatherUsageStats false --theme.primaryColor "#4C8BF5"
