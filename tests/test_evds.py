@@ -183,18 +183,24 @@ def test_another_form_of_the_answer_names_what_is_missing_and_quotes_nothing(pay
 # -- the panel's series ------------------------------------------------------------
 
 
-def test_the_rate_stands_at_the_day_of_its_announcement():
+@pytest.mark.parametrize("last, days", [
+    (date(2027, 1, 5), 8),  # over the new year
+    (date(2026, 12, 31), 6),  # a past range, whose last day has its own rate, dated 4 January
+], ids=["over-the-new-year", "a-past-range"])
+def test_the_rate_stands_at_the_day_of_its_announcement(last, days):
     # The bank's own example: the rate dated 2027-01-04 was announced on 2026-12-31.
-    dated = [date(2026, 12, day) for day in (24, 25, 28, 29, 30, 31)] + [date(2027, 1, 4)]
+    dated = [date(2026, 12, day) for day in (24, 25, 28, 29, 30, 31)]
+    dated += [date(2027, 1, day) for day in (4, 5, 6)]
     rows = {day: [100 + number, 200 + number, 41 + number] for number, day in enumerate(dated)}
     rows[date(2026, 12, 26)] = [None, None, None]  # a weekend day stands empty in the answer
     bank = Bank(dict(sorted(rows.items())))
 
-    index, total, dollar = turkey(KEY, date(2026, 12, 26), date(2027, 1, 4), session=bank)
+    index, total, dollar = turkey(KEY, date(2026, 12, 26), last, session=bank)
 
     # Friday the 25th has the rate dated Monday, the last day of the year the one of 4 January.
-    assert list(dollar.items()) == list(zip(dated[:-1], [42, 43, 44, 45, 46, 47]))
-    assert list(index.items()) == list(zip(dated, range(100, 107)))
-    assert list(total.items()) == list(zip(dated, range(200, 207)))
-    [(url, _)] = bank.calls  # all three in one request, from 15 days before the first day
-    assert asked(url) == (list(CODES), date(2026, 12, 11), date(2027, 1, 4))
+    # Nothing later than the last day of the range stays, neither a close nor a rate.
+    assert list(dollar.items()) == list(zip(dated, range(42, 50)))[:days]
+    assert list(index.items()) == list(zip(dated, range(100, 109)))[:days]
+    assert list(total.items()) == list(zip(dated, range(200, 209)))[:days]
+    [(url, _)] = bank.calls  # all three in one request, 15 days more on both sides
+    assert asked(url) == (list(CODES), date(2026, 12, 11), last + timedelta(days=15))
