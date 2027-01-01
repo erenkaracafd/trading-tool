@@ -286,8 +286,8 @@ def old_closes(panel, monkeypatch):
 
 
 @pytest.mark.parametrize("missing, why, values, gains_lira, gains_dollar", [
-    (no_bank, "Dolar karşılıkları ve BIST 100 kıyası için Merkez Bankası'nın ücretsiz anahtarı "
-     "gerekiyor.", ("Belli değil", "Belli değil"), ["Belli değil", "Belli değil", "%20,0"],
+    (no_bank, "TL ile dolar arasındaki çeviri ve BIST 100 kıyası için Merkez Bankası'nın "
+     "ücretsiz anahtarı gerekiyor.", ("Belli değil", "Belli değil"), ["Belli değil", "Belli değil", "%20,0"],
      ["Belli değil", "%15,0", "Belli değil"]),
     (refused_bank, "Merkez Bankası anahtarı kabul edilmedi.", ("Belli değil", "Belli değil"),
      ["Belli değil", "Belli değil", "%20,0"], ["Belli değil", "%15,0", "Belli değil"]),
@@ -322,6 +322,17 @@ def test_the_fall_is_not_told_without_the_closes_of_a_sold_purchase(panel, monke
 
     assert metric(app, "Değeri (dolar)") == [r"460,00 \$"]  # what is held can be told
     assert metric(app, "En büyük düşüş") == ["Belli değil", "%0,0"]
+
+
+def test_a_fall_that_the_closes_do_not_reach_says_why(panel):
+    keep(ETH, "1", "100", date(2026, 6, 1))  # its closes begin in December
+
+    app = panel.run()
+
+    assert "ETH: Fiyat geçmişi alış gününe kadar gitmiyor, en büyük düşüşü hesaplanamadı." \
+        in captions(app)
+    assert metric(app, "En büyük düşüş") == ["Belli değil", "Belli değil"]
+    assert metric(app, "Değeri (dolar)") == [r"100,00 \$"]  # the value stays
 
 
 def test_an_unreadable_file_is_left_alone(panel):

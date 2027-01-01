@@ -39,11 +39,12 @@ _WRONG_PRICE = (
     "bölünmüş olabilir. Bölündüyse yeni adedi ve fiyatı yaz."
 )
 _NO_TURKEY = {
-    "needs_evds": "Dolar karşılıkları ve BIST 100 kıyası için Merkez Bankası'nın ücretsiz "
-    "anahtarı gerekiyor.",
+    "needs_evds": "TL ile dolar arasındaki çeviri ve BIST 100 kıyası için Merkez Bankası'nın "
+    "ücretsiz anahtarı gerekiyor.",
     "key_refused": "Merkez Bankası anahtarı kabul edilmedi.",
 }
 _TURKEY_FAILED = "Merkez Bankası'ndan veri şu an alınamadı."
+_LATE_CLOSES = "Fiyat geçmişi alış gününe kadar gitmiyor, en büyük düşüşü hesaplanamadı."
 _INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
 _FIELDS = ("bought_code", "bought_quantity", "bought_price", "bought_day", "bought_stop")
 # What follows a day, as in "1 Haziran'da" and "15 Aralık 2025'te".
@@ -89,10 +90,16 @@ def portfolio_section() -> OpenRisk | None:
 def _show(positions: list[Position]) -> OpenRisk | None:
     closes, indexes, rate, reasons = _series(positions)
     result = calculate_portfolio(positions, closes=closes, dollar_in_lira=rate, indexes=indexes)
-    if reasons:
-        st.caption(" ".join(reasons))
     opened = [one for one in result.positions if one.position.sold_day is None]
     opened = sorted(reversed(opened), key=lambda one: one.position.day, reverse=True)
+    if opened:  # closes without a fall begin too long after their purchase
+        reasons += list(dict.fromkeys(
+            f"{instrument_from_canonical_id(one.position.instrument).symbol}: {_LATE_CLOSES}"
+            for one in result.positions
+            if one.worst_fall_pct is None and one.position.instrument in closes
+        ))
+    if reasons:
+        st.caption(" ".join(reasons))
     complete = all(one.value is not None for one in opened)  # each open one has a value
     if opened:
         # The fall also needs the closes of what is sold: without them it stays flat.

@@ -18,6 +18,7 @@ from trade_tool.instruments import instrument_from_canonical_id
 from trade_tool.panel.positions import Position
 
 _FAR = 0.25  # a price this far from the close of its day is to be asked about
+_LATE = 14  # closes that begin more than these days after a purchase miss its falls
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ class PortfolioFigures:
     positions: list[PositionFigures]  # in the order of the positions that came in
     open_totals: OpenTotals
     sold_totals: Totals
-    worst_fall_pct: float | None  # the whole portfolio, in dollars; None without a purchase
+    worst_fall_pct: float | None  # all of it, in dollars; None without a purchase or late closes
 
 
 def _by_day(series: pd.Series | None) -> tuple[list[date], list[float]]:
@@ -125,6 +126,11 @@ def _index_in_dollars(index: tuple, money: str, rates: tuple, day: date) -> floa
     return None if rate is None else level / rate
 
 
+def _begins_late(days: list, day: date) -> bool:
+    """Whether the closes begin so long after *day* that a fall since may be missing."""
+    return bool(days) and (days[0] - day).days > _LATE
+
+
 def _position(
     position: Position, closes: tuple, rates: tuple, indexes: Mapping, last_day: date
 ) -> tuple:
@@ -158,7 +164,8 @@ def _position(
         gain_pct_usd=_gain_pct(value_usd, cost_usd),
         waiting=not sold and bool(days) and not held[1],
         worst_fall_pct=(
-            _worst_fall_pct([price, *held[1], *([last] if sold else [])]) if days else None
+            _worst_fall_pct([price, *held[1], *([last] if sold else [])])
+            if days and not _begins_late(days, position.day) else None
         ),
         index_gain_pct={
             name: _gain_pct(_index_in_dollars(index, money, rates, end),
@@ -253,6 +260,7 @@ def calculate_portfolio(
         for name in tables
     }
     latest = _at(rates, date.max)
+    late = any(_begins_late(days, each.day) for each, (days, _) in zip(positions, prices))
     risks = [
         _in_both(max(0.0, one.value - float(one.position.quantity) * float(one.position.stop)),
                  lira, latest)
@@ -270,7 +278,7 @@ def calculate_portfolio(
             without_stop=sum(one.position.stop is None for one in opened),
         ),
         sold_totals=Totals(**_sums([one for one, _, _ in rows if one.position.sold_day])),
-        worst_fall_pct=_line_fall_pct(
+        worst_fall_pct=None if late else _line_fall_pct(
             [(one.position, lira, held) for one, lira, held in rows if one.value is not None],
             rates,
         ),
