@@ -2,9 +2,10 @@
 
 **Dated:** 2026-12-25
 **Base:** `main` at `f1f17c1`
-**Status:** in force since 2026-12-25 (PR #152). M0, M1 and the rounds of M2 are finished, and the
-crypto strategy is retired; the BIST strategy failed its official test and has ended. DEC-1 to
-DEC-4, DEC-8, DEC-11 and DEC-14 to DEC-16 are decided; the others wait until they are needed
+**Status:** in force since 2026-12-25 (PR #152). M0, M1, M2, M5 and M10 are finished: no strategy
+of crypto, Borsa Istanbul or US stocks has passed its test. Automatic trading rests at a
+checkpoint, and the work goes to a panel for daily use (DEC-17, M11). DEC-1 to DEC-4, DEC-8,
+DEC-11 and DEC-14 to DEC-17 are decided; the others wait until they are needed
 ([section 4](#4-decisions-the-maintainer-makes))
 
 This file puts the work after 2026-12-25 in order and cuts it into issues that one
@@ -13,8 +14,8 @@ their content: `ARCHITECTURE.md`, `EXTERNAL_DATA_INTEGRATION_PLAN.md` and
 `PHASE_2A0_DESIGN.md` stay in the repository, and their safety rules still apply
 ([section 8](#8-what-happened-to-the-older-plans)).
 
-Milestones are called M0 to M10 so that nobody confuses them with the roadmap phases, the
-financial phases or the external-data gates. Decisions are called DEC-1 to DEC-16, because
+Milestones are called M0 to M11 so that nobody confuses them with the roadmap phases, the
+financial phases or the external-data gates. Decisions are called DEC-1 to DEC-17, because
 `BUGS.md` already uses D1 to D9.
 
 1. [Starting point](#1-starting-point)
@@ -23,7 +24,7 @@ financial phases or the external-data gates. Decisions are called DEC-1 to DEC-1
 4. [Decisions the maintainer makes](#4-decisions-the-maintainer-makes)
 5. [Rules for the implementation chat](#5-rules-for-the-implementation-chat)
 6. [Issues in detail: M0, M1 and M3](#6-issues-in-detail-m0-m1-and-m3)
-7. [Outlines: M2 and M4 to M10](#7-outlines-m2-and-m4-to-m10)
+7. [Outlines: M2 and M4 to M11](#7-outlines-m2-and-m4-to-m11)
 8. [What happened to the older plans](#8-what-happened-to-the-older-plans)
 9. [Keeping this plan current](#9-keeping-this-plan-current)
 
@@ -96,17 +97,21 @@ M4 AI shadow --> M5 BIST --> M6 News --> M7 AI analysts --> M8 Comparison --> M9
                     +--> M10 US stocks
 
 R  ML research: any time after M1-2, never blocks the rest
+
+M11 Panel: now, while automatic trading rests (DEC-17)
 ```
 
-**Where this stands (2026-12-30).** M1 ended with CHANGE and both rounds of M2 with NOT KEEP. The
-app opens no new crypto positions. So the path goes from M2 to M4 and M5, and the rest of M3 waits
-for a strategy that has passed its replay. The official test of the BIST strategy
-ended with RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round (DEC-16)
-([evidence](docs/BIST_STRATEGY_TEST.md)). By DEC-16 the BIST attempts have ended; the last exam was
-never opened. US stocks (M10) were the third market. On 2026-12-30 the version U4 passed round 1
-and failed the last exam ([evidence](docs/US_STRATEGY_TEST.md)), so by DEC-11 the US attempts
-have ended for good. No strategy of any market has passed. What comes next is the maintainer's
-decision; until then no new strategy work starts.
+**Where this stands (2027-01-01).** Three markets have been tested, and no strategy has passed.
+Crypto: M1 ended with CHANGE and both rounds of M2 with NOT KEEP, so the app opens no new crypto
+positions. Borsa Istanbul: RETIRE twice on 2026-12-27, in round 1 (DEC-8) and in the last round
+(DEC-16); the last exam was never opened ([evidence](docs/BIST_STRATEGY_TEST.md)). US stocks: U4
+passed round 1 and failed the last exam on 2026-12-30 (DEC-11,
+[evidence](docs/US_STRATEGY_TEST.md)).
+
+On 2027-01-01 the maintainer put automatic trading on hold, to come back to it later. [The
+checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) keeps code, data, results and the way back. The work
+goes to the panel (M11). Everything that needs a strategy that has passed, above all the rest of
+M3, waits.
 
 | Milestone | What exists afterwards | Finished when |
 |-----------|------------------------|---------------|
@@ -121,6 +126,7 @@ decision; until then no new strategy work starts.
 | M8 Comparison | Baseline against baseline plus AI (rest of Phase 4) | The evidence report is merged and DEC-10 can be decided |
 | M9 Veto test | AI may block entries in a paper experiment (first step of Phase 5) | The result is compared with shadow mode |
 | M10 US stocks | The M5 path for US stocks (Financial Phase 3) | Same as M5 |
+| M11 Panel | A page for daily use with the state of the market, the position size and the portfolio, and a daily message (DEC-17) | The maintainer has used it for a week, and every figure agreed with its source |
 
 Real-money trading, broker credentials and the `ENFORCED` AI mode are not part of this plan.
 
@@ -182,18 +188,25 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 42 | M10-3 | Free US prices and index members on disk ([#256](https://github.com/erenkaracafd/trading-tool/issues/256), [#257](https://github.com/erenkaracafd/trading-tool/issues/257), [#259](https://github.com/erenkaracafd/trading-tool/issues/259)) | M | high | M10-1 | Done ([PR #258](https://github.com/erenkaracafd/trading-tool/pull/258), [PR #261](https://github.com/erenkaracafd/trading-tool/pull/261), [PR #264](https://github.com/erenkaracafd/trading-tool/pull/264)) |
 | 43 | M10-4 | Judgement, command and official rounds of U1 to U4 ([#260](https://github.com/erenkaracafd/trading-tool/issues/260)) | M | high | M10-2, M10-3 | Done ([PR #263](https://github.com/erenkaracafd/trading-tool/pull/263)); round 1 EXAM for U4, the exam RETIRE ([evidence](docs/US_STRATEGY_TEST.md)) |
 | 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Dropped: no version passed |
-| 45 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
-| 46 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
+| 45 | M11-1 | Checkpoint of automatic trading ([page](docs/AUTO_TRADING_CHECKPOINT.md)) | S | low | DEC-17 | Done |
+| 46 | M11-2 | US stocks and SPY from Alpaca ([#266](https://github.com/erenkaracafd/trading-tool/issues/266)) | M | medium | M10-3 | In work |
+| 47 | M11-3 | The page with the position size ([#267](https://github.com/erenkaracafd/trading-tool/issues/267)) | M | medium | DEC-17 | In work |
+| 48 | M11-4 | State of the market and watchlist | M | medium | M11-2, M11-3 | Outline |
+| 49 | M11-5 | BIST 100 and dollar rate from the central bank | S | medium | M11-3, a free key | Outline |
+| 50 | M11-6 | Portfolio beside the indices | M | medium | M11-4, M11-5 | Outline |
+| 51 | M11-7 | Daily message to the phone | S | medium | M11-6, a bot of the maintainer | Outline |
+| 52 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
+| 53 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
-**Both strategies are retired** (2026-12-27): crypto after two rounds, BIST after round 1 and the
-last round. The rest of M3, and any trial paper run, waits for a strategy that has passed. What a
-new idea for daily stocks needs is there: engine with an account in lira or dollars, rules as
-data, judgement, one command. Nobody runs a new version on real prices before its rules are
-written down in section 4 and have an issue. The plan of the machine learning research
-([document](docs/ML_RESEARCH_PLAN.md)) and the study of news sources
-([document](docs/NEWS_SOURCES.md)) are written.
+**No strategy has passed, and automatic trading rests** (DEC-17). The rest of M3, and any trial
+paper run, waits for a strategy that has passed. What a new idea needs is there and stays: the
+replay for crypto, and for daily stocks an engine with an account in lira or dollars, rules as
+data, judgement and commands ([checkpoint](docs/AUTO_TRADING_CHECKPOINT.md)). Nobody runs a new
+version on real prices before its rules are written down in section 4 and have an issue. The plan
+of the machine learning research ([document](docs/ML_RESEARCH_PLAN.md)) and the study of news
+sources ([document](docs/NEWS_SOURCES.md)) are written.
 
 ---
 
@@ -516,6 +529,35 @@ drawdown 38.4%; B2: 1.097 and 40.2%. The exam stays closed, and the BIST attempt
 - Why the same rules: the first period has been seen, and other rules or more risk would only fit
   it.
 
+### DEC-17 The panel first, automatic trading on hold
+
+Decided on 2027-01-01.
+
+**Automatic trading rests.** It is not given up: the maintainer wants to come back to it once the
+panel works. [The checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) holds where it stopped, the way
+back and the prices that no strategy has seen yet. The strategy code, its tests and its data
+stay. No strategy work starts before a new decision, and the results of DEC-1, DEC-11 and DEC-16
+stand.
+
+**The panel.** The tool gets a page for daily use. It shows facts and calculates. It never says
+buy or sell, and it opens no position. Its parts:
+
+1. **State of the market.** For SPY, the BIST 100, Bitcoin and the watchlist: the position
+   against the 200-day average, the volatility (ATR in percent of the price) and the fall from
+   the peak. It says whether a market is calm, trending or falling.
+2. **Position size.** For a purchase that the maintainer plans: capital, entry price, distance to
+   the stop (or 2 x ATR as a reference) and a risk share of 0.5% to 1% give the exact quantity,
+   the largest loss, the weight of that one asset and the total risk of the portfolio.
+3. **Portfolio.** The positions entered by hand and the watchlist, in local money and in dollars,
+   with the largest fall, beside SPY and the BIST 100 with dividends over the same time.
+
+**A message every day.** A short summary of the panel goes to the maintainer's phone.
+
+- Why not follow U4 on new days: its yearly gain per drawdown stayed far behind SPY (0.28 against
+  0.43), and bending DEC-11 would end the discipline of the tests.
+- Why no machine learning now: where the basic effects vanish after costs, a model most likely
+  learns noise.
+
 ### How the planning chat reads these decisions
 
 The decisions leave some details to the reader. These readings are used in the issues; the
@@ -591,6 +633,22 @@ purchase as day 1.
 - The data key belongs to a paper-only account that cannot hold money or send a real order. The
   program calls the data address only. Every credential that could trade stays out of the
   project.
+
+For DEC-17:
+
+- "Rising" means that the last close is above the average of the last 200 closes, "falling" that
+  it is below. With fewer than 200 closes there is no such word.
+- The volatility is ATR14 in percent of the close. It is called calm, normal or restless when it
+  lies in the lower, middle or upper third of the values of the same instrument over the last
+  year.
+- The official source of the BIST 100 has closes only. There the volatility is the average size
+  of the daily change over 14 days, and the panel says so.
+- The peak is the highest close of the last 52 weeks.
+- The position size is for purchases, without credit: never more than the capital can buy. Shares
+  are whole. The risk share starts at 0.5%. Costs are left out, and the panel says so.
+- The portfolio is compared by putting the money of each purchase into the index on the same day.
+- The texts of the panel are in Turkish, because the maintainer uses it. The old dashboard stays
+  as it is.
 
 What follows from DEC-1 to DEC-4:
 
@@ -1263,7 +1321,7 @@ of each kind and each verdict, and the trial result is recorded.
 
 ---
 
-## 7. Outlines: M2 and M4 to M10
+## 7. Outlines: M2 and M4 to M11
 
 ### M2 Strategy rounds
 
@@ -1329,12 +1387,30 @@ evidence](docs/BIST_STRATEGY_TEST.md).
 | M9 Veto test | M9-1 safety review of the `VETO_ONLY` mode. M9-2 the mode itself: off by default, no AI answer means no entry. M9-3 paper experiment and comparison | M8, DEC-10 |
 | M10 US stocks | Ended on 2026-12-30: U4 passed round 1 and failed the last exam ([evidence](docs/US_STRATEGY_TEST.md)). M10-5, paper trading, is dropped | M5, DEC-11 |
 
+### M11 Panel
+
+The parts are in DEC-17. The panel is a page of its own (`panel.py`, started by `panel.cmd`) and
+is served on this computer only. The dashboard of the crypto strategy stays behind `app.py`.
+
+| ID | Issue | Content |
+|----|-------|---------|
+| M11-1 | Checkpoint of automatic trading | Done: [the page](docs/AUTO_TRADING_CHECKPOINT.md), the git tag and a tested copy of data and results |
+| M11-2 | US stocks and SPY from Alpaca | [#266](https://github.com/erenkaracafd/trading-tool/issues/266). A provider for the free plan that the US test already uses, daily candles only |
+| M11-3 | The page with the position size | [#267](https://github.com/erenkaracafd/trading-tool/issues/267). Plain page in Turkish, exact quantity from capital, prices and risk share |
+| M11-4 | State of the market | Direction, volatility and fall from the peak for Bitcoin, SPY and a watchlist of the panel; 2 x ATR as a reference in the position size |
+| M11-5 | BIST 100 and dollar rate | From the central bank: price and return index of the BIST 100 (needs a free key of the maintainer) and the dollar rate |
+| M11-6 | Portfolio | Positions entered by hand, kept in a file that git ignores; gain in local money and in dollars, largest fall, the same money in SPY and in the BIST 100 |
+| M11-7 | Daily message | The summary of the panel by a Telegram bot of the maintainer, once a day |
+
+Prices of stocks of Borsa Istanbul come from Yahoo Finance only when the maintainer turns that on,
+as today. The daily message uses no source that forbids automated collection.
+
 ### R ML research
 
 | ID | Issue | Content |
 |----|-------|---------|
 | R0 | Feasibility and experiment plan | [#148](https://github.com/erenkaracafd/trading-tool/issues/148). The plan is written: which stocks beat the median of the day over five sessions, with simple rules as the yardstick |
-| R1 | First simple model | Offline only, judged on the validation period like every other idea. The official files are there (M5-9); needs the maintainer's yes |
+| R1 | First simple model | Offline only, judged on the validation period like every other idea. Rests with automatic trading (DEC-17); needs the maintainer's yes |
 | R2 | Result | Continue or stop |
 
 ### Backlog
@@ -1350,7 +1426,7 @@ Nothing here is scheduled. Each item waits for its reason.
 | Serve the dashboard only on this computer by default (Streamlit offers it to the whole network, and it has no sign-in) | The maintainer's word, because it changes how the dashboard can be reached |
 | SQLite | When a comparison cannot be answered from the JSON files |
 | Compare the modeled cost of 0.08% per fill with real fees and spreads (left open by PR #150) | Before the next crypto strategy. For the retired one it changes nothing: V4 to V6 lose money since 2025 even before costs |
-| Intraday stocks, ETFs and indices, named watchlists, chart-only lookup, macro data (Gate F) | When an approved strategy needs them |
+| Intraday stocks, ETFs and indices beyond those of the panel, named watchlists, chart-only lookup, macro data (Gate F) | When an approved strategy or the panel needs them |
 
 ---
 
