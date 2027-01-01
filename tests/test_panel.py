@@ -94,8 +94,13 @@ def test_a_number_is_written_half_up_with_dots_for_thousands():
 
 @pytest.fixture
 def page(tmp_path, monkeypatch):
-    """The page under Streamlit's test runner, in an empty folder that stays empty."""
+    """The page under Streamlit's test runner, in an empty folder that stays empty.
+
+    The section of the markets is left out: it asks the network for prices, and
+    tests/test_panel_market.py tests it.
+    """
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("trade_tool.panel.page._market_section", lambda: None)
     app = AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run()
     yield app
     assert len(app.exception) == 0
