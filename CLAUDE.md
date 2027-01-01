@@ -33,7 +33,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
   - `ai/`: Phase 3A (schemas, provider contract, mock, shadow service, audit store, observer of the scan loop); only the command line imports it, for `--ai-mode shadow`.
-  - `panel/`: the panel: position size and Turkish numbers (`Decimal`), state of the market, prices, positions entered by hand (`storage/panel/`, gitignored) and the calculation of the portfolio, and the page. It shows and calculates, never says buy or sell, and imports no execution code.
+  - `panel/`: the panel: position size and Turkish numbers (`Decimal`), state of the market, prices, the BIST 100 and the dollar rate (`turkey.py`), the calculation of the portfolio, and the page (`page.py` with the sections `market_section.py` and `portfolio_section.py`). Its list, its settings and the positions entered by hand are in `storage/panel/` (gitignored). It shows and calculates, never says buy or sell, and imports no execution code.
   - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
   - `stocks/`: the daily stock strategies; nothing in the app uses them. BIST (DEC-8, DEC-16): engine with its own account in TRY or US dollars, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds; retired for good on 2026-12-27. US stocks (DEC-11): the rules U1 to U6 and `US_TERMS` for the same engine, the build of the data (`us_prepare.py`), the judgement (`us_report.py`) and the command (`us.py`); retired for good on 2026-12-30. A new version never runs on real prices before its own issue.
 - `tests/`: flat pytest suite with `conftest.py`.
@@ -67,6 +67,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 - `TWELVE_DATA_API_KEY`: needed for the app's equity features, except BIST analysis with Yahoo Finance, chosen on the command line (`--equity-provider yahoo`) or on the dashboard; Yahoo is selected only explicitly (by one of these, the check of the stored BIST candles or its smoke test). `CRYPTOPANIC_API_TOKEN`: optional news headlines.
 - `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY`: for the fetch of the US prices and, in the panel, for SPY and US stocks (passed to the factory as `alpaca_keys`; the factory reads no environment). They belong to a paper-only account that holds no money and go to `https://data.alpaca.markets` only; no address that takes orders is ever called.
+- `EVDS_API_KEY`: free key of the central bank's data system, for the BIST 100 and the dollar rate in the panel (`market_data/evds.py`). It goes in a header to `https://evds3.tcmb.gov.tr` only.
 - `TRADE_TOOL_STATE_DIR` (optional, not a secret): the folder of a paper run, where the CLI and the dashboard keep `trades.json`, its lock file and `decision_audit.jsonl`. The folder has to exist, the app does not create it; not set or empty, these stay where they were before.
 - Code reads process environment variables only; nothing loads `.env`. Never commit secrets (`.env`, `.streamlit/secrets.toml` are gitignored).
 
