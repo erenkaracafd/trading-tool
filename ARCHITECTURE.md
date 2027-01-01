@@ -2,8 +2,8 @@
 
 **Status:** Active architectural contract
 **Current stage:** Phase 2D, Phase 2E, Gate A and Phase 3A are closed. No strategy of crypto, BIST or
-US stocks has passed its test, and automatic trading is on hold. Next is a panel for daily use
-(§37, §38)
+US stocks has passed its test, and automatic trading is on hold. The panel for daily use is built;
+a week of use by the maintainer comes next (§37, §38)
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
 **Phase 2A implementation checkpoint (historical):** `main` at `54c534a0a847d466c94450e69d78d73299460b37` (2026-08-16), 1544 tests passing
@@ -597,7 +597,7 @@ trading-tool/
 │   │       ├── alpaca.py         # AlpacaProvider (US stocks and NYSE Arca funds, daily, with alpaca_keys only)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
-│   ├── panel/                    # M11: position size, state of the market, list, portfolio and the Turkish page
+│   ├── panel/                    # M11: position size, state of the market, list, portfolio, the Turkish page and the daily message
 │   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
 │   ├── stocks/                   # the daily stock strategies: one engine and signals; rules, data folder, judgement and command for BIST (DEC-8, M5) and for US stocks (DEC-11, M10); both ended; not used by the app
 │   ├── sentiment.py
@@ -2146,15 +2146,15 @@ State on 2027-01-01 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M11   Panel           state of the market, position size, portfolio, daily message (DEC-17)
+M11   Panel           built; open: a week of use, the bot of the daily message (DEC-17)
 M6    News            the record exists; the source follows from a study (DEC-9)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
 ```
 
-The panel is a second, separate page (`panel.py`). It reads prices, calculates and shows; it imports
-no execution code, opens no paper position and never says buy or sell. Its sources follow §3.1 and
-§11: one adapter for each, chosen explicitly.
+The panel is a second, separate page (`panel.py`) with a daily message (`trade_tool/panel/message.py`).
+It reads prices, calculates and shows; it imports no execution code, opens no paper position and
+never says buy or sell. Its sources follow §3.1 and §11: one adapter for each, chosen explicitly.
 
 The replay reads the public Binance data that the app already uses. It covers the crypto
 part of Gate E and nothing else; every other gate under #130 keeps its conditions. It gives AI

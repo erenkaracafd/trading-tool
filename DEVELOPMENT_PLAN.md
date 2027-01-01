@@ -193,8 +193,8 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 47 | M11-3 | The page with the position size ([#267](https://github.com/erenkaracafd/trading-tool/issues/267)) | M | medium | DEC-17 | Done ([PR #271](https://github.com/erenkaracafd/trading-tool/pull/271)) |
 | 48 | M11-4 | State of the market and watchlist ([#270](https://github.com/erenkaracafd/trading-tool/issues/270), [#273](https://github.com/erenkaracafd/trading-tool/issues/273)) | M | medium | M11-2, M11-3 | Done ([PR #275](https://github.com/erenkaracafd/trading-tool/pull/275), [PR #280](https://github.com/erenkaracafd/trading-tool/pull/280)) |
 | 49 | M11-5 | BIST 100 and dollar rate from the central bank ([#277](https://github.com/erenkaracafd/trading-tool/issues/277)) | S | medium | M11-3 | Done ([PR #279](https://github.com/erenkaracafd/trading-tool/pull/279)); shown once the maintainer has set the free key |
-| 50 | M11-6 | Portfolio beside the indices ([#272](https://github.com/erenkaracafd/trading-tool/issues/272), [#278](https://github.com/erenkaracafd/trading-tool/issues/278), [#282](https://github.com/erenkaracafd/trading-tool/issues/282)) | M | medium | M11-4, M11-5 | On the page ([PR #274](https://github.com/erenkaracafd/trading-tool/pull/274), [PR #281](https://github.com/erenkaracafd/trading-tool/pull/281)); #282 closes gaps for young stocks |
-| 51 | M11-7 | Daily message to the phone | S | medium | M11-6, a bot of the maintainer | Outline |
+| 50 | M11-6 | Portfolio beside the indices ([#272](https://github.com/erenkaracafd/trading-tool/issues/272), [#278](https://github.com/erenkaracafd/trading-tool/issues/278), [#282](https://github.com/erenkaracafd/trading-tool/issues/282)) | M | medium | M11-4, M11-5 | Done ([PR #274](https://github.com/erenkaracafd/trading-tool/pull/274), [PR #281](https://github.com/erenkaracafd/trading-tool/pull/281), [PR #285](https://github.com/erenkaracafd/trading-tool/pull/285)) |
+| 51 | M11-7 | Daily message to the phone ([#284](https://github.com/erenkaracafd/trading-tool/issues/284)) | S | medium | M11-6, a bot of the maintainer | Written and tested ([PR #286](https://github.com/erenkaracafd/trading-tool/pull/286)); the bot and the task of Windows wait for the maintainer |
 | 52 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 53 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
 
@@ -649,6 +649,9 @@ For DEC-17:
 - The portfolio is compared by putting the money of each purchase into the index on the same day.
 - The texts of the panel are in Turkish, because the maintainer uses it. The old dashboard stays
   as it is.
+- The daily message passes through Telegram's servers, so it holds words and percentages only, no
+  amount of money, no quantity and no price. It names the stocks of Borsa Istanbul without a
+  price, because their only free source forbids automated collection.
 
 What follows from DEC-1 to DEC-4:
 
@@ -1399,8 +1402,8 @@ is served on this computer only. The dashboard of the crypto strategy stays behi
 | M11-3 | The page with the position size | Done ([#267](https://github.com/erenkaracafd/trading-tool/issues/267)). Plain page in Turkish, exact quantity from capital, prices and risk share |
 | M11-4 | State of the market | Done. [#270](https://github.com/erenkaracafd/trading-tool/issues/270): direction, volatility and fall from the peak for Bitcoin and SPY. [#273](https://github.com/erenkaracafd/trading-tool/issues/273): a watchlist of the panel, and its last price and 2 x ATR as a reference in the position size |
 | M11-5 | BIST 100 and dollar rate | Done ([#277](https://github.com/erenkaracafd/trading-tool/issues/277)). From the central bank: price and return index of the BIST 100 and the dollar rate, with a free key of the maintainer. Without the key the panel says what is missing |
-| M11-6 | Portfolio | [#272](https://github.com/erenkaracafd/trading-tool/issues/272), done: positions entered by hand, kept in a file that git ignores, and the calculation: gain in local money, lira and dollars, largest fall, the same money in SPY and in the BIST 100. [#278](https://github.com/erenkaracafd/trading-tool/issues/278), done: all of it on the page. [#282](https://github.com/erenkaracafd/trading-tool/issues/282): stocks with a short history, old purchases, and the stop in the box of a purchase |
-| M11-7 | Daily message | The summary of the panel by a Telegram bot of the maintainer, once a day |
+| M11-6 | Portfolio | Done. [#272](https://github.com/erenkaracafd/trading-tool/issues/272): positions entered by hand, kept in a file that git ignores, and the calculation: gain in local money, lira and dollars, largest fall, the same money in SPY and in the BIST 100. [#278](https://github.com/erenkaracafd/trading-tool/issues/278): all of it on the page. [#282](https://github.com/erenkaracafd/trading-tool/issues/282): stocks with a short history, old purchases, and the stop in the box of a purchase |
+| M11-7 | Daily message | [#284](https://github.com/erenkaracafd/trading-tool/issues/284): one command writes the summary of the panel and sends it by a Telegram bot of the maintainer. Left: the bot, and a task of Windows that runs the command every morning at 09:00 |
 
 Prices of stocks of Borsa Istanbul come from Yahoo Finance only when the maintainer turns that on,
 as today. The daily message uses no source that forbids automated collection.
