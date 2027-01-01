@@ -1,4 +1,4 @@
-"""The state of a market, from its closed daily candles (DEC-17).
+"""The state of a market, from its closed days (DEC-17).
 
 No page and no network: pandas and the indicators, nothing else. What each word
 means stands in the plan under "For DEC-17"; the page puts it into Turkish.
@@ -14,6 +14,7 @@ import pandas as pd
 from trade_tool.indicators import TechnicalIndicators
 
 _AVERAGE_DAYS = 200
+_CHANGE_DAYS = 14  # daily changes of the volatility where there are closes only
 _PEAK_WINDOW = timedelta(days=364)  # 52 weeks
 
 
@@ -25,8 +26,9 @@ class MarketState:
     close: float
     distance_pct: float | None  # of the close from the average of the last 200 closes
     rising: bool | None
-    volatility_pct: float  # ATR14 in percent of the close
+    volatility_pct: float | None  # what volatility_measure names
     volatility: str | None  # "calm", "normal" or "restless"
+    volatility_measure: str  # "atr": ATR14 in percent of the close; "daily_change": see below
     peak_day: date
     fall_pct: float  # of the close from the peak: 0 or negative
 
@@ -37,7 +39,23 @@ def market_state(candles: pd.DataFrame, *, year: int) -> MarketState:
     *year* is the number of daily candles in a year: 365 for crypto, 252 for stocks
     and funds. *candles* are not changed.
     """
-    close = candles["close"]
+    return _state(candles["close"], TechnicalIndicators.atr_pct(candles), "atr", year)
+
+
+def closes_state(closes: pd.Series, *, year: int) -> MarketState:
+    """The state of a market that has closes only, such as the BIST 100 of the central bank.
+
+    As ``market_state``, but the volatility is the average size of the last 14 daily changes in
+    percent (``"daily_change"``). *closes* is a series by day, oldest first, and is not changed.
+    """
+    closes = closes.set_axis(pd.to_datetime(closes.index))  # days may come as dates
+    changes = closes.pct_change().abs() * 100
+    movement = changes.rolling(_CHANGE_DAYS).mean().dropna()
+    return _state(closes, movement, "daily_change", year)
+
+
+def _state(close: pd.Series, movement: pd.Series, measure: str, year: int) -> MarketState:
+    """What both kinds of history share; *movement* is the volatility of each day."""
     last = float(close.iloc[-1])
 
     distance = rising = None
@@ -46,11 +64,10 @@ def market_state(candles: pd.DataFrame, *, year: int) -> MarketState:
         distance = (last / average - 1) * 100
         rising = last > average
 
-    atr = TechnicalIndicators.atr_pct(candles)
-    now = float(atr.iloc[-1])
+    now = float(movement.iloc[-1]) if len(movement) else None
     volatility = None
-    if len(atr) >= year / 2:  # half a year of values
-        past = atr.iloc[-year:]
+    if len(movement) >= year / 2:  # half a year of values
+        past = movement.iloc[-year:]
         if now < past.quantile(1 / 3):
             volatility = "calm"
         elif now > past.quantile(2 / 3):
@@ -67,6 +84,7 @@ def market_state(candles: pd.DataFrame, *, year: int) -> MarketState:
         rising=rising,
         volatility_pct=now,
         volatility=volatility,
+        volatility_measure=measure,
         peak_day=recent[recent == peak].index[-1].date(),  # of equal peaks the latest
         fall_pct=(last / peak - 1) * 100,
     )
