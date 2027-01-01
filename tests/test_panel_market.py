@@ -234,6 +234,7 @@ def show(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APCA_API_KEY_ID", "made-up-id")
     monkeypatch.setenv("APCA_API_SECRET_KEY", "made-up-secret")
+    monkeypatch.delenv("EVDS_API_KEY", raising=False)  # the BIST box asks no real bank
     monkeypatch.setattr("trade_tool.panel.market_section._now", lambda: NOW)
     st.cache_data.clear()
     st.cache_resource.clear()  # the page keeps one service

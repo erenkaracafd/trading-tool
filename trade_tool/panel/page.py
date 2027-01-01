@@ -1,7 +1,8 @@
 """The page of the panel. Its texts are in Turkish: it is made for one reader.
 
-Only the section of the markets asks for prices and writes files, its own in
-``storage/panel/``. The page never says buy or sell.
+Only ``market_section`` asks for prices, also for those of ``Karnem``. The list of that
+section and the purchases of ``Karnem`` are written to ``storage/panel/``, and nothing else
+is. The page never says buy or sell.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from trade_tool.instruments import AssetClass, instrument_from_canonical_id
 from trade_tool.panel.market_section import (
     BITCOIN, listed, market_section, price_decimals, state_of,
 )
+from trade_tool.panel.portfolio_section import OpenRisk, portfolio_section
 from trade_tool.panel.position_size import plan_position
 from trade_tool.panel.turkish_numbers import read_number, write_number
 
@@ -27,6 +29,7 @@ _FILLED = (
     "oynamanın 2 katı kadar aşağısını yazdım. İkisini de değiştirebilirsin."
 )
 _NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
+_OPEN_RISK = "Açık olan diğer alışlarının toplam riski"
 
 
 def run_panel() -> None:
@@ -44,7 +47,11 @@ def run_panel() -> None:
     st.title("Panel", anchor=False)
     st.write("Al ya da sat demez. Durumu gösterir ve hesabı yapar, kararı sen verirsin.")
     markets = st.container()  # filled last, so that the calculator never waits for a price
-    _position_size()
+    fields = _position_size()
+    answer = st.container()  # filled after Karnem, which knows the open risk
+    risk = portfolio_section()
+    with answer:
+        _answer(risk, *fields)
     st.caption("Yatırım tavsiyesi değildir.")
     with markets:
         market_section()
@@ -91,7 +98,8 @@ def _entry_and_stop(close: float, atr_pct: float, *, crypto: bool) -> tuple[str,
     return write_number(entry, decimals), written if above_zero else ""
 
 
-def _position_size() -> None:
+def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
+    """The calculator's fields down to the risk share. Gives what was chosen and typed."""
     st.subheader("Ne kadar alabilirim?", anchor=False)
     _choice()
     currency = st.radio("Para birimi", list(_CURRENCIES), horizontal=True, key="currency")
@@ -112,17 +120,19 @@ def _position_size() -> None:
         format_func=lambda share: f"%{share}".replace(".", ","),
         key="risk",
     )
-    open_label = "Açık olan diğer alışlarının toplam riski"
-    open_typed = st.text_input(
-        open_label, value="0", key="open_risk",
-        help="Elindekiler zararı kesme fiyatına düşerse toplam ne kaybedersin? "
-        "Bilmiyorsan 0 bırak.",
-    )
+    return currency, kind, typed, risk_pct
+
+
+def _answer(
+    risk: OpenRisk | None, currency: str, kind: str, typed: dict[str, str], risk_pct: Decimal,
+) -> None:
+    """The field of the open risk and what follows from the fields."""
+    open_typed = _open_risk_field(currency, risk)
     if not all(text.strip() for text in typed.values()):
         st.info("Üç alanı doldur ve Enter'a bas, hesap burada çıkar.")
         return
 
-    typed[open_label] = open_typed.strip() or "0"  # an emptied field: no open risk
+    typed = {**typed, _OPEN_RISK: open_typed or "0"}  # empty: Karnem cannot tell it
     numbers = []
     for label, text in typed.items():
         try:
@@ -169,7 +179,8 @@ def _position_size() -> None:
     st.metric("Paranın ne kadarı", f"%{write_number(plan.weight_pct, 1)}")
     st.metric(
         "Tüm alışlarının toplam riski",
-        f"{money(plan.total_risk)} (%{write_number(plan.total_risk_pct, 1)})",
+        f"{money(plan.total_risk)} (%{write_number(plan.total_risk_pct, 1)})"
+        if open_typed else "Belli değil",
     )
     st.caption(
         f"Okuduğum sayılar: {money(capital)} paran var, "
@@ -184,3 +195,35 @@ def _position_size() -> None:
         "Komisyon ve vergi hesaba katılmadı. Fiyat bir gecede zararı kesme fiyatının "
         "altına atlarsa kaybın daha büyük olur."
     )
+
+
+def _open_risk_field(currency: str, risk: OpenRisk | None) -> str:
+    """The field of the open risk. Until something is typed into it, it holds that of
+    Karnem: 0 without an open purchase, and nothing when Karnem cannot tell it."""
+    held = "0"
+    if risk is not None:
+        amount = risk.lira if currency == "TL" else risk.dollars
+        held = "" if amount is None else write_number(Decimal(str(amount)), 2)
+    if not st.session_state.get("risk_typed"):
+        st.session_state["open_risk"] = held
+    typed = st.text_input(
+        _OPEN_RISK, key="open_risk", on_change=_note_typing,
+        help="Elindekiler zararı kesme fiyatına düşerse toplam ne kaybedersin? "
+        "Bilmiyorsan 0 bırak.",
+    )
+    if risk is not None and not st.session_state.get("risk_typed"):
+        if not held:
+            st.caption("Karnendeki açık risk belli değil. Biliyorsan kendin yaz.")
+        else:
+            st.caption("Karnendeki zararı kesme fiyatlarından hesapladım.")
+            if risk.without_stop:
+                st.caption(
+                    f"{risk.without_stop} alışının zararı kesme fiyatı yok, onlar bu "
+                    "sayıya girmedi."
+                )
+    return typed.strip()
+
+
+def _note_typing() -> None:
+    # An emptied field counts as nothing typed, and holds that of Karnem again.
+    st.session_state["risk_typed"] = bool(st.session_state["open_risk"].strip())

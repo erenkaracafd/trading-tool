@@ -81,6 +81,7 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APCA_API_KEY_ID", "made-up-id")
     monkeypatch.setenv("APCA_API_SECRET_KEY", "made-up-secret")
+    monkeypatch.delenv("EVDS_API_KEY", raising=False)  # the BIST box asks no real bank
     service, built = FakeService(), []
 
     def market_service(environ, *, yahoo):
@@ -236,7 +237,7 @@ def test_the_list_keeps_its_order_after_a_restart(panel):
 
     app = panel.run()
 
-    assert names(app) == ["Bitcoin", "ABD borsası (SPY)", "ETH", "THYAO", "AAPL"]
+    assert names(app) == ["Bitcoin", "ABD borsası (SPY)", "BIST 100", "ETH", "THYAO", "AAPL"]
     assert app.selectbox(key="choice").options == [
         "Kendim yazacağım", "Bitcoin", "ETH", "THYAO", "AAPL"]
     assert r"31 Aralık kapanışı: 120,00 \$" in written(app)
@@ -252,7 +253,7 @@ def test_an_entry_is_removed_also_when_the_calculator_has_chosen_it(panel):
 
     assert len(app.exception) == 0
     assert kept() == (AAPL,)
-    assert names(app) == ["Bitcoin", "ABD borsası (SPY)", "AAPL"]
+    assert names(app) == ["Bitcoin", "ABD borsası (SPY)", "BIST 100", "AAPL"]
     assert app.selectbox(key="choice").value == ""
     assert app.text_input(key="entry").value == "120,00"  # what was written stays
 

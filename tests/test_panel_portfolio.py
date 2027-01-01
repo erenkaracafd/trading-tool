@@ -100,6 +100,14 @@ def test_a_purchase_without_a_close_since_keeps_its_cost(closes, waiting, value)
     assert (result.open_totals.value_usd, result.worst_fall_pct) == (value, 0)
 
 
+@pytest.mark.parametrize("first_close, fall", [("2026-06-15", close(20)), ("2026-06-16", None)])
+def test_closes_that_begin_long_after_a_purchase_give_no_largest_fall(first_close, fall):
+    result = calculate([held()], {"EQUITY:XNAS:AAPL": {first_close: 80}})
+
+    [one] = result.positions
+    assert (one.value, one.worst_fall_pct, result.worst_fall_pct) == (80, fall, fall)
+
+
 def test_an_instrument_without_prices_has_no_value_and_the_rest_is_calculated():
     positions = [held(), held("EQUITY:XNYS:KO", number="other", stop="90")]
 

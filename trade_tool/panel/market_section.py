@@ -1,18 +1,20 @@
 """The markets of the panel and the maintainer's own list (DEC-17). Texts in Turkish.
 
-Bitcoin and SPY are always shown; the list is in ``storage/panel/watchlist.json``. Only
-this part of the panel asks for prices: of Binance, of Alpaca and, when it is switched
-on, of Yahoo Finance.
+Bitcoin, SPY and the BIST 100 are always shown; the list is in
+``storage/panel/watchlist.json``. Every price of the page is asked for here, also those of
+``Karnem``: of Binance, of Alpaca, of the central bank (EVDS) and, when it is switched on,
+of Yahoo Finance.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from trade_tool.instruments import AssetClass, Instrument, instrument_from_canonical_id
@@ -20,11 +22,14 @@ from trade_tool.market_data.provider import (
     AuthenticationError, InstrumentNotFoundError, InsufficientDataError,
 )
 from trade_tool.market_data.service import MarketDataService
-from trade_tool.panel.market_state import MarketState, market_state
+from trade_tool.panel.market_state import MarketState, closes_state, market_state
+from trade_tool.panel.positions import PositionFile, PositionFileError
 from trade_tool.panel.prices import (
-    alpaca_keys, closed_candles, instrument_for, market_service, written_code,
+    ISTANBUL, alpaca_keys, closed_candles, evds_key, instrument_for, market_service,
+    written_code,
 )
 from trade_tool.panel.settings import load_yahoo, save_yahoo
+from trade_tool.panel.turkey import turkey
 from trade_tool.panel.turkish_numbers import write_number
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
@@ -32,9 +37,17 @@ _LOG = logging.getLogger(__name__)
 
 WATCHLIST_PATH = Path("storage") / "panel" / "watchlist.json"
 BITCOIN = "CRYPTO:BINANCE:SPOT:BTC-USDT"
-_FIXED = {BITCOIN: "Bitcoin", "ETF:ARCX:SPY": "ABD borsası (SPY)"}
+SPY = "ETF:ARCX:SPY"
+_FIXED = {BITCOIN: "Bitcoin", SPY: "ABD borsası (SPY)"}
+# The central bank is asked from here, or from the oldest purchase when that is earlier.
+_TURKEY_DAYS = timedelta(days=420)
+# What the box of the BIST 100 says; for other reasons it says what every box says.
+_NO_BIST = {
+    "needs_evds": "BIST 100 için Merkez Bankası'nın ücretsiz anahtarı gerekiyor.",
+    "key_refused": "Merkez Bankası anahtarı kabul edilmedi.",
+}
 # The choices of "Nerede?": the market for instrument_for and an example code.
-_PLACES = {
+PLACES = {
     "Borsa İstanbul": ("XIST", "THYAO"), "ABD borsası": ("US", "AAPL"),
     "Kripto": ("CRYPTO", "ETH"),
 }
@@ -42,7 +55,7 @@ _PLACES = {
 _OLD_AFTER_DAYS = 14
 _NOT_NOW = 'Fiyat şu an alınamadı. Biraz sonra "Fiyatları yenile" düğmesine bas.'
 # Why there are no prices: what a box says, and what "Ekle" says.
-_NO_PRICE = {
+NO_PRICE = {
     "yahoo_off": 'Fiyat kapalı. Görmek için "Listeme ekle" bölümündeki Yahoo '
     "seçeneğini aç.",
     "needs_key": "Fiyat için ücretsiz Alpaca anahtarı gerekiyor.",
@@ -52,7 +65,7 @@ _NO_PRICE = {
     "unknown": _NOT_NOW,
     "not_now": _NOT_NOW,
 }
-_NOT_ADDED = {
+NOT_ADDED = {
     "yahoo_off": "Önce aşağıdaki Yahoo seçeneğini açman gerekiyor.",
     "needs_key": "ABD hisseleri için ücretsiz Alpaca anahtarı gerekiyor.",
     "key_refused": "Alpaca anahtarı kabul edilmedi.",
@@ -63,7 +76,7 @@ _NOT_ADDED = {
 }
 _UNKNOWN = ("Belli değil", "Yeterli geçmiş fiyat yok")
 _MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
-_MONTHS = (
+MONTHS = (
     "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
     "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
 )
@@ -75,6 +88,8 @@ _MEANINGS = (
     "Zirveden uzaklık: Son bir yılın en yüksek kapanışından ne kadar aşağıda olduğunu "
     "gösterir.",
     "SPY, Amerika'nın en büyük 500 şirketini birlikte takip eden bir fondur.",
+    "BIST 100'ün gün içi en yüksek ve en düşük değerleri kaynakta yok, o yüzden hareketi "
+    "günlük kapanışlardan hesaplanır.",
     "Bunlar olanı anlatır, ne olacağını söylemez.",
 )
 
@@ -86,6 +101,7 @@ def market_section() -> None:
     with boxes:
         for canonical_id, name in _FIXED.items():
             _box(instrument_from_canonical_id(canonical_id), name)
+        _bist_box()
         if entries is None:
             st.write("Listen okunamadı, dosyaya dokunmadım.")
         for instrument in entries or []:
@@ -95,9 +111,14 @@ def market_section() -> None:
     with st.expander("Bunlar ne demek?"):
         for sentence in _MEANINGS:
             st.write(sentence)
-    sources = "Binance, Alpaca ve Yahoo Finance" if load_yahoo() else "Binance ve Alpaca"
+    names = ["Binance", "Alpaca"]
+    if load_yahoo():
+        names.append("Yahoo Finance")
+    if evds_key(os.environ):
+        names.append("TCMB EVDS")
+    sources = f"{', '.join(names[:-1])} ve {names[-1]}"
     st.caption(f"Fiyatlar son kapanıştandır, anlık değildir. Kaynak: {sources}.")
-    st.button("Fiyatları yenile", on_click=_look_at.clear)
+    st.button("Fiyatları yenile", on_click=clear_prices)
 
 
 def listed() -> list[Instrument] | None:
@@ -111,11 +132,18 @@ def listed() -> list[Instrument] | None:
         return None
 
 
-def state_of(instrument: Instrument, *, again: bool = False) -> MarketState | str:
-    """The state of *instrument*, or why there are no prices (a key of the sentences).
+def today() -> date:
+    """The day in Istanbul, which is the maintainer's."""
+    return _now().astimezone(ISTANBUL).date()
 
-    An answer of a source is kept for 15 minutes; *again* asks anew.
-    """
+
+def is_old(day: date) -> bool:
+    """Whether a last close of *day* is too far back to be a price."""
+    return (_now().date() - day).days > _OLD_AFTER_DAYS
+
+
+def _source(instrument: Instrument) -> MarketDataService | str:
+    """The service that is asked about *instrument*, or why there is none."""
     yahoo = load_yahoo() is True
     keys = alpaca_keys(os.environ)
     if instrument.venue == "XIST":
@@ -123,10 +151,50 @@ def state_of(instrument: Instrument, *, again: bool = False) -> MarketState | st
             return "yahoo_off"
     elif instrument.asset_class is not AssetClass.CRYPTO and keys is None:
         return "needs_key"
-    service = _service(keys, yahoo)
+    return _service(keys, yahoo)
+
+
+def state_of(instrument: Instrument, *, again: bool = False) -> MarketState | str:
+    """The state of *instrument*, or why there are no prices (a key of the sentences).
+
+    An answer of a source is kept for 15 minutes; *again* asks anew.
+    """
+    service = _source(instrument)
+    if isinstance(service, str):
+        return service
     if again:
         _look_at.clear(instrument.canonical_id, service)
     return _look_at(instrument.canonical_id, service)
+
+
+def closes_of(
+    instrument: Instrument, since: date, *, total_return: bool = False,
+) -> pd.Series | str:
+    """The closed daily closes of *instrument* back to *since*, or why there are none.
+    *total_return* gives them with the dividends."""
+    service = _source(instrument)
+    if isinstance(service, str):
+        return service
+    return _closes(instrument.canonical_id, since, total_return, service)
+
+
+def turkey_series() -> tuple[pd.Series, pd.Series, pd.Series] | str:
+    """The BIST 100, its return index and the price of one dollar in lira, or why there are
+    none. One call of the central bank serves the whole page."""
+    key = evds_key(os.environ)
+    if key is None:
+        return "needs_evds"
+    try:
+        oldest = min((each.day for each in PositionFile().load()), default=None)
+    except PositionFileError:  # Karnem says so
+        oldest = None
+    return _ask_turkey(oldest if oldest and oldest < today() - _TURKEY_DAYS else None, key)
+
+
+def clear_prices() -> None:
+    """Forget every answer of a source, also every failure."""
+    for remembered in (_look_at, _closes, _ask_turkey):
+        remembered.clear()
 
 
 @st.cache_resource(show_spinner=False)
@@ -149,7 +217,30 @@ def _look_at(canonical_id: str, _service: MarketDataService) -> MarketState | st
         state = market_state(candles, year=year)
     except Exception as error:  # the reader gets one sentence, the console the reason
         return _reason(error, canonical_id)
-    return "old" if (now.date() - state.day).days > _OLD_AFTER_DAYS else state
+    return "old" if is_old(state.day) else state
+
+
+@st.cache_data(ttl=15 * 60, show_spinner="Fiyatlar geliyor...")
+def _closes(
+    canonical_id: str, since: date, total_return: bool, _service: MarketDataService,
+) -> pd.Series | str:
+    instrument = instrument_from_canonical_id(canonical_id)
+    try:
+        candles = closed_candles(
+            _service, instrument, now=_now(), since=since, total_return=total_return,
+        )
+    except Exception as error:
+        return _reason(error, canonical_id)
+    return candles["close"] if len(candles) else "short"
+
+
+@st.cache_data(ttl=6 * 60 * 60, show_spinner="Fiyatlar geliyor...")
+def _ask_turkey(since: date | None, key: str):
+    """``turkey`` from *since*, or from 420 days ago without it, or why it failed."""
+    try:
+        return turkey(key, since or today() - _TURKEY_DAYS, today())
+    except Exception as error:
+        return _reason(error, "EVDS")
 
 
 def _now() -> datetime:
@@ -172,16 +263,12 @@ def _box(instrument: Instrument, name: str, *, removable: bool = False) -> None:
         st.markdown(f"**{name}**")
         found = state_of(instrument)
         if isinstance(found, str):
-            st.write(_NO_PRICE[found])
+            st.write(NO_PRICE[found])
         else:
             # The dollar sign is escaped: a pair of them would be set as mathematics.
             sign = "TL" if instrument.venue == "XIST" else r"\$"
             crypto = instrument.asset_class is AssetClass.CRYPTO
-            close_line, parts = _texts(found, sign, crypto=crypto)
-            st.write(close_line)
-            for column, (label, value, under) in zip(st.columns(len(parts)), parts):
-                column.metric(label, value)
-                column.caption(under)
+            _state_lines(*_texts(found, sign, crypto=crypto))
         if removable:
             st.button(
                 "Listeden çıkar", key=f"remove {instrument.canonical_id}",
@@ -189,9 +276,35 @@ def _box(instrument: Instrument, name: str, *, removable: bool = False) -> None:
             )
 
 
+def _bist_box() -> None:
+    with st.container(border=True):
+        st.markdown("**BIST 100**")
+        series = turkey_series()
+        if isinstance(series, str):
+            state = series
+        else:
+            try:
+                state = closes_state(series[0], year=252)
+            except Exception as error:  # too few closes, for one
+                state = _reason(error, "BIST 100")
+        if not isinstance(state, str) and is_old(state.day):
+            state = "old"
+        if isinstance(state, str):
+            st.write(_NO_BIST.get(state) or NO_PRICE[state])
+        else:
+            _state_lines(*_texts(state, "", crypto=False))
+
+
+def _state_lines(close_line: str, parts: list[tuple[str, str, str]]) -> None:
+    st.write(close_line)
+    for column, (label, value, under) in zip(st.columns(len(parts)), parts):
+        column.metric(label, value)
+        column.caption(under)
+
+
 def _add_form(*, broken: bool) -> None:
-    place = st.radio("Nerede?", list(_PLACES), horizontal=True, key="place")
-    market, example = _PLACES[place]
+    place = st.radio("Nerede?", list(PLACES), horizontal=True, key="place")
+    market, example = PLACES[place]
     typed = st.text_input("Kodu", placeholder=example, key="code")
     if st.button("Ekle", disabled=broken) and typed.strip():
         added, sentence = _add(market, typed)
@@ -224,17 +337,17 @@ def _add(market: str, typed: str) -> tuple[bool, str]:
     try:
         code = written_code(code)
         if market == "US" and alpaca_keys(os.environ) is None:
-            return False, _NOT_ADDED["needs_key"]
+            return False, NOT_ADDED["needs_key"]
         instrument = instrument_for(os.environ, market, code)
     except Exception as error:
-        return False, _NOT_ADDED[_reason(error, code)].format(code)
+        return False, NOT_ADDED[_reason(error, code)].format(code)
     store = WatchlistStore(str(WATCHLIST_PATH))
     try:
         if instrument.canonical_id in store.load():
             return False, f"{code} zaten listende."
         found = state_of(instrument, again=True)
         if isinstance(found, str):
-            return False, _NOT_ADDED[found].format(code)
+            return False, NOT_ADDED[found].format(code)
         WATCHLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
         store.add(instrument.canonical_id)
     except (WatchlistStoreError, OSError):
@@ -288,7 +401,7 @@ def _texts(
     ]
     close = Decimal(str(state.close))
     written = write_number(close, price_decimals(close, crypto=crypto))
-    return f"{_day(state.day)} kapanışı: {written} {sign}", parts
+    return f"{_day(state.day)} kapanışı: {written} {sign}".rstrip(), parts
 
 
 def price_decimals(price: Decimal, *, crypto: bool) -> int:
@@ -305,4 +418,4 @@ def _number(value: float, decimals: int) -> str:
 
 
 def _day(day: date) -> str:
-    return f"{day.day} {_MONTHS[day.month - 1]}"
+    return f"{day.day} {MONTHS[day.month - 1]}"
