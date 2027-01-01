@@ -588,6 +588,7 @@ trading-tool/
 │   │   ├── bist_lists.py         # the exchange's Excel lists and the central bank's table (#242)
 │   │   ├── us_history.py         # one-time fetch of the free US prices of Alpaca for the US test (#257)
 │   │   ├── us_events.py, us_events.csv   # what that source lacks or gives wrongly, with official pages (#256, #257)
+│   │   ├── evds.py               # daily series of the central bank for the panel: BIST 100 and dollar rate (#277)
 │   │   ├── smoke_test_twelve_data.py, smoke_test_yahoo_finance.py  # live checks
 │   │   └── providers/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
@@ -596,7 +597,7 @@ trading-tool/
 │   │       ├── alpaca.py         # AlpacaProvider (US stocks and NYSE Arca funds, daily, with alpaca_keys only)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
-│   ├── panel/                    # M11: position size, state of the market, portfolio and the Turkish page
+│   ├── panel/                    # M11: position size, state of the market, list, portfolio and the Turkish page
 │   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
 │   ├── stocks/                   # the daily stock strategies: one engine and signals; rules, data folder, judgement and command for BIST (DEC-8, M5) and for US stocks (DEC-11, M10); both ended; not used by the app
 │   ├── sentiment.py
