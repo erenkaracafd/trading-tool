@@ -218,8 +218,8 @@ def _open_risk_field(currency: str, risk: OpenRisk | None) -> str:
             st.caption("Karnendeki zararı kesme fiyatlarından hesapladım.")
             if risk.without_stop:
                 st.caption(
-                    f"{risk.without_stop} alışının zararı kesme fiyatı yok, onlar bu "
-                    "sayıya girmedi."
+                    f"{risk.without_stop} alışının zararı kesme fiyatı yok, bu sayıya "
+                    "girmedi."
                 )
     return typed.strip()
 

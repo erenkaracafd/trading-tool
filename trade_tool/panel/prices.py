@@ -4,7 +4,7 @@ which instrument a typed code is."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -13,8 +13,7 @@ from trade_tool.instruments import (
     AdjustmentPolicy, AssetClass, Instrument, MarketType, Timeframe,
 )
 from trade_tool.market_data.bootstrap import build_application_market_data_service
-from trade_tool.market_data.calendar import day_kind
-from trade_tool.market_data.provider import InstrumentNotFoundError
+from trade_tool.market_data.provider import InstrumentNotFoundError, InsufficientDataError
 from trade_tool.market_data.providers.alpaca import AlpacaProvider
 from trade_tool.market_data.service import MarketDataService
 
@@ -36,10 +35,12 @@ def evds_key(environ: Mapping[str, str]) -> str | None:
 
 def market_service(environ: Mapping[str, str], *, yahoo: bool) -> MarketDataService:
     """The service of the data layer. US stocks and funds need the keys of Alpaca;
-    stocks of Borsa Istanbul have a source only with *yahoo*."""
+    stocks of Borsa Istanbul have a source only with *yahoo*, which gives a young stock
+    the days that it has."""
     return build_application_market_data_service(
         alpaca_keys=alpaca_keys(environ),
         xist_equity_provider="YAHOO_FINANCE" if yahoo else None,
+        yahoo_short_history=yahoo,
     )
 
 
@@ -52,7 +53,8 @@ def closed_candles(
     Binance says that its last day runs, and Alpaca gives closed days only. Yahoo says
     nothing, so the day of Borsa Istanbul is left out until 18:30 there. With *since*,
     the candles reach back to that day where that is possible; *total_return* gives
-    prices with the dividends in them.
+    prices with the dividends in them. A history without a closed day raises
+    ``InsufficientDataError``.
     """
     crypto = instrument.asset_class is AssetClass.CRYPTO
     adjustment = AdjustmentPolicy.RAW if crypto else AdjustmentPolicy.SPLIT_ADJUSTED
@@ -65,28 +67,22 @@ def closed_candles(
     candles = result.candles if result.last_candle_complete else result.candles.iloc[:-1]
     there = now.astimezone(ISTANBUL)
     if (instrument.venue == "XIST" and there.time() < _BIST_DAY_OVER
-            and candles.index[-1].date() == there.date()):
+            and not candles.empty and candles.index[-1].date() == there.date()):
         candles = candles.iloc[:-1]
+    if candles.empty:  # its only day is still running
+        raise InsufficientDataError(f"no closed day of {instrument.symbol}")
     return candles
 
 
 def _limit(instrument: Instrument, since: date | None, now: datetime) -> int:
-    """How many daily candles are asked for: 400 of crypto and 300 otherwise, and more
-    for closes since an earlier day, at most 1,000 and 5,000.
-
-    Yahoo refuses more days than a stock has, so for Borsa Istanbul they are the days
-    on which the exchange was open, less 3% for days on which the stock was halted.
-    """
+    """How many daily candles are asked for: 400 of crypto and 300 otherwise, and for
+    closes since an earlier day the days since then, at most 1,000 and 5,000. A source
+    that has fewer gives those it has."""
     crypto = instrument.asset_class is AssetClass.CRYPTO
     usual, most = (400, 1000) if crypto else (300, 5000)
     if since is None:
         return usual
     days = (now.astimezone(ISTANBUL).date() - since).days + 1
-    if instrument.venue == "XIST":
-        open_days = sum(
-            day_kind("XIST", since + timedelta(step)) != "closed" for step in range(days)
-        )
-        days = open_days * 97 // 100
     return max(usual, min(days, most))
 
 

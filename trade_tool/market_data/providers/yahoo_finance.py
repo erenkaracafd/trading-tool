@@ -36,10 +36,15 @@ _CAPABILITIES = ProviderCapabilities(
 
 
 class YahooFinanceProvider:
-    """Read-only daily adapter; importing/constructing it performs no I/O."""
+    """Read-only daily adapter; importing/constructing it performs no I/O.
 
-    def __init__(self, *, ticker_factory=None):
+    Fewer candles than asked for are refused. With *short_history* the ones that there are
+    come back; none at all stays ``InstrumentNotFoundError``.
+    """
+
+    def __init__(self, *, ticker_factory=None, short_history: bool = False):
         self._ticker_factory = ticker_factory
+        self._short_history = short_history
 
     @property
     def provider_id(self) -> str:
@@ -90,7 +95,7 @@ class YahooFinanceProvider:
         raw = self._history(provider_instrument.provider_symbol, limit)
         received_at = datetime.now(timezone.utc)
         candles = _normalize(raw)
-        if len(candles) < limit:
+        if len(candles) < limit and not self._short_history:
             raise InsufficientDataError(f"Yahoo Finance returned {len(candles)} candles; {limit} required")
         candles = candles.tail(limit).copy()
         return MarketDataResult(

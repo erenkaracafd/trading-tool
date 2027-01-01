@@ -153,6 +153,26 @@ def test_empty_and_short(yf, n, error):
         fetch(adapter(Mock(return_value=SimpleNamespace(history=lambda **kw: frame(n)))))
 
 
+def short_history(n):
+    """The adapter with ``short_history`` over a source that has *n* candles."""
+    cls = importlib.import_module("trade_tool.market_data.providers.yahoo_finance").YahooFinanceProvider
+    factory = Mock(return_value=SimpleNamespace(history=lambda **kw: frame(n)))
+    return cls(ticker_factory=factory, short_history=True)
+
+
+@pytest.mark.parametrize("n, limit, given", [(2, 300, 2), (1, 300, 1), (4, 3, 3)])
+def test_short_history_gives_the_candles_that_there_are(yf, n, limit, given):
+    result = fetch(short_history(n), limit=limit)
+
+    assert len(result.candles) == given
+    assert result.last_candle_time == result.candles.index[-1].to_pydatetime()
+
+
+def test_short_history_without_a_candle_stays_not_found(yf):
+    with pytest.raises(InstrumentNotFoundError):
+        fetch(short_history(0), limit=300)
+
+
 @pytest.mark.parametrize("name, expected", [("YFRateLimitError", RateLimitError),
     ("YFPricesMissingError", InstrumentNotFoundError), ("YFTzMissingError", InstrumentNotFoundError),
     ("YFDataException", ProviderUnavailableError)])

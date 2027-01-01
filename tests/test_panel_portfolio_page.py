@@ -487,8 +487,8 @@ def test_deleting_asks_first(panel):
 @pytest.mark.parametrize("instrument, since, limit", [
     (THYAO, None, 300),
     (THYAO, date(2026, 6, 1), 300),  # never fewer than for the state of a market
-    (THYAO, date(2020, 1, 2), 1700),  # 1.753 days of the exchange, less 3%
-    (AAPL, date(2020, 1, 2), 2557),  # the days of the calendar
+    (THYAO, date(2020, 1, 2), 2557),  # the days since then, as in every market
+    (AAPL, date(2020, 1, 2), 2557),
     (AAPL, date(1990, 1, 1), 5000),
     (ETH, date(2020, 1, 2), 1000),
     (ETH, date(2026, 9, 1), 400),
@@ -507,8 +507,61 @@ def test_an_old_purchase_of_borsa_istanbul_reaches_back_to_it(panel):
 
     panel.run()
 
-    assert ("THYAO", 1700, AdjustmentPolicy.SPLIT_ADJUSTED) in panel.service.asked
+    assert ("THYAO", 2557, AdjustmentPolicy.SPLIT_ADJUSTED) in panel.service.asked
     assert panel.bank.calls == [(date(2020, 1, 17), date(2027, 1, 1))]
+
+
+def test_an_old_purchase_has_its_value_after_the_calendar_of_the_exchange_ends(
+    panel, monkeypatch,
+):
+    monkeypatch.setattr(
+        "trade_tool.panel.market_section._now",
+        lambda: datetime(2028, 2, 1, 12, tzinfo=timezone.utc),
+    )
+    panel.service.answers["THYAO"] = candles({"2024-03-15": 300, "2028-01-31": 450})
+    keep(THYAO, "100", "300", date(2024, 3, 15))
+
+    app = panel.run()
+
+    assert metric(app, "Değeri (TL)") == ["45.000,00 TL"]
+
+
+def test_a_young_stock_bought_on_its_second_day_has_all_its_figures(panel):
+    days = pd.date_range(end="2026-12-31", periods=30, freq="D")
+    closes = [10] * 28 + [9, 12]
+    panel.service.answers["THYAO"] = candles(
+        {str(day.date()): close for day, close in zip(days, closes)})
+    keep(THYAO, "100", "10", days[1].date())
+
+    app = panel.run()
+
+    assert metric(app, "Değeri (TL)") == ["1.200,00 TL"]
+    assert metric(app, "Kazanç (TL)") == ["%20,0", "%20,0"]  # of all and of this one
+    assert metric(app, "En büyük düşüş") == ["%10,0", "%10,0"]
+
+
+def only_a_running_day(service, symbol):
+    """*service* has one candle of *symbol*, and says that its day still runs."""
+    usual = service.fetch_ohlcv
+
+    def fetch_ohlcv(instrument, timeframe, limit, adjustment):
+        answer = usual(instrument, timeframe, limit, adjustment)
+        if instrument.symbol == symbol:
+            answer = SimpleNamespace(
+                candles=answer.candles.iloc[-1:], last_candle_complete=False)
+        return answer
+
+    service.fetch_ohlcv = fetch_ohlcv
+
+
+def test_a_coin_with_only_a_running_day_is_bought_and_says_why_it_has_no_value(panel):
+    only_a_running_day(panel.service, "ETH")
+    app = panel.run()
+
+    buy(app, "Kripto", "ETH")
+
+    assert [one.instrument for one in PositionFile().load()] == [ETH]
+    assert "ETH: Fiyat geçmişi çok kısa." in captions(app)
 
 
 def test_typing_asks_no_source_again(panel):
@@ -573,7 +626,7 @@ def test_the_open_risk_is_that_of_karnem_in_the_chosen_money(panel):
     assert risk(app) == "6.000,00"
     assert total_risk(app) == ["6.498,00 TL (%6,5)"]
     assert "Karnendeki zararı kesme fiyatlarından hesapladım." in captions(app)
-    assert "1 alışının zararı kesme fiyatı yok, onlar bu sayıya girmedi." in captions(app)
+    assert "1 alışının zararı kesme fiyatı yok, bu sayıya girmedi." in captions(app)
 
     app.radio(key="currency").set_value("Dolar").run()
     assert risk(app) == "120,00"
