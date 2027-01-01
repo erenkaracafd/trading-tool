@@ -19,7 +19,7 @@ from trade_tool.market_data.provider import (
     InstrumentNotFoundError,
     NetworkError,
 )
-from trade_tool.panel.market_state import market_state
+from trade_tool.panel.market_state import closes_state, market_state
 from trade_tool.panel.prices import closed_candles, market_service
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,6 +117,51 @@ def test_of_equal_peaks_the_latest_counts():
     closes[-100] = closes[-30] = 150
 
     assert market_state(candles(closes), year=252).peak_day == END - timedelta(days=29)
+
+
+# -- closes only (#277) ------------------------------------------------------------
+
+
+def by_day(closes) -> pd.Series:
+    """Made-up closes by day as ``turkey`` gives them (its days are dates), ending on END."""
+    days = [END - timedelta(days=ago) for ago in range(len(closes) - 1, -1, -1)]
+    return pd.Series(closes, index=days, dtype=float)
+
+
+def test_with_closes_only_the_movement_is_the_average_daily_change():
+    closes = [100.0]
+    for number in range(299):
+        closes.append(closes[-1] * (1.01 if number % 2 == 0 else 0.99))
+    series = by_day(closes + [closes[-1] * 1.05])
+    before = series.copy()
+
+    state = closes_state(series, year=252)
+
+    assert state.volatility_pct == pytest.approx((13 * 1 + 5) / 14)
+    assert (state.volatility, state.volatility_measure) == ("restless", "daily_change")
+    assert state.day == END
+    pd.testing.assert_series_equal(series, before)
+
+
+def test_with_closes_only_the_rest_is_as_with_candles():
+    of_candles = market_state(FALLING, year=252)
+    of_closes = closes_state(FALLING["close"], year=252)
+
+    for name in ("day", "close", "distance_pct", "rising", "peak_day", "fall_pct"):
+        assert getattr(of_closes, name) == getattr(of_candles, name), name
+    assert of_candles.volatility_measure == "atr"
+
+
+@pytest.mark.parametrize("days, pct, word", [
+    (14, None, None),  # 13 changes: no average of 14 yet
+    (15, 0, None),
+    (139, 0, None),  # 125 averages, half a year of them are 126
+    (140, 0, "normal"),
+])
+def test_with_closes_only_a_short_history_has_no_word(days, pct, word):
+    state = closes_state(by_day([100] * days), year=252)
+
+    assert (state.volatility_pct, state.volatility) == (pct, word)
 
 
 # -- the prices --------------------------------------------------------------------
