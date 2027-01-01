@@ -24,6 +24,7 @@ from trade_tool.panel.prices import closed_candles, market_service
 
 ROOT = Path(__file__).resolve().parents[1]
 END = date(2026, 12, 31)
+NOW = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)  # "today" of the page
 BTC = Instrument.crypto(
     venue="BINANCE", symbol="BTC", base_currency="BTC", quote_currency="USDT",
     market_type=MarketType.SPOT,
@@ -192,7 +193,7 @@ def test_the_unfinished_day_of_crypto_is_left_out():
     service = build_application_market_data_service(
         ccxt_fetcher=SimpleNamespace(fetch_ohlcv=fetch_ohlcv))
 
-    closed = closed_candles(service, BTC)
+    closed = closed_candles(service, BTC, now=datetime.now(timezone.utc))
 
     assert list(closed["close"]) == [100, 101]
     assert asked == [("BTC/USDT", "1d", 400)]
@@ -201,7 +202,9 @@ def test_the_unfinished_day_of_crypto_is_left_out():
 def test_spy_is_asked_for_300_split_adjusted_days():
     service = FakeService(SPY=FALLING)
 
-    assert len(closed_candles(service, SPY)) == len(FALLING)
+    closed = closed_candles(service, SPY, now=datetime.now(timezone.utc))
+
+    assert len(closed) == len(FALLING)
     assert service.asked == [(SPY, Timeframe("1d"), 300, AdjustmentPolicy.SPLIT_ADJUSTED)]
 
 
@@ -212,7 +215,7 @@ def test_spy_is_asked_for_300_split_adjusted_days():
     ({}, False),
 ], ids=["both", "one", "one-blank", "none"])
 def test_spy_is_served_only_with_both_keys(environ, served):
-    service = market_service(environ)
+    service = market_service(environ, yahoo=False)
 
     assert service.resolve_provider_instrument(BTC).provider == "CCXT_BINANCE"
     if served:
@@ -231,20 +234,24 @@ def show(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APCA_API_KEY_ID", "made-up-id")
     monkeypatch.setenv("APCA_API_SECRET_KEY", "made-up-secret")
+    monkeypatch.setattr("trade_tool.panel.market_section._now", lambda: NOW)
     st.cache_data.clear()
+    st.cache_resource.clear()  # the page keeps one service
 
     def run(**answers):
         service = FakeService(**answers)
-        monkeypatch.setattr("trade_tool.panel.page.market_service", lambda environ: service)
+        monkeypatch.setattr(
+            "trade_tool.panel.market_section.market_service", lambda environ, *, yahoo: service)
         return AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run(), service
 
     yield run
     st.cache_data.clear()
+    st.cache_resource.clear()
 
 
 def type_a_purchase(app):
-    for field, text in zip(app.text_input, ("100.000", "50", "47")):
-        field.set_value(text)
+    for key, text in (("capital", "100.000"), ("entry", "50"), ("stop", "47")):
+        app.text_input(key=key).set_value(text)
     app.run()
 
 
@@ -308,5 +315,5 @@ def test_a_failed_market_is_asked_again_only_with_the_button(show):
     type_a_purchase(app)  # typing runs the page again
     assert len(service.asked) == 2
 
-    app.button[0].click().run()
+    next(button for button in app.button if button.label == "Fiyatları yenile").click().run()
     assert len(service.asked) == 4
