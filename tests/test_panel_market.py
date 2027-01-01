@@ -1,0 +1,267 @@
+"""The state of the market on the panel (issue #270). No test reaches the network."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+from trade_tool.instruments import AdjustmentPolicy, Instrument, MarketType, Timeframe
+from trade_tool.market_data.bootstrap import build_application_market_data_service
+from trade_tool.market_data.provider import (
+    AuthenticationError,
+    InstrumentNotFoundError,
+    NetworkError,
+)
+from trade_tool.panel.market_state import market_state
+from trade_tool.panel.prices import closed_candles, market_service
+
+ROOT = Path(__file__).resolve().parents[1]
+END = date(2026, 12, 31)
+BTC = Instrument.crypto(
+    venue="BINANCE", symbol="BTC", base_currency="BTC", quote_currency="USDT",
+    market_type=MarketType.SPOT,
+)
+SPY = Instrument.etf(venue="ARCX", symbol="SPY")
+NOT_NOW = 'Fiyat şu an alınamadı. Biraz sonra "Fiyatları yenile" düğmesine bas.'
+
+
+def candles(closes, spread=1.0, end: date = END) -> pd.DataFrame:
+    """Made-up daily candles, the last one on *end*, high and low *spread* around the close."""
+    closes = np.asarray(closes, dtype=float)
+    spread = np.broadcast_to(spread, closes.shape)
+    return pd.DataFrame(
+        {"open": closes, "high": closes + spread, "low": closes - spread,
+         "close": closes, "volume": 1.0},
+        index=pd.date_range(end=end, periods=len(closes), freq="D", tz="UTC"),
+    )
+
+
+RISING = candles([100] * 300 + [120])
+FALLING = candles(range(500, 200, -1))  # 500 down to 201
+
+
+# -- the words ---------------------------------------------------------------------
+
+
+def test_a_jump_above_a_quiet_history():
+    frame = candles([100] * 300 + [120])
+    before = frame.copy()
+
+    state = market_state(frame, year=365)
+
+    assert (state.day, state.close, state.rising) == (END, 120, True)
+    assert state.distance_pct == pytest.approx(19.880, abs=0.0005)
+    assert state.volatility_pct == pytest.approx(2.798, abs=0.0005)
+    assert state.volatility == "restless"
+    assert (state.peak_day, state.fall_pct) == (END, 0)
+    pd.testing.assert_frame_equal(frame, before)
+
+
+def test_a_falling_market():
+    state = market_state(FALLING, year=252)
+
+    assert state.rising is False
+    assert state.distance_pct == pytest.approx(-33.11, abs=0.005)
+    assert state.peak_day == date(2026, 3, 7)
+    assert state.fall_pct == pytest.approx(-59.8)
+
+
+@pytest.mark.parametrize("days, rising", [(199, None), (200, True)])
+def test_the_direction_needs_200_closes(days, rising):
+    state = market_state(candles(range(1, days + 1)), year=252)
+
+    assert state.rising is rising
+    assert (state.distance_pct is None) is (rising is None)
+
+
+@pytest.mark.parametrize("spreads, word", [
+    ([5] * 280 + [0.5] * 20, "calm"),
+    ([1] * 150 + [3] * 80 + [2] * 70, "normal"),  # back down, between quiet and wild
+    ([1] * 300, "normal"),  # all equal: neither below nor above
+    ([1] * 280 + [5] * 20, "restless"),
+], ids=["calm", "in-between", "all-equal", "restless"])
+def test_the_movement_word_compares_the_last_value_with_its_own_year(spreads, word):
+    state = market_state(candles([100] * len(spreads), spread=spreads), year=252)
+
+    assert state.volatility == word
+
+
+@pytest.mark.parametrize("days, year, word", [
+    (125, 252, None), (126, 252, "normal"), (182, 365, None), (183, 365, "normal"),
+])
+def test_the_movement_word_needs_half_a_year_of_values(days, year, word):
+    assert market_state(candles([100] * days), year=year).volatility == word
+
+
+@pytest.mark.parametrize("days_ago, peak", [(364, 200), (365, 150)],
+                         ids=["52-weeks-ago-counts", "a-day-older-does-not"])
+def test_only_the_peak_of_the_last_52_weeks_counts(days_ago, peak):
+    closes = [100] * 400
+    closes[-1 - days_ago] = 200
+    closes[-50] = 150
+
+    state = market_state(candles(closes), year=365)
+
+    assert state.fall_pct == pytest.approx((100 / peak - 1) * 100)
+
+
+def test_of_equal_peaks_the_latest_counts():
+    closes = [100] * 300
+    closes[-100] = closes[-30] = 150
+
+    assert market_state(candles(closes), year=252).peak_day == END - timedelta(days=29)
+
+
+# -- the prices --------------------------------------------------------------------
+
+
+class FakeService:
+    """Stands in for the data layer: candles or an error for each symbol."""
+
+    def __init__(self, **answers):
+        self.answers = answers
+        self.asked = []
+
+    def fetch_ohlcv(self, instrument, timeframe, limit, adjustment):
+        self.asked.append((instrument, timeframe, limit, adjustment))
+        answer = self.answers[instrument.symbol]
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(candles=answer, last_candle_complete=True)
+
+
+def test_the_unfinished_day_of_crypto_is_left_out():
+    asked = []
+
+    def fetch_ohlcv(symbol, timeframe, limit):
+        asked.append((symbol, timeframe, limit))
+        return candles([100, 101, 102], end=datetime.now(timezone.utc).date())
+
+    service = build_application_market_data_service(
+        ccxt_fetcher=SimpleNamespace(fetch_ohlcv=fetch_ohlcv))
+
+    closed = closed_candles(service, BTC)
+
+    assert list(closed["close"]) == [100, 101]
+    assert asked == [("BTC/USDT", "1d", 400)]
+
+
+def test_spy_is_asked_for_300_split_adjusted_days():
+    service = FakeService(SPY=FALLING)
+
+    assert len(closed_candles(service, SPY)) == len(FALLING)
+    assert service.asked == [(SPY, Timeframe("1d"), 300, AdjustmentPolicy.SPLIT_ADJUSTED)]
+
+
+@pytest.mark.parametrize("environ, served", [
+    ({"APCA_API_KEY_ID": "id", "APCA_API_SECRET_KEY": "secret"}, True),
+    ({"APCA_API_KEY_ID": "id"}, False),
+    ({"APCA_API_KEY_ID": "id", "APCA_API_SECRET_KEY": "  "}, False),
+    ({}, False),
+], ids=["both", "one", "one-blank", "none"])
+def test_spy_is_served_only_with_both_keys(environ, served):
+    service = market_service(environ)
+
+    assert service.resolve_provider_instrument(BTC).provider == "CCXT_BINANCE"
+    if served:
+        assert service.resolve_provider_instrument(SPY).provider == "ALPACA"
+    else:
+        with pytest.raises(InstrumentNotFoundError):
+            service.resolve_provider_instrument(SPY)
+
+
+# -- the page ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def show(tmp_path, monkeypatch):
+    """Run the page with made-up prices; gives the page and the stand-in service."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APCA_API_KEY_ID", "made-up-id")
+    monkeypatch.setenv("APCA_API_SECRET_KEY", "made-up-secret")
+    st.cache_data.clear()
+
+    def run(**answers):
+        service = FakeService(**answers)
+        monkeypatch.setattr("trade_tool.panel.page.market_service", lambda environ: service)
+        return AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run(), service
+
+    yield run
+    st.cache_data.clear()
+
+
+def type_a_purchase(app):
+    for field, text in zip(app.text_input, ("100.000", "50", "47")):
+        field.set_value(text)
+    app.run()
+
+
+def test_the_page_shows_the_state_of_both_markets(show):
+    app, _ = show(BTC=RISING, SPY=FALLING)
+
+    assert [(metric.label, metric.value) for metric in app.metric] == [
+        ("Yön", "Yükselişte"), ("Hareket", "Oynak"), ("Zirveden uzaklık", "Zirvede"),
+        ("Yön", "Düşüşte"), ("Hareket", "Oynak"), ("Zirveden uzaklık", "%59,8 aşağıda"),
+    ]
+    assert [caption.value for caption in app.caption][:6] == [
+        "200 günlük ortalamasının %19,9 üstünde",
+        "Günde ortalama %2,8 oynuyor",
+        "Son bir yılın zirvesi: 31 Aralık",
+        "200 günlük ortalamasının %33,1 altında",
+        "Günde ortalama %1,0 oynuyor",
+        "Son bir yılın zirvesi: 7 Mart",
+    ]
+    written = [element.value for element in app.markdown]
+    assert r"31 Aralık kapanışı: 120,00 \$" in written
+    assert r"31 Aralık kapanışı: 201,00 \$" in written
+
+
+def test_a_short_history_says_that_it_does_not_know(show):
+    app, _ = show(BTC=candles([100] * 50), SPY=FALLING)
+
+    assert [metric.value for metric in app.metric][:2] == ["Belli değil", "Belli değil"]
+    assert [caption.value for caption in app.caption][:2] == ["Yeterli geçmiş fiyat yok"] * 2
+
+
+@pytest.mark.parametrize("spy, keys, message", [
+    (FALLING, False, "Fiyat için ücretsiz Alpaca anahtarı gerekiyor."),
+    (AuthenticationError("refused"), True, "Alpaca anahtarı kabul edilmedi."),
+    (NetworkError("no connection"), True, NOT_NOW),
+    (KeyError("close"), True, NOT_NOW),
+], ids=["no-keys", "refused", "no-connection", "an-error-of-another-kind"])
+def test_a_market_without_prices_says_why(show, monkeypatch, spy, keys, message):
+    if not keys:
+        monkeypatch.delenv("APCA_API_SECRET_KEY")
+
+    app, service = show(BTC=RISING, SPY=spy)
+
+    assert [element.value for element in app.markdown].count(message) == 1
+    assert len(app.exception) == 0
+    assert len(app.metric) == 3  # Bitcoin is not stopped by it
+    assert [asked[0].symbol for asked in service.asked] == (["BTC", "SPY"] if keys else ["BTC"])
+
+
+def test_the_calculator_works_when_every_price_fails(show):
+    app, _ = show(BTC=NetworkError("down"), SPY=NetworkError("down"))
+
+    type_a_purchase(app)
+
+    assert app.metric[0].value == "166"
+    assert len(app.exception) == 0
+
+
+def test_a_failed_market_is_asked_again_only_with_the_button(show):
+    app, service = show(BTC=NetworkError("down"), SPY=NetworkError("down"))
+
+    type_a_purchase(app)  # typing runs the page again
+    assert len(service.asked) == 2
+
+    app.button[0].click().run()
+    assert len(service.asked) == 4
