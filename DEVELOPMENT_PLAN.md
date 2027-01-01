@@ -189,11 +189,11 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 43 | M10-4 | Judgement, command and official rounds of U1 to U4 ([#260](https://github.com/erenkaracafd/trading-tool/issues/260)) | M | high | M10-2, M10-3 | Done ([PR #263](https://github.com/erenkaracafd/trading-tool/pull/263)); round 1 EXAM for U4, the exam RETIRE ([evidence](docs/US_STRATEGY_TEST.md)) |
 | 44 | M10-5 | US paper trading | M | high | A US version with KEEP | Dropped: no version passed |
 | 45 | M11-1 | Checkpoint of automatic trading ([page](docs/AUTO_TRADING_CHECKPOINT.md)) | S | low | DEC-17 | Done |
-| 46 | M11-2 | US stocks and SPY from Alpaca ([#266](https://github.com/erenkaracafd/trading-tool/issues/266)) | M | medium | M10-3 | In work |
-| 47 | M11-3 | The page with the position size ([#267](https://github.com/erenkaracafd/trading-tool/issues/267)) | M | medium | DEC-17 | In work |
-| 48 | M11-4 | State of the market and watchlist | M | medium | M11-2, M11-3 | Outline |
+| 46 | M11-2 | US stocks and SPY from Alpaca ([#266](https://github.com/erenkaracafd/trading-tool/issues/266)) | M | medium | M10-3 | Done ([PR #269](https://github.com/erenkaracafd/trading-tool/pull/269)) |
+| 47 | M11-3 | The page with the position size ([#267](https://github.com/erenkaracafd/trading-tool/issues/267)) | M | medium | DEC-17 | Done ([PR #271](https://github.com/erenkaracafd/trading-tool/pull/271)) |
+| 48 | M11-4 | State of the market and watchlist ([#270](https://github.com/erenkaracafd/trading-tool/issues/270), [#273](https://github.com/erenkaracafd/trading-tool/issues/273)) | M | medium | M11-2, M11-3 | In work; Bitcoin and SPY are done ([PR #275](https://github.com/erenkaracafd/trading-tool/pull/275)) |
 | 49 | M11-5 | BIST 100 and dollar rate from the central bank | S | medium | M11-3, a free key | Outline |
-| 50 | M11-6 | Portfolio beside the indices | M | medium | M11-4, M11-5 | Outline |
+| 50 | M11-6 | Portfolio beside the indices ([#272](https://github.com/erenkaracafd/trading-tool/issues/272)) | M | medium | M11-4, M11-5 | In work; the file and the calculation are done ([PR #274](https://github.com/erenkaracafd/trading-tool/pull/274)) |
 | 51 | M11-7 | Daily message to the phone | S | medium | M11-6, a bot of the maintainer | Outline |
 | 52 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
 | 53 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
@@ -1395,11 +1395,11 @@ is served on this computer only. The dashboard of the crypto strategy stays behi
 | ID | Issue | Content |
 |----|-------|---------|
 | M11-1 | Checkpoint of automatic trading | Done: [the page](docs/AUTO_TRADING_CHECKPOINT.md), the git tag and a tested copy of data and results |
-| M11-2 | US stocks and SPY from Alpaca | [#266](https://github.com/erenkaracafd/trading-tool/issues/266). A provider for the free plan that the US test already uses, daily candles only |
-| M11-3 | The page with the position size | [#267](https://github.com/erenkaracafd/trading-tool/issues/267). Plain page in Turkish, exact quantity from capital, prices and risk share |
-| M11-4 | State of the market | Direction, volatility and fall from the peak for Bitcoin, SPY and a watchlist of the panel; 2 x ATR as a reference in the position size |
+| M11-2 | US stocks and SPY from Alpaca | Done ([#266](https://github.com/erenkaracafd/trading-tool/issues/266)). A provider for the free plan that the US test already uses, daily candles only |
+| M11-3 | The page with the position size | Done ([#267](https://github.com/erenkaracafd/trading-tool/issues/267)). Plain page in Turkish, exact quantity from capital, prices and risk share |
+| M11-4 | State of the market | [#270](https://github.com/erenkaracafd/trading-tool/issues/270), done: direction, volatility and fall from the peak for Bitcoin and SPY. [#273](https://github.com/erenkaracafd/trading-tool/issues/273): a watchlist of the panel, and its last price and 2 x ATR as a reference in the position size |
 | M11-5 | BIST 100 and dollar rate | From the central bank: price and return index of the BIST 100 (needs a free key of the maintainer) and the dollar rate |
-| M11-6 | Portfolio | Positions entered by hand, kept in a file that git ignores; gain in local money and in dollars, largest fall, the same money in SPY and in the BIST 100 |
+| M11-6 | Portfolio | [#272](https://github.com/erenkaracafd/trading-tool/issues/272), done: positions entered by hand, kept in a file that git ignores, and the calculation: gain in local money, lira and dollars, largest fall, the same money in SPY and in the BIST 100. The page comes after M11-5 |
 | M11-7 | Daily message | The summary of the panel by a Telegram bot of the maintainer, once a day |
 
 Prices of stocks of Borsa Istanbul come from Yahoo Finance only when the maintainer turns that on,

@@ -18,7 +18,8 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 
 ## Layout
 
-- `app.py`: single entry point; CLI under `python`, web dashboard under `streamlit run`.
+- `app.py`: entry point of the strategy app; CLI under `python`, web dashboard under `streamlit run`.
+- `panel.py`, started by `panel.cmd`: the panel for daily use (M11, DEC-17), a page of its own in Turkish, on this computer only.
 - `trade_tool/`: the package.
   - `cli.py`, `streamlit_app.py`: terminal mode (flags, unattended loop) and the dashboard.
   - `config.py`: strategy defaults, crypto watchlist, timeframes, `trades.json` path.
@@ -32,6 +33,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `instruments.py`, `watchlists.py`: canonical instrument IDs (e.g. `EQUITY:XIST:THYAO`) and saved watchlists.
   - `reporting.py`, `display.py`: end-of-day report/export, Phase 1 scorecard and console output.
   - `ai/`: Phase 3A (schemas, provider contract, mock, shadow service, audit store, observer of the scan loop); only the command line imports it, for `--ai-mode shadow`.
+  - `panel/`: the panel: position size and Turkish numbers (`Decimal`), state of the market, prices, positions entered by hand (`storage/panel/`, gitignored) and the calculation of the portfolio, and the page. It shows and calculates, never says buy or sell, and imports no execution code.
   - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
   - `stocks/`: the daily stock strategies; nothing in the app uses them. BIST (DEC-8, DEC-16): engine with its own account in TRY or US dollars, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds; retired for good on 2026-12-27. US stocks (DEC-11): the rules U1 to U6 and `US_TERMS` for the same engine, the build of the data (`us_prepare.py`), the judgement (`us_report.py`) and the command (`us.py`); retired for good on 2026-12-30. A new version never runs on real prices before its own issue.
 - `tests/`: flat pytest suite with `conftest.py`.
@@ -42,6 +44,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## Commands (PowerShell, repo root; POSIX venv: `.venv/bin/python`)
 
 - Setup: `py -3.13 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-yahoo.txt -r requirements-bist.txt`.
+- Panel: double click on `panel.cmd`, or `.venv\Scripts\python.exe -m streamlit run panel.py --server.address 127.0.0.1`.
 - Dashboard: `.venv\Scripts\python.exe -m streamlit run app.py`. In its multi-market section, "Stock prices from" chooses Yahoo Finance to analyse BIST (XIST) stocks without a key.
 - CLI one-shot scan: `.venv\Scripts\python.exe app.py`. Flags include `--loop` (poll every 60 s), `--report`, `--risk-status`, `--no-sentiment`, `--symbols`, `--timeframe`, `--risk-*`, `--equity-*`, `--unified-daily-scan`; see `--help`. `--equity-provider yahoo` lets `--equity-analyze`, `--equity-watchlist-scan` and `--unified-daily-scan` analyse BIST (XIST) stocks without a key. `--ai-mode shadow` asks the offline mock about each cycle with an entry signal and records the answer; trades are not affected.
 - `app.py --reset` wipes the paper portfolio and trade history in `trades.json` (destructive). It copies the ledger to `trades.<UTC time>.archive.json` first.
@@ -63,7 +66,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
 ## Secrets and environment
 
 - `TWELVE_DATA_API_KEY`: needed for the app's equity features, except BIST analysis with Yahoo Finance, chosen on the command line (`--equity-provider yahoo`) or on the dashboard; Yahoo is selected only explicitly (by one of these, the check of the stored BIST candles or its smoke test). `CRYPTOPANIC_API_TOKEN`: optional news headlines.
-- `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY`: only for the fetch of the US prices. They belong to a paper-only account that holds no money and go to `https://data.alpaca.markets` only; no address that takes orders is ever called.
+- `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY`: for the fetch of the US prices and, in the panel, for SPY and US stocks (passed to the factory as `alpaca_keys`; the factory reads no environment). They belong to a paper-only account that holds no money and go to `https://data.alpaca.markets` only; no address that takes orders is ever called.
 - `TRADE_TOOL_STATE_DIR` (optional, not a secret): the folder of a paper run, where the CLI and the dashboard keep `trades.json`, its lock file and `decision_audit.jsonl`. The folder has to exist, the app does not create it; not set or empty, these stay where they were before.
 - Code reads process environment variables only; nothing loads `.env`. Never commit secrets (`.env`, `.streamlit/secrets.toml` are gitignored).
 
