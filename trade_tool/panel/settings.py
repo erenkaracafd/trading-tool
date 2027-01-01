@@ -1,4 +1,5 @@
-"""The settings of the panel: whether Borsa Istanbul is asked of Yahoo Finance (DEC-17)."""
+"""The settings of the panel: whether Borsa Istanbul is asked of Yahoo Finance (DEC-17).
+Also where the maintainer's own list is kept, for the page and the daily message."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from pathlib import Path
 from trade_tool.panel.positions import _replace
 
 DEFAULT_PATH = Path("storage") / "panel" / "settings.json"
+WATCHLIST_PATH = Path("storage") / "panel" / "watchlist.json"
 _VERSION = 1
 
 

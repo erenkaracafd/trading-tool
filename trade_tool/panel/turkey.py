@@ -13,6 +13,8 @@ from trade_tool.market_data.evds import daily_series
 
 # The BIST 100, its return index with dividends and the price of one US dollar in lira.
 _CODES = ("TP.MK.F.BILESIK", "TP.MK.G.BILESIK", "TP.DK.USD.A.YTL")
+# The panel asks from so long ago, or from an older purchase.
+ASKED_BACK = timedelta(days=420)
 _MARGIN = timedelta(days=15)  # asked for on both sides of the range, for the dollar rate
 
 

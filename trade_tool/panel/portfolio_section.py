@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
@@ -21,13 +21,14 @@ import streamlit as st
 from trade_tool.instruments import AssetClass, Instrument, instrument_from_canonical_id
 from trade_tool.market_data.provider import InstrumentNotFoundError
 from trade_tool.panel.market_section import (
-    MONTHS, NO_PRICE, NOT_ADDED, PLACES, SPY, closes_of, is_old, price_decimals, state_of,
-    today, turkey_series,
+    NO_PRICE, NOT_ADDED, PLACES, closes_of, is_old, price_decimals, state_of, today,
+    turkey_series,
 )
 from trade_tool.panel.portfolio import PortfolioFigures, PositionFigures, calculate_portfolio
 from trade_tool.panel.positions import Position, PositionFile, PositionFileError
-from trade_tool.panel.prices import alpaca_keys, instrument_for, written_code
+from trade_tool.panel.prices import SPY, alpaca_keys, instrument_for, written_code
 from trade_tool.panel.turkish_numbers import read_number, write_number
+from trade_tool.panel.words import day_in_words, percent, rounded
 
 _LOG = logging.getLogger(__name__)
 
@@ -233,14 +234,14 @@ def _title(position: Position, instrument: Instrument) -> None:
 def _gains(figures, fall: float | None = None, *, with_fall: bool = True) -> None:
     """The gain in lira and in dollars, with the amount under it, and the largest fall."""
     columns = st.columns(3 if with_fall else 2)
-    for column, label, percent, value, cost, sign in (
+    for column, label, gain, value, cost, sign in (
         (columns[0], "Kazanç (TL)", figures.gain_pct_try, figures.value_try, figures.cost_try,
          "TL"),
         (columns[1], "Kazanç (dolar)", figures.gain_pct_usd, figures.value_usd,
          figures.cost_usd, r"\$"),
     ):
-        column.metric(label, _UNKNOWN if percent is None else _percent(percent))
-        if percent is not None:
+        column.metric(label, _UNKNOWN if gain is None else percent(gain))
+        if gain is not None:
             column.caption(f"{_amount(value - cost)} {sign}")
     if with_fall:
         columns[2].metric(
@@ -249,7 +250,7 @@ def _gains(figures, fall: float | None = None, *, with_fall: bool = True) -> Non
 
 def _compared(gains: dict[str, float | None]) -> str:
     """What the same money would have brought in each index."""
-    told = {name: _rounded(gain, 1) for name, gain in gains.items() if gain is not None}
+    told = {name: rounded(gain, 1) for name, gain in gains.items() if gain is not None}
     sentences = []
     if told:
         verbs = ["kaybederdin" if gain < 0 else "kazanırdın" for gain in told.values()]
@@ -275,7 +276,7 @@ def _compared(gains: dict[str, float | None]) -> str:
 def _long_day(day: date) -> str:
     """``1 Haziran``, with the year when it is not this one."""
     year = "" if day.year == today().year else f" {day.year}"
-    return f"{day.day} {MONTHS[day.month - 1]}{year}"
+    return f"{day_in_words(day)}{year}"
 
 
 def _on(day: date) -> str:
@@ -306,22 +307,12 @@ def _plain(amount: Decimal) -> str:
     return written.rstrip("0").rstrip(",") if "," in written else written
 
 
-def _rounded(value: float, decimals: int) -> Decimal:
-    step = Decimal(1).scaleb(-decimals)
-    return Decimal(str(value)).quantize(step, rounding=ROUND_HALF_UP) + 0  # no "-0"
-
-
 def _amount(value: float, decimals: int = 2) -> str:
-    return write_number(_rounded(value, decimals), decimals)
+    return write_number(rounded(value, decimals), decimals)
 
 
 def _money(amount: float | None, sign: str) -> str:
     return _UNKNOWN if amount is None else f"{_amount(amount)} {sign}"
-
-
-def _percent(value: float) -> str:
-    rounded = _rounded(value, 1)
-    return f"{'-' if rounded < 0 else ''}%{write_number(abs(rounded), 1)}"
 
 
 # -- entering and changing ---------------------------------------------------------

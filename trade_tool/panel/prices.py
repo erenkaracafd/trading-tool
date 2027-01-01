@@ -19,6 +19,16 @@ from trade_tool.market_data.service import MarketDataService
 
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 _BIST_DAY_OVER = time(18, 30)
+# The two markets that the panel always shows.
+BITCOIN = "CRYPTO:BINANCE:SPOT:BTC-USDT"
+SPY = "ETF:ARCX:SPY"
+# A last closed day further back than this is no price: it may not trade any more.
+_OLD_AFTER_DAYS = 14
+
+
+def is_too_old(day: date, now: datetime) -> bool:
+    """Whether a last close of *day* is too far back to be a price at *now*."""
+    return (now.date() - day).days > _OLD_AFTER_DAYS
 
 
 def alpaca_keys(environ: Mapping[str, str]) -> tuple[str, str] | None:

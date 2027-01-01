@@ -1,0 +1,31 @@
+"""What the page and the daily message of the panel both say. The words are Turkish."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+from trade_tool.panel.turkish_numbers import write_number
+
+MONTHS = (
+    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
+    "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
+)
+MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
+BITCOIN_NAME, SPY_NAME, BIST_NAME = "Bitcoin", "ABD borsası (SPY)", "BIST 100"
+
+
+def day_in_words(day: date) -> str:
+    """``15 Aralık``."""
+    return f"{day.day} {MONTHS[day.month - 1]}"
+
+
+def rounded(value: float, decimals: int) -> Decimal:
+    step = Decimal(1).scaleb(-decimals)
+    return Decimal(str(value)).quantize(step, rounding=ROUND_HALF_UP) + 0  # no "-0"
+
+
+def percent(value: float) -> str:
+    """``%5,0`` and ``-%5,0``: one decimal."""
+    figure = rounded(value, 1)
+    return f"{'-' if figure < 0 else ''}%{write_number(abs(figure), 1)}"
