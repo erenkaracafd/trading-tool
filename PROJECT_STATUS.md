@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2027-01-01
-**Reviewed merged base:** `main` at `b3ebbbd` (merged 2026-12-30; the result of the US test).
-**Evidence used:** current code and tests, merged history through PR #265, GitHub issues #224 to
-#260, the GitHub run of `main` at `b3ebbbd` and the official runs of the BIST and US versions.
+**Reviewed merged base:** `main` at `90a0c74` (merged 2027-01-01; the first parts of the panel).
+**Evidence used:** current code and tests, merged history through PR #275, GitHub issues #224 to
+#272, the GitHub run of `main` at `90a0c74` and the official runs of the BIST and US versions.
 
 | Area | State |
 |------|-------|
@@ -16,7 +16,7 @@
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
 | US stocks (M10) | Ended on 2026-12-30: of U1 to U4 (DEC-11) only U4 passed round 1 on 2017 to 2021, and it failed the last exam on 2022 to November 2026 ([evidence](docs/US_STRATEGY_TEST.md)). The free prices are on the maintainer's computer ([what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)) |
 | Automatic trading | On hold since 2027-01-01 (DEC-17), to be taken up again later: [checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) |
-| Panel for daily use (M11) | Started: prices from Alpaca (#266) and the page with the position size (#267) |
+| Panel for daily use (M11) | In work. Done: prices from Alpaca (#266), the page with the position size (#267), the state of the market for Bitcoin and SPY (#270), file and calculation of the portfolio (#272) |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 rests with automatic trading and waits for the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
@@ -30,9 +30,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `b3ebbbd`
-  ([GitHub run 52836884497](https://github.com/erenkaracafd/trading-tool/actions/runs/52836884497)):
-  **3,761 passed**.
+- Full suite on `main` at `90a0c74`
+  ([GitHub run 53159945542](https://github.com/erenkaracafd/trading-tool/actions/runs/53159945542)):
+  **3,942 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -42,6 +42,27 @@ and the issue list; the implementation chat takes one issue at a time.
   checkout is `4244808462B50B38DAD6B9D66DDE60A71E3BEFF0D7243FBD4649CFB29017A271`.
   Running the app writes the maintainer's paper ledger into the working copy, so a local
   difference is normal. Never commit, reset or overwrite it.
+
+## M11: the panel for daily use (#266, #267, #270, #272)
+
+A page of its own beside the dashboard of the crypto strategy. It shows and calculates, never says
+buy or sell, and imports no execution code.
+
+- `panel.cmd` starts `panel.py` on this computer only (`127.0.0.1`). The texts are in Turkish, made for
+  one reader who knows neither finance nor software.
+- Position size (`trade_tool/panel/position_size.py`): the quantity whose loss at the stop stays within
+  0.5% to 1% of the capital, in `Decimal`, rounded down, never more than the capital buys.
+  `turkish_numbers.py` reads `100.000` and `47,50` and refuses what is not clear.
+- State of the market (`market_state.py`, `prices.py`): for Bitcoin and SPY the side of the 200-day
+  average, ATR14 against the thirds of its own last year, and the fall from the peak of 52 weeks.
+  Closed days only. The page asks each source at most once in 15 minutes, also after a failure, and
+  the calculator never waits for a price.
+- Portfolio (`positions.py`, `portfolio.py`), not on the page yet: purchases entered by hand in
+  `storage/panel/positions.json`, with the version before as a copy, and what they have brought in
+  local money, lira and dollars, with the largest fall, beside the same dollars in the indices.
+- The data layer has an Alpaca adapter for daily candles of US stocks and the funds of NYSE Arca
+  (#266). It gives closed days only, is used only by a caller that passes `alpaca_keys`, and cannot
+  stand beside a Twelve Data key. It was tried against the real service by the planning chat.
 
 ## M1-1: simulated clock and in-memory state (#155)
 
