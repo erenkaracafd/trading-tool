@@ -1,8 +1,8 @@
 # Trading Tool Architecture and Roadmap
 
 **Status:** Active architectural contract
-**Current stage:** Phase 2D, Phase 2E and Gate A are closed. The crypto 1H strategy (Financial
-Phase 1) is retired after its replay. Phase 3A is complete. Next is the groundwork for BIST
+**Current stage:** Phase 2D, Phase 2E, Gate A and Phase 3A are closed. No strategy of crypto, BIST or
+US stocks has passed its test, and automatic trading is on hold. Next is a panel for daily use
 (§37, §38)
 **Phase 1 completion checkpoint (historical):** `f7faaa8f11888b1e84faaf749ba84022864da2b1`
 **Phase 1 baseline (historical):** 299 tests passing
@@ -2065,6 +2065,7 @@ to this roadmap as follows:
 | M8 | Phase 4, the comparison with AI |
 | M9 | Phase 5, first step only (`VETO_ONLY` on paper) |
 | M10 | Financial Phase 3 (US equities) |
+| M11 | none: the panel for daily use (DEC-17) |
 
 The replay comes before the rest of Phase 3 because an AI filter cannot be judged on top of a
 strategy that may still be replaced.
@@ -2124,26 +2125,30 @@ unattended issue queue (see Automation Governance below).
 
 ---
 
-## 38. Immediate Next Step — BIST groundwork
+## 38. Immediate Next Step — the panel for daily use
 
-State on 2026-12-27 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
+State on 2027-01-01 (evidence in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)):
 
 * Phase 2D and Phase 2E are final-closed. Gate A is cleared for its bounded scope: XIST
   daily candles through Yahoo Finance (#132, #136 and #141 are closed).
-* Financial Phase 1 (PR #150) was judged by a replay from 2021 on. Neither its rules nor any of
-  the six fixed versions meets the limits of DEC-1, so the strategy is retired, and the app opens
-  no new crypto positions (#202).
 * Phase 3A is complete (#133). The command line can have the offline mock watch its cycles
   (`--ai-mode shadow`); there is no vendor adapter.
+* The strategies of Financial Phases 1 to 3 (crypto, BIST, US stocks) were judged on stored prices
+  by limits that had been fixed before. None passed, and the app opens no new positions. Automatic
+  trading is on hold, not given up: [`docs/AUTO_TRADING_CHECKPOINT.md`](docs/AUTO_TRADING_CHECKPOINT.md).
 
 Next steps, with decisions and issues in [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md):
 
 ```text
-M5    BIST daily      strategy tested on official data and retired (DEC-8, DEC-16); engine, data and judgement stay
+M11   Panel           state of the market, position size, portfolio, daily message (DEC-17)
 M6    News            the record exists; the source follows from a study (DEC-9)
 M4    First AI vendor waits for a strategy that has passed its replay
 M3    Paper run       only for a strategy that has passed its replay
 ```
+
+The panel is a second, separate page (`panel.py`). It reads prices, calculates and shows; it imports
+no execution code, opens no paper position and never says buy or sell. Its sources follow §3.1 and
+§11: one adapter for each, chosen explicitly.
 
 The replay reads the public Binance data that the app already uses. It covers the crypto
 part of Gate E and nothing else; every other gate under #130 keeps its conditions. It gives AI

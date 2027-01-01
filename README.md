@@ -10,19 +10,19 @@ no order function.
 
 ## Where it stands
 
-The crypto 1H strategy was replayed over the stored price history from 2021 to 2026. It missed the
-limits that had been fixed before the run. After costs its profit factor was 0.995 in 2021-2024
-and 0.923 in 2025-2026, and at least 1.15 was needed. Six other versions were tried and none
-passed, so the strategy is retired.
+Automatic strategies were tested on stored prices of three markets: crypto on 1-hour and 4-hour
+candles, daily stocks of Borsa Istanbul and daily US stocks. Rules and limits were fixed before each
+run. No version met every limit, so the tool opens no position on its own. It still shows and
+records the crypto signals, and it still manages positions that are already open.
 
-The app opens no new crypto positions at present. It still shows and records the signals, and it
-still manages positions that are already open.
+The evidence: [crypto, the first rules](docs/CRYPTO_1H_REPLAY_EVIDENCE.md),
+[crypto, six other versions](docs/CRYPTO_STRATEGY_ROUNDS.md),
+[Borsa Istanbul](docs/BIST_STRATEGY_TEST.md) and [US stocks](docs/US_STRATEGY_TEST.md).
 
-The evidence: [the rules](docs/CRYPTO_1H_REPLAY_EVIDENCE.md) and
-[the six other versions](docs/CRYPTO_STRATEGY_ROUNDS.md).
-
-Next on the [plan](DEVELOPMENT_PLAN.md) is a daily strategy for Borsa Istanbul: data checks, a
-replay and then paper trading.
+Automatic trading is on hold, not given up: [the checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) holds
+the way back. Next on the [plan](DEVELOPMENT_PLAN.md) is a panel for daily use: the state of the
+market, the size of a position and the portfolio. It shows and calculates, and never says buy or
+sell.
 
 ## What works today
 

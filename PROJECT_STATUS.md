@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2026-12-30
-**Reviewed merged base:** `main` at `cdfc6d2` (merged 2026-12-30; the data and the command of the US rounds).
-**Evidence used:** current code and tests, merged history through PR #264, GitHub issues #224 to
-#260, the GitHub run of `main` at `cdfc6d2` and the official runs of the BIST and US versions.
+**Dated:** 2027-01-01
+**Reviewed merged base:** `main` at `b3ebbbd` (merged 2026-12-30; the result of the US test).
+**Evidence used:** current code and tests, merged history through PR #265, GitHub issues #224 to
+#260, the GitHub run of `main` at `b3ebbbd` and the official runs of the BIST and US versions.
 
 | Area | State |
 |------|-------|
@@ -15,12 +15,14 @@
 | Phase 3A AI foundation | Complete (#133, closed 2026-12-27): schemas and mock (#144), shadow service (#147), audit store (#199) and the loop of the command line with the mock (`--ai-mode shadow`, #206). No vendor adapter |
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
 | US stocks (M10) | Ended on 2026-12-30: of U1 to U4 (DEC-11) only U4 passed round 1 on 2017 to 2021, and it failed the last exam on 2022 to November 2026 ([evidence](docs/US_STRATEGY_TEST.md)). The free prices are on the maintainer's computer ([what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)) |
+| Automatic trading | On hold since 2027-01-01 (DEC-17), to be taken up again later: [checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) |
+| Panel for daily use (M11) | Started: prices from Alpaca (#266) and the page with the position size (#267) |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
-| ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 waits for the official files and the maintainer's yes |
+| ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 rests with automatic trading and waits for the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the maintainer decides what follows. No strategy of crypto, BIST or US stocks has passed its test, so M3,
-the paper run, has nothing to run.
+**Next step:** the panel for daily use (M11): state of the market, position size, portfolio, a daily message. No strategy of
+crypto, BIST or US stocks has passed its test, so M3, the paper run, has nothing to run.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -28,8 +30,8 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `cdfc6d2`
-  ([GitHub run 52834035612](https://github.com/erenkaracafd/trading-tool/actions/runs/52834035612)):
+- Full suite on `main` at `b3ebbbd`
+  ([GitHub run 52836884497](https://github.com/erenkaracafd/trading-tool/actions/runs/52836884497)):
   **3,761 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three

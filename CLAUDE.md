@@ -1,11 +1,11 @@
 # Claude Code Project Instructions
 
-Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. The app opens no new positions at present: the crypto 1H strategy is retired (DEC-1, `CRYPTO_ENTRIES_ENABLED` in `config.py`), its signals are shown and recorded, and open positions run until their stop. Daily and equity scans are analysis-only. Direction: provider-agnostic, multi-market analysis and decision platform.
+Python paper-trading analysis and decision tool: crypto from Binance public data (ccxt), daily equities (XIST/BIST, XNAS, XNYS) from Twelve Data, plus an optional Yahoo Finance adapter for XIST. No real orders are ever placed. The app opens no new positions at present: the crypto 1H strategy is retired (DEC-1, `CRYPTO_ENTRIES_ENABLED` in `config.py`), its signals are shown and recorded, and open positions run until their stop. Daily and equity scans are analysis-only. No strategy of any market has passed its test; automatic trading is on hold since 2027-01-01 and its code, tests and data stay (DEC-17, `docs/AUTO_TRADING_CHECKPOINT.md`). The work goes to a panel for daily use (M11). Direction: provider-agnostic, multi-market analysis and decision platform.
 
 ## How work is organized
 
 - Planning and coding happen in separate chats. The planning chat turns approved decisions into GitHub issues (goal, exact scope, allowed files, acceptance criteria, validation). An implementation chat running Claude Sonnet delivers one issue at a time through `/work-issue <N>` and stops at a draft PR.
-- `DEVELOPMENT_PLAN.md` holds the order of work (milestones M0 to M10), the maintainer's decisions (DEC-1 and following) and the issue list. Its section 5 has extra rules for the implementation chat: read that section, not the whole plan.
+- `DEVELOPMENT_PLAN.md` holds the order of work (milestones M0 to M11), the maintainer's decisions (DEC-1 and following) and the issue list. Its section 5 has extra rules for the implementation chat: read that section, not the whole plan.
 - Financial design decisions (strategy rules, parameters, risk limits, markets, timeframes) come from the maintainer. Never invent or change them; if an issue leaves one open, stop and ask.
 - The maintainer decides what gets merged.
 - "Phase 1" in code comments, dashboard labels and PR #150 means Financial Phase 1 (the crypto 1H strategy), not roadmap Phase 1 (modularization).
@@ -35,7 +35,7 @@ Python paper-trading analysis and decision tool: crypto from Binance public data
   - `news/`: normalized news record, provider contract and an offline fake (Gate C); nothing imports it yet.
   - `stocks/`: the daily stock strategies; nothing in the app uses them. BIST (DEC-8, DEC-16): engine with its own account in TRY or US dollars, rules B1 to B6, signals, judgement, the prepared data folder and the command of the rounds; retired for good on 2026-12-27. US stocks (DEC-11): the rules U1 to U6 and `US_TERMS` for the same engine, the build of the data (`us_prepare.py`), the judgement (`us_report.py`) and the command (`us.py`); retired for good on 2026-12-30. A new version never runs on real prices before its own issue.
 - `tests/`: flat pytest suite with `conftest.py`.
-- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the evidence of the BIST test and of the US test; the plan of the machine learning research; the studies of news sources and of US stock data; older status records.
+- `docs/`: Gate A live-validation guide and evidence; the replay evidence of the crypto strategy; the check of the BIST data; what the official BIST files hold; the evidence of the BIST test and of the US test; the checkpoint of automatic trading; the plan of the machine learning research; the studies of news sources and of US stock data; older status records.
 - `.claude/`: implementer/reviewer agents and the `/work-issue` skill.
 - `.agents/`, `.codex/`, `tools/automation/`: Codex skills/agents and the old orchestrator; that automation is no longer used.
 
