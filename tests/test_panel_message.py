@@ -387,6 +387,43 @@ def test_a_last_close_that_is_too_old_is_no_price(panel, end, priced):
     assert ("Kazancın (THYAO hariç)" in text) is priced
 
 
+@pytest.mark.parametrize("index", [bank_series()[0].iloc[:-15], pd.Series(dtype="float64")],
+                         ids=["too-old", "without-a-close"])
+def test_without_a_bist_100_the_dollar_rate_still_counts(panel, index):
+    example()
+    _, total, rate = panel.bank.answer
+    panel.bank.answer = (index, total, rate)
+
+    assert written() == changed(
+        ("\nBIST 100: yükselişte, hareketi normal, zirvede", ""),
+        ("alınamayan: XYZ", "alınamayan: BIST 100, XYZ"),
+    )
+
+
+def test_a_market_that_rounds_to_its_peak_is_at_it(panel):
+    panel.service.answers["BTC"] = candles([*np.linspace(50, 100, 299), 99.96])
+
+    line = next(line for line in written().splitlines() if line.startswith("Bitcoin:"))
+
+    assert line.endswith(", zirvede")
+
+
+def test_each_name_stands_once_in_the_order_of_list_or_purchases():
+    enter(us("XYZ"), bist("ASELS"))
+    for instrument, stop in (
+        (bist("THYAO"), None), (us("XYZ"), None), (crypto("BTC"), "131"), (bist("THYAO"), None),
+        (bist("ASELS"), None), (crypto("ETH"), "101"), (crypto("BTC"), "131"),
+    ):
+        buy(instrument, stop=stop)
+
+    lines = written().splitlines()
+
+    assert any(line.startswith("Kazancın (THYAO, XYZ, ASELS hariç): ") for line in lines)
+    assert "Zararı kesme fiyatına inen: BTC, ETH" in lines
+    assert "Borsa İstanbul hisseleri bu mesajda yok: ASELS, THYAO" in lines
+    assert "Fiyatı şu an alınamayan: XYZ" in lines
+
+
 def test_files_that_cannot_be_read_are_said_and_stay(panel):
     WATCHLIST_PATH.parent.mkdir(parents=True)
     WATCHLIST_PATH.write_text("{broken", encoding="utf-8")
