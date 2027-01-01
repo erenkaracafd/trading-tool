@@ -1,0 +1,376 @@
+"""The purchases entered by hand (#272): their file and what they have brought.  Made-up data."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import date, datetime
+from decimal import Decimal
+
+import pandas as pd
+import pytest
+
+from trade_tool.panel.portfolio import calculate_portfolio
+from trade_tool.panel.positions import Position, PositionFile, PositionFileError
+
+
+def held(instrument="EQUITY:XNAS:AAPL", quantity="1", price="100", day="2026-06-01", stop=None,
+         sold=None, number="made-up"):
+    """A made-up position; *sold* is its sale price and day."""
+    sold_price, sold_day = sold or (None, None)
+    return Position(
+        number, instrument, Decimal(quantity), Decimal(price), date.fromisoformat(day),
+        Decimal(stop) if stop else None, Decimal(sold_price) if sold else None,
+        date.fromisoformat(sold_day) if sold else None,
+    )
+
+
+def series(values: dict) -> pd.Series:
+    return pd.Series(list(values.values()), index=pd.to_datetime(list(values), utc=True),
+                     dtype=float)
+
+
+RATE = {"2026-06-01": 40, "2026-09-01": 45, "2026-12-31": 50}
+SPY = {"2026-06-01": 600, "2026-09-01": 630, "2026-12-31": 660}
+BIST = {"2026-06-01": 10_000, "2026-09-01": 12_000, "2026-12-31": 13_000}
+
+
+def calculate(positions, closes, rate=RATE, spy=SPY, bist=BIST):
+    return calculate_portfolio(
+        positions,
+        closes={name: series(values) for name, values in closes.items()},
+        dollar_in_lira=series(rate),
+        indexes={"SPY": (series(spy), "USD"), "BIST100": (series(bist), "TRY")},
+    )
+
+
+def close(expected):
+    return pytest.approx(expected, abs=0.005)
+
+
+# ---- the calculation ---------------------------------------------------------------------
+
+
+def test_the_example_of_the_issue():
+    positions = [
+        held("EQUITY:XIST:THYAO", "100", "300", "2026-06-01"),
+        held("EQUITY:XNAS:AAPL", "2", "200", "2026-09-01"),
+    ]
+    closes = {
+        "EQUITY:XIST:THYAO": {"2026-06-01": 300, "2026-09-01": 300, "2026-12-31": 360},
+        "EQUITY:XNAS:AAPL": {"2026-09-01": 200, "2026-12-31": 230},
+    }
+
+    result = calculate(positions, closes)
+
+    thyao, aapl = result.positions
+    assert (thyao.cost, thyao.cost_try, thyao.cost_usd) == (30_000, 30_000, 750)
+    assert (thyao.value, thyao.value_try, thyao.value_usd) == (36_000, 36_000, 720)
+    assert (thyao.gain_pct, thyao.gain_pct_try, thyao.gain_pct_usd) == (
+        close(20), close(20), close(-4))
+    assert (aapl.cost, aapl.cost_usd, aapl.cost_try) == (400, 400, 18_000)
+    assert (aapl.value, aapl.value_usd, aapl.value_try) == (460, 460, 23_000)
+    assert (aapl.gain_pct, aapl.gain_pct_usd, aapl.gain_pct_try) == (
+        close(15), close(15), close(27.78))
+    assert thyao.index_gain_pct == {"SPY": close(10), "BIST100": close(4)}
+    assert aapl.index_gain_pct == {"SPY": close(4.76), "BIST100": close(-2.5)}
+
+    both = result.open_totals
+    assert (both.cost_usd, both.value_usd, both.gain_pct_usd) == (1150, 1180, close(2.61))
+    assert (both.cost_try, both.value_try, both.gain_pct_try) == (48_000, 59_000, close(22.92))
+    assert both.index_value_usd == {"SPY": close(1244.05), "BIST100": close(1170)}
+    assert both.index_gain_pct == {"SPY": close(8.18), "BIST100": close(1.74)}
+    assert (both.without_stop, thyao.waiting, thyao.fits_the_day) == (2, False, True)
+
+
+@pytest.mark.parametrize("closes, waiting, value", [
+    # bought on a Saturday: until the close of Monday it is like a purchase of today
+    ({"2026-06-05": 198}, True, 200),
+    ({"2026-06-05": 198, "2026-06-08": 210}, False, 210),
+])
+def test_a_purchase_without_a_close_since_keeps_its_cost(closes, waiting, value):
+    result = calculate([held(price="200", day="2026-06-06")], {"EQUITY:XNAS:AAPL": closes},
+                       rate={"2026-06-05": 40}, spy={"2026-06-05": 600, "2026-06-08": 606})
+
+    [one] = result.positions
+    assert (one.waiting, one.value, one.value_try) == (waiting, value, value * 40)
+    assert one.gain_pct == close((value / 200 - 1) * 100)
+    assert one.fits_the_day  # against the close of Friday
+    assert one.index_gain_pct["SPY"] == close(0 if waiting else 1)
+    assert (result.open_totals.value_usd, result.worst_fall_pct) == (value, 0)
+
+
+def test_an_instrument_without_prices_has_no_value_and_the_rest_is_calculated():
+    positions = [held(), held("EQUITY:XNYS:KO", number="other", stop="90")]
+
+    result = calculate(positions, {"EQUITY:XNAS:AAPL": {"2026-06-01": 110}})
+
+    known, unknown = result.positions
+    assert (unknown.value, unknown.value_try, unknown.gain_pct, unknown.worst_fall_pct) == (
+        None, None, None, None)
+    assert (unknown.cost_usd, unknown.index_gain_pct["SPY"], unknown.waiting) == (
+        100, close(10), False)
+    assert known.value == 110
+    totals = result.open_totals
+    assert (totals.cost_usd, totals.value_usd, totals.without_stop) == (100, 110, 1)
+    assert totals.index_value_usd["SPY"] == close(110)
+    assert totals.open_risk_usd == 0
+
+
+def test_a_sale():
+    sold = held(sold=("80", "2026-09-01"))
+
+    result = calculate([sold], {"EQUITY:XNAS:AAPL": {"2026-06-01": 120, "2026-12-31": 500}})
+
+    [one] = result.positions
+    assert (one.value, one.value_try, one.gain_pct) == (80, 80 * 45, close(-20))
+    assert (one.gain_pct_try, one.waiting) == (close(-10), False)
+    assert one.worst_fall_pct == close(100 * (1 - 80 / 120))  # down to the sale price
+    assert one.index_gain_pct["SPY"] == close(5)  # 600 to 630, not to the end
+    sums = result.sold_totals
+    assert (sums.cost_usd, sums.value_usd, sums.cost_try, sums.value_try) == (100, 80, 4000, 3600)
+    assert (result.open_totals.cost_usd, result.open_totals.gain_pct_usd) == (0, None)
+    assert result.worst_fall_pct == close(100 * (1 - 80 / 120))
+
+
+@pytest.mark.parametrize("stop, last, risk, without_stop", [
+    ("120", 150, 60, 0),  # a raised stop, above the price paid
+    ("90", 85, 0, 0),  # a broken stop
+    (None, 150, 0, 1),
+])
+def test_the_open_risk_down_to_the_stops(stop, last, risk, without_stop):
+    result = calculate([held(quantity="2", stop=stop)], {"EQUITY:XNAS:AAPL": {"2026-06-01": last}})
+
+    totals = result.open_totals
+    assert (totals.open_risk_usd, totals.open_risk_try, totals.without_stop) == (
+        risk, risk * 50, without_stop)  # a dollar costs 50 lira at the end
+
+
+def test_a_fall_is_not_hidden_by_a_later_purchase():
+    positions = [held(), held("EQUITY:XNYS:KO", price="50", day="2026-06-03", number="other")]
+    closes = {
+        "EQUITY:XNAS:AAPL": {"2026-06-01": 100, "2026-06-02": 50, "2026-06-04": 25},
+        "EQUITY:XNYS:KO": {"2026-06-03": 50, "2026-06-04": 25},
+    }
+
+    result = calculate(positions, closes)
+
+    # a half on the first position, then a half on both; the money added hides neither
+    assert result.worst_fall_pct == close(75)
+    assert [one.worst_fall_pct for one in result.positions] == [close(75), close(50)]
+
+
+def test_the_dollar_rate_moves_a_stock_in_lira():
+    stock = held("EQUITY:XIST:THYAO", price="300")
+
+    result = calculate([stock], {"EQUITY:XIST:THYAO": {"2026-06-01": 300}},
+                       rate={"2026-06-01": 40, "2026-06-02": 50, "2026-06-03": 40})
+
+    assert result.positions[0].worst_fall_pct == 0  # no fall in lira
+    assert result.worst_fall_pct == close(20)  # 7.50 dollars were 6 dollars on the second day
+
+
+@pytest.mark.parametrize("price, fits", [
+    ("125", True), ("126", False), ("75", True), ("74", False), ("1000", False),
+])
+def test_a_price_far_from_the_close_of_its_day_is_asked_about(price, fits):
+    result = calculate([held(price=price)], {"EQUITY:XNAS:AAPL": {"2026-06-01": 100}})
+
+    assert result.positions[0].fits_the_day is fits
+
+
+def test_a_missing_index_or_one_that_begins_later_gives_no_comparison():
+    result = calculate_portfolio(
+        [held()],
+        closes={"EQUITY:XNAS:AAPL": series({"2026-06-01": 110})},
+        dollar_in_lira=series(RATE),
+        indexes={"SPY": (series({"2026-06-02": 600}), "USD"), "BIST100": (None, "TRY")},
+    )
+
+    assert result.positions[0].index_gain_pct == {"SPY": None, "BIST100": None}
+    assert result.open_totals.index_value_usd == {"SPY": None, "BIST100": None}
+    assert result.open_totals.index_gain_pct == {"SPY": None, "BIST100": None}
+    assert result.open_totals.value_usd == 110
+
+
+def test_without_a_dollar_rate_only_the_other_money_is_missing():
+    result = calculate([held()], {"EQUITY:XNAS:AAPL": {"2026-06-01": 90}}, rate={})
+
+    totals = result.open_totals
+    assert (totals.cost_usd, totals.value_usd, totals.cost_try, totals.value_try) == (
+        100, 90, None, None)
+    assert result.worst_fall_pct == close(10)
+
+
+def test_nothing_entered():
+    result = calculate([], {})
+
+    assert result.positions == [] and result.worst_fall_pct is None
+    assert (result.open_totals.cost_usd, result.open_totals.value_try) == (0, 0)
+    assert (result.open_totals.gain_pct_usd, result.open_totals.open_risk_try) == (None, 0)
+    assert (result.sold_totals.value_usd, result.sold_totals.gain_pct_try) == (0, None)
+
+
+# ---- the file ----------------------------------------------------------------------------
+
+
+def entry(**changes):
+    values = {"id": "one", "instrument": "EQUITY:XNAS:AAPL", "quantity": Decimal("1"),
+              "price": Decimal("100"), "day": date(2026, 6, 1)}
+    return Position(**{**values, **changes})
+
+
+@pytest.mark.parametrize("changes", [
+    {"quantity": Decimal("0")}, {"quantity": Decimal("-1")}, {"quantity": Decimal("NaN")},
+    {"quantity": Decimal("Infinity")}, {"quantity": 1.5}, {"quantity": None},
+    {"price": Decimal("0")}, {"price": Decimal("-1")}, {"price": Decimal("NaN")},
+    {"stop": Decimal("0")}, {"stop": Decimal("-5")},
+    {"day": datetime(2026, 6, 1)}, {"day": "2026-06-01"},
+    {"sold_price": Decimal("90")}, {"sold_day": date(2026, 7, 1)},
+    {"sold_price": Decimal("0"), "sold_day": date(2026, 7, 1)},
+    {"sold_price": Decimal("90"), "sold_day": date(2026, 5, 31)},
+    {"instrument": "AAPL"}, {"instrument": "EQUITY:XNAS:aapl"}, {"id": ""},
+])
+def test_refused_entries(changes):
+    with pytest.raises(ValueError):
+        entry(**changes)
+
+
+def test_a_missing_file_is_empty_and_is_not_made(tmp_path):
+    store = PositionFile(tmp_path / "panel" / "positions.json")
+
+    assert store.load() == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_file_keeps_every_digit_and_the_order(tmp_path):
+    path = tmp_path / "panel" / "positions.json"
+    first = PositionFile(path).add(
+        instrument="CRYPTO:BINANCE:SPOT:BTC-USDT", quantity=Decimal("0.123456789012345678901"),
+        price=Decimal("1E+5"), day=date(2026, 6, 1),
+    )
+    second = PositionFile(path).add(
+        instrument="EQUITY:XIST:THYAO", quantity=Decimal("100"), price=Decimal("300.10"),
+        day=date(2026, 6, 2), stop=Decimal("320"), sold_price=Decimal("330"),
+        sold_day=date(2026, 6, 2),
+    )
+
+    loaded = PositionFile(path).load()
+
+    assert loaded == [first, second] and first.id != second.id
+    assert str(loaded[1].price) == "300.10"
+    text = json.loads(path.read_text(encoding="utf-8"))
+    assert text["version"] == 1
+    assert text["positions"][0]["quantity"] == "0.123456789012345678901"
+
+
+def test_replace_and_remove_and_the_copy_of_the_version_before(tmp_path):
+    path = tmp_path / "positions.json"
+    copy = tmp_path / "positions.previous.json"
+    store = PositionFile(path)
+    one = store.add(instrument="EQUITY:XNAS:AAPL", quantity=Decimal("1"), price=Decimal("100"),
+                    day=date(2026, 6, 1))
+    assert not copy.exists()  # there was no version before
+    two = store.add(instrument="EQUITY:XNYS:KO", quantity=Decimal("2"), price=Decimal("50"),
+                    day=date(2026, 6, 1))
+    assert PositionFile(copy).load() == [one]
+
+    raised = Position(one.id, one.instrument, one.quantity, one.price, one.day, Decimal("110"))
+    store.replace(raised)
+    assert store.load() == [raised, two]
+    assert PositionFile(copy).load() == [one, two]
+
+    store.remove(one.id)
+    assert store.load() == [two]
+    assert sorted(file.name for file in tmp_path.iterdir()) == [
+        "positions.json", "positions.previous.json"]
+
+
+@pytest.mark.parametrize("call", [
+    lambda store: store.remove("nobody"),
+    lambda store: store.replace(entry(id="nobody")),
+])
+def test_an_unknown_id_changes_nothing(tmp_path, call):
+    path = tmp_path / "positions.json"
+    store = PositionFile(path)
+    with pytest.raises(ValueError):
+        call(store)
+    assert not path.exists()
+    store.add(instrument="EQUITY:XNAS:AAPL", quantity=Decimal("1"), price=Decimal("1"),
+              day=date(2026, 6, 1))
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError):
+        call(store)
+
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("step, calls_before_it_fails", [
+    ("fsync", 0), ("replace", 0),  # the copy of the version before
+    ("fsync", 1), ("replace", 1),  # the new version itself
+])
+def test_an_interrupted_write_leaves_the_version_before(
+    tmp_path, monkeypatch, step, calls_before_it_fails
+):
+    path = tmp_path / "positions.json"
+    store = PositionFile(path)
+    for price in ("1", "2"):
+        store.add(instrument="EQUITY:XNAS:AAPL", quantity=Decimal("1"), price=Decimal(price),
+                  day=date(2026, 6, 1))
+    before = store.load()
+    real, left = getattr(os, step), [calls_before_it_fails]
+
+    def broken(*args):
+        if not left[0]:
+            raise OSError("the power went out")
+        left[0] -= 1
+        return real(*args)
+
+    monkeypatch.setattr(os, step, broken)
+    with pytest.raises(PositionFileError):
+        store.remove(before[0].id)
+    monkeypatch.undo()
+
+    assert store.load() == before
+    assert sorted(file.name for file in tmp_path.iterdir()) == [
+        "positions.json", "positions.previous.json"]
+
+
+def stored(**changes) -> str:
+    fields = {"id": "one", "instrument": "EQUITY:XNAS:AAPL", "quantity": "1", "price": "100",
+              "day": "2026-06-01", "stop": None, "sold_price": None, "sold_day": None}
+    return json.dumps({"version": 1, "positions": [{**fields, **changes}]})
+
+
+@pytest.mark.parametrize("content", [
+    "", "not JSON", "[]",
+    '{"version": 2, "positions": []}',
+    '{"version": 1, "positions": {}}',
+    '{"version": 1, "positions": [], "version": 1}',
+    stored(quantity=1.5),  # an amount that is not text
+    stored(quantity="many"),
+    stored(price="-1"),
+    stored(note="hello"),
+    json.dumps({"version": 1, "positions": 2 * json.loads(stored())["positions"]}),  # same id
+])
+def test_a_broken_file_is_never_overwritten(tmp_path, content):
+    path = tmp_path / "positions.json"
+    copy = tmp_path / "positions.previous.json"
+    path.write_text(content, encoding="utf-8")
+    copy.write_text(stored(), encoding="utf-8")
+    store = PositionFile(path)
+
+    with pytest.raises(PositionFileError):
+        store.load()
+    with pytest.raises(PositionFileError):
+        store.add(instrument="EQUITY:XNAS:AAPL", quantity=Decimal("1"), price=Decimal("1"),
+                  day=date(2026, 6, 1))
+
+    assert path.read_text(encoding="utf-8") == content
+    assert copy.read_text(encoding="utf-8") == stored()
+
+
+def test_the_paper_ledger_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        PositionFile(tmp_path / "Trades.json")
