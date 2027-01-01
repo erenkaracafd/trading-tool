@@ -553,6 +553,7 @@ Current layout (package conversion of `trade_tool/market_data.py` into
 ```text
 trading-tool/
 ├── app.py                        # thin entry point — dispatches CLI / Streamlit
+├── panel.py, panel.cmd           # the panel for daily use (M11) and its start on this computer only
 ├── AGENTS.md                     # testing policy and review rules (Codex parts inactive)
 ├── ARCHITECTURE.md
 ├── BUGS.md
@@ -592,8 +593,10 @@ trading-tool/
 │   │       ├── ccxt_crypto.py    # DataFetcher + CcxtCryptoProvider
 │   │       ├── ccxt_history.py   # paged download of closed candles for history.py
 │   │       ├── twelve_data.py    # TwelveDataProvider (daily equity)
+│   │       ├── alpaca.py         # AlpacaProvider (US stocks and NYSE Arca funds, daily, with alpaca_keys only)
 │   │       └── yahoo_finance.py  # YahooFinanceProvider (XIST daily, explicit opt-in)
 │   ├── ai/                       # Phase 3A: schemas, mock, shadow service, audit store, observer of the scan loop
+│   ├── panel/                    # M11: position size, state of the market, portfolio and the Turkish page
 │   ├── news/                     # Gate C: news record, provider contract, offline fake; no source yet (#223)
 │   ├── stocks/                   # the daily stock strategies: one engine and signals; rules, data folder, judgement and command for BIST (DEC-8, M5) and for US stocks (DEC-11, M10); both ended; not used by the app
 │   ├── sentiment.py
@@ -772,6 +775,8 @@ Concrete adapters (`trade_tool/market_data/providers/`):
 ```text
 ccxt_crypto.py    — DataFetcher + CcxtCryptoProvider (crypto, Binance SPOT)
 twelve_data.py    — TwelveDataProvider (daily equity, XIST/XNAS/XNYS)
+alpaca.py         — AlpacaProvider (daily equity XNAS/XNYS and ETF ARCX; closed days only)
+yahoo_finance.py  — YahooFinanceProvider (daily equity XIST; only when chosen)
 ```
 
 Package boundaries were decided during Phase 2A and are documented in
