@@ -19,6 +19,9 @@ from trade_tool.panel.positions import Position
 
 _FAR = 0.25  # a price this far from the close of its day is to be asked about
 _LATE = 14  # closes that begin more than these days after a purchase miss its falls
+# A close exactly at the stop has to count, and Yahoo's prices carry the noise of 32-bit
+# numbers (434.1 comes as 434.1000061), whose relative error is at most 6e-8.
+_AT_STOP = 1 + 1e-7
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,7 @@ class PositionFigures:
     gain_pct_try: float | None
     gain_pct_usd: float | None
     waiting: bool  # no close since the purchase: the value is the cost
+    at_stop: bool  # held, and the last close since the purchase is at its stop or below
     worst_fall_pct: float | None  # in the money of its market
     index_gain_pct: dict[str, float | None]  # in dollars, over the time of the position
     fits_the_day: bool
@@ -163,6 +167,8 @@ def _position(
         gain_pct_try=_gain_pct(value_try, cost_try),
         gain_pct_usd=_gain_pct(value_usd, cost_usd),
         waiting=not sold and bool(days) and not held[1],
+        at_stop=(not sold and position.stop is not None and bool(held[1])
+                 and held[1][-1] <= float(position.stop) * _AT_STOP),
         worst_fall_pct=(
             _worst_fall_pct([price, *held[1], *([last] if sold else [])])
             if days and not _begins_late(days, position.day) else None

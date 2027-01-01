@@ -433,6 +433,40 @@ def test_yahoo_factory_rejected_outside_yahoo_mode(selector):
                                              yahoo_ticker_factory=MagicMock())
 
 
+@pytest.mark.parametrize("selector", [None, "TWELVE_DATA"])
+def test_yahoo_short_history_rejected_outside_yahoo_mode(selector):
+    with pytest.raises(ValueError):
+        build_application_market_data_service(
+            xist_equity_provider=selector, yahoo_short_history=True,
+            twelve_data_api_key=API_KEY if selector else None,
+        )
+
+
+@pytest.mark.parametrize("short_history, candles", [(False, None), (True, 2)])
+def test_yahoo_short_history_reaches_the_adapter(short_history, candles):
+    import pandas as pd
+    from trade_tool.instruments import AdjustmentPolicy
+    from trade_tool.market_data.provider import InsufficientDataError
+    raw = pd.DataFrame(
+        dict.fromkeys(["Open", "High", "Low", "Close", "Volume"], [10.0, 10.0]),
+        index=pd.date_range("2026-09-15", periods=2, tz="Europe/Istanbul"))
+    factory = MagicMock()
+    factory.return_value.history.return_value = raw
+    service = build_application_market_data_service(
+        xist_equity_provider="YAHOO_FINANCE", yahoo_ticker_factory=factory,
+        yahoo_short_history=short_history, ccxt_fetcher=_fake_fetcher())
+
+    def fetch():
+        return service.fetch_ohlcv(_equity("XIST", "THYAO"), Timeframe("1d"), limit=300,
+                                   adjustment=AdjustmentPolicy.SPLIT_ADJUSTED)
+
+    if candles is None:
+        with pytest.raises(InsufficientDataError):
+            fetch()
+    else:
+        assert len(fetch().candles) == candles
+
+
 @pytest.mark.parametrize("key", [None, "", "  ", 123])
 def test_explicit_twelve_data_requires_key(key):
     with pytest.raises(ValueError):

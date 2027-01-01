@@ -190,6 +190,8 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
             day = closes.index[-1].date()
             sentence += f", {_long_day(day)} kapanışı {_price(last, instrument)}"
         st.write(f"{sentence}.")
+        if position.stop is not None:
+            st.write(_stop_line(position.stop, one.at_stop, instrument))
         if one.waiting:
             st.write("Henüz kapanış yok.")
         if not one.fits_the_day:
@@ -197,6 +199,12 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
         _gains(one, one.worst_fall_pct)
         st.write(_compared(one.index_gain_pct))
         _actions(position)
+
+
+def _stop_line(stop: Decimal, at_stop: bool, instrument: Instrument) -> str:
+    """The stop of a purchase, and that the price has come down to it."""
+    came = ", fiyat buraya indi" if at_stop else ""
+    return f"Zararı kesme fiyatın {_price(stop, instrument)}{came}."
 
 
 def _sold(result: PortfolioFigures) -> None:

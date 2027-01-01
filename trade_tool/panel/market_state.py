@@ -15,6 +15,7 @@ from trade_tool.indicators import TechnicalIndicators
 
 _AVERAGE_DAYS = 200
 _CHANGE_DAYS = 14  # daily changes of the volatility where there are closes only
+_ATR_DAYS = 14  # the days that ATR14 needs
 _PEAK_WINDOW = timedelta(days=364)  # 52 weeks
 
 
@@ -39,7 +40,9 @@ def market_state(candles: pd.DataFrame, *, year: int) -> MarketState:
     *year* is the number of daily candles in a year: 365 for crypto, 252 for stocks
     and funds. *candles* are not changed.
     """
-    return _state(candles["close"], TechnicalIndicators.atr_pct(candles), "atr", year)
+    # atr_pct has a value from the first candle on; ATR14 is there from the 14th
+    atr = TechnicalIndicators.atr_pct(candles).iloc[_ATR_DAYS - 1:]
+    return _state(candles["close"], atr, "atr", year)
 
 
 def closes_state(closes: pd.Series, *, year: int) -> MarketState:

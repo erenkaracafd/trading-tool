@@ -231,7 +231,7 @@ def _closes(
         )
     except Exception as error:
         return _reason(error, canonical_id)
-    return candles["close"] if len(candles) else "short"
+    return candles["close"]
 
 
 @st.cache_data(ttl=6 * 60 * 60, show_spinner="Fiyatlar geliyor...")

@@ -62,6 +62,7 @@ def build_application_market_data_service(
     twelve_data_session=None,
     xist_equity_provider: str | None = None,
     yahoo_ticker_factory=None,
+    yahoo_short_history: bool = False,
     alpaca_keys: tuple[str, str] | None = None,
     alpaca_session=None,
 ) -> MarketDataService:
@@ -84,6 +85,8 @@ def build_application_market_data_service(
             XIST equities and rejects any Twelve Data key/session.
         yahoo_ticker_factory: Optional offline ticker injection, accepted only
             in explicit YAHOO_FINANCE mode.
+        yahoo_short_history: Let Yahoo give the candles there are when they are
+            fewer than asked for, accepted only in explicit YAHOO_FINANCE mode.
         alpaca_keys: Optional pair of Alpaca key ID and secret key.  ``None``
             routes nothing to Alpaca.  A blank part raises ``ValueError``, and
             so does a pair together with a Twelve Data key.
@@ -107,6 +110,8 @@ def build_application_market_data_service(
         raise ValueError("Invalid xist_equity_provider selector")
     if yahoo_ticker_factory is not None and xist_equity_provider != "YAHOO_FINANCE":
         raise ValueError("yahoo_ticker_factory requires YAHOO_FINANCE mode")
+    if yahoo_short_history and xist_equity_provider != "YAHOO_FINANCE":
+        raise ValueError("yahoo_short_history requires YAHOO_FINANCE mode")
     has_twelve_key = isinstance(twelve_data_api_key, str) and bool(twelve_data_api_key.strip())
     if xist_equity_provider == "TWELVE_DATA" and not has_twelve_key:
         raise ValueError("TWELVE_DATA mode requires a nonblank API key")
@@ -132,7 +137,9 @@ def build_application_market_data_service(
     if xist_equity_provider == "YAHOO_FINANCE":
         from trade_tool.market_data.providers.yahoo_finance import YahooFinanceProvider
 
-        providers["YAHOO_FINANCE"] = YahooFinanceProvider(ticker_factory=yahoo_ticker_factory)
+        providers["YAHOO_FINANCE"] = YahooFinanceProvider(
+            ticker_factory=yahoo_ticker_factory, short_history=yahoo_short_history,
+        )
         rules.append(RouteRule(provider="YAHOO_FINANCE", asset_class=AssetClass.EQUITY, venue="XIST"))
     elif has_twelve_key:
         providers["TWELVE_DATA"] = TwelveDataProvider(

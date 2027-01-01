@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from trade_tool.market_data.bootstrap import build_application_market_data_servi
 from trade_tool.market_data.provider import (
     AuthenticationError,
     InstrumentNotFoundError,
+    InsufficientDataError,
     NetworkError,
 )
 from trade_tool.panel.market_state import closes_state, market_state
@@ -30,6 +32,7 @@ BTC = Instrument.crypto(
     market_type=MarketType.SPOT,
 )
 SPY = Instrument.etf(venue="ARCX", symbol="SPY")
+THYAO = Instrument.equity(venue="XIST", symbol="THYAO")
 NOT_NOW = 'Fiyat şu an alınamadı. Biraz sonra "Fiyatları yenile" düğmesine bas.'
 
 
@@ -94,11 +97,26 @@ def test_the_movement_word_compares_the_last_value_with_its_own_year(spreads, wo
     assert state.volatility == word
 
 
-@pytest.mark.parametrize("days, year, word", [
-    (125, 252, None), (126, 252, "normal"), (182, 365, None), (183, 365, "normal"),
+@pytest.mark.parametrize("days, year, word", [  # the values count from the 14th day on
+    (138, 252, None), (139, 252, "normal"), (195, 365, None), (196, 365, "normal"),
 ])
 def test_the_movement_word_needs_half_a_year_of_values(days, year, word):
     assert market_state(candles([100] * days), year=year).volatility == word
+
+
+@pytest.mark.parametrize("days, pct", [(1, None), (13, None), (14, 2)])
+def test_the_movement_of_candles_needs_14_days(days, pct):
+    assert market_state(candles([100] * days), year=252).volatility_pct == pct
+
+
+def test_the_thirds_are_not_taken_from_the_first_13_values(monkeypatch):
+    values = pd.Series([9.0] * 13 + [1.0] * 85 + [2.0] * 40 + [1.9])  # ATR14 from day 14 on
+    monkeypatch.setattr(
+        "trade_tool.panel.market_state.TechnicalIndicators.atr_pct", lambda frame: values)
+
+    state = market_state(candles([100] * len(values)), year=252)
+
+    assert state.volatility == "restless"  # with the first 13 among them it is "normal"
 
 
 @pytest.mark.parametrize("days_ago, peak", [(364, 200), (365, 150)],
@@ -223,6 +241,37 @@ def test_spy_is_served_only_with_both_keys(environ, served):
     else:
         with pytest.raises(InstrumentNotFoundError):
             service.resolve_provider_instrument(SPY)
+
+
+@pytest.mark.parametrize("instrument, complete", [(BTC, False), (THYAO, True)],
+                         ids=["binance-says-it-runs", "istanbul-before-half-past-six"])
+def test_a_history_without_a_closed_day_is_too_short(instrument, complete):
+    one_day = SimpleNamespace(
+        candles=candles([100], end=NOW.date()), last_candle_complete=complete)
+    service = SimpleNamespace(fetch_ohlcv=lambda *args, **kwargs: one_day)
+
+    with pytest.raises(InsufficientDataError):
+        closed_candles(service, instrument, now=NOW)
+
+
+def test_yahoo_gives_the_panel_every_day_since_a_purchase_also_after_2027(monkeypatch):
+    """The real composition over a made-up yfinance: fewer days than are asked for."""
+    days = pd.bdate_range("2024-03-01", "2028-01-31", tz="Europe/Istanbul")
+    history = pd.DataFrame(
+        dict.fromkeys(["Open", "High", "Low", "Close", "Volume"], 10.0), index=days)
+    errors = ("YFDataException", "YFRateLimitError", "YFPricesMissingError", "YFTzMissingError")
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(
+        config=SimpleNamespace(debug=SimpleNamespace(hide_exceptions=True)),
+        exceptions=SimpleNamespace(**{name: type(name, (Exception,), {}) for name in errors}),
+        Ticker=lambda symbol: SimpleNamespace(history=lambda **options: history),
+    ))
+
+    closed = closed_candles(
+        market_service({}, yahoo=True), THYAO, since=date(2024, 3, 1),
+        now=datetime(2028, 2, 1, 12, tzinfo=timezone.utc),
+    )
+
+    assert len(closed) == len(days)
 
 
 # -- the page ----------------------------------------------------------------------
