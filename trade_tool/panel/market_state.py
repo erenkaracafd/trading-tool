@@ -25,8 +25,10 @@ class MarketState:
 
     day: date
     close: float
+    change_pct: float | None  # of the close from the close before it
     distance_pct: float | None  # of the close from the average of the last 200 closes
     rising: bool | None
+    turned: bool  # the close before was on the other side of the average of its day
     volatility_pct: float | None  # what volatility_measure names
     volatility: str | None  # "calm", "normal" or "restless"
     volatility_measure: str  # "atr": ATR14 in percent of the close; "daily_change": see below
@@ -60,12 +62,17 @@ def closes_state(closes: pd.Series, *, year: int) -> MarketState:
 def _state(close: pd.Series, movement: pd.Series, measure: str, year: int) -> MarketState:
     """What both kinds of history share; *movement* is the volatility of each day."""
     last = float(close.iloc[-1])
+    change = (last / float(close.iloc[-2]) - 1) * 100 if len(close) > 1 else None
 
     distance = rising = None
+    turned = False
     if len(close) >= _AVERAGE_DAYS:
         average = float(close.iloc[-_AVERAGE_DAYS:].mean())
         distance = (last / average - 1) * 100
         rising = last > average
+        if len(close) > _AVERAGE_DAYS:  # the day before has a direction of its own
+            before = float(close.iloc[-_AVERAGE_DAYS - 1:-1].mean())
+            turned = (float(close.iloc[-2]) > before) != rising
 
     now = float(movement.iloc[-1]) if len(movement) else None
     volatility = None
@@ -83,8 +90,10 @@ def _state(close: pd.Series, movement: pd.Series, measure: str, year: int) -> Ma
     return MarketState(
         day=close.index[-1].date(),
         close=last,
+        change_pct=change,
         distance_pct=distance,
         rising=rising,
+        turned=turned,
         volatility_pct=now,
         volatility=volatility,
         volatility_measure=measure,

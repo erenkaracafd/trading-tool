@@ -29,3 +29,11 @@ def percent(value: float) -> str:
     """``%5,0`` and ``-%5,0``: one decimal."""
     figure = rounded(value, 1)
     return f"{'-' if figure < 0 else ''}%{write_number(abs(figure), 1)}"
+
+
+def change_in_words(change_pct: float) -> str | None:
+    """``%1,2 düştü`` or ``%0,3 yükseldi``; ``None`` for a change that rounds to 0,0."""
+    figure = rounded(change_pct, 1)
+    if figure == 0:
+        return None
+    return f"%{write_number(abs(figure), 1)} {'yükseldi' if figure > 0 else 'düştü'}"

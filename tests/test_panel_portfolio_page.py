@@ -614,7 +614,7 @@ def test_typing_asks_no_source_again(panel):
 def test_the_box_of_the_bist_100(panel):
     app = panel.run()
 
-    assert "31 Aralık kapanışı: 11.234,56" in written(app)
+    assert "31 Aralık kapanışı: 11.234,56 (öncekine göre %2,1 yükseldi)" in written(app)
     assert panel.bank.calls == [(date(2025, 11, 7), date(2027, 1, 1))]  # 420 days
     assert "TCMB EVDS" in next(c for c in captions(app) if c.startswith("Fiyatlar son"))
 
@@ -630,7 +630,7 @@ def test_a_failure_of_the_bank_is_kept_until_the_prices_are_asked_anew(panel):
     assert not_now in written(app) and len(panel.bank.calls) == 1
     next(b for b in app.button if b.label == "Fiyatları yenile").click().run()
 
-    assert "31 Aralık kapanışı: 11.234,56" in written(app)
+    assert "31 Aralık kapanışı: 11.234,56 (öncekine göre %2,1 yükseldi)" in written(app)
 
 
 # -- the open risk in the calculator --------------------------------------------------
