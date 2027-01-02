@@ -761,6 +761,8 @@ def test_the_picture_of_the_open_purchases(panel):
         "Koyduğun para", "Değeri", "SPY'ye koysaydın", "BIST 100'e koysaydın"]
     assert lines[1]["x"] == ["2026-06-01", "2026-09-01", "2026-12-31"]
     assert lines[1]["customdata"][-1] == "1.180,00 $"  # as in the box
+    [names] = [each.proto.body for each in app.get("html") if "flex-wrap" in each.proto.body]
+    assert "Koyduğun para" in names  # the page writes them
     sentence = "Satmadığın alışlar, dolar olarak, temettüler yalnızca kıyasta."
     assert sentence in captions(app)
 

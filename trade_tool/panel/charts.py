@@ -25,6 +25,7 @@ _GRAY = "#808080"
 _BACK = timedelta(days=364)  # the last close and the 364 days before it: 365 days
 _AVERAGE_DAYS = 200
 _MOST_DAYS = 6
+_DASHES = {"dash": 9, "dot": 3}  # the length of a dash, as Plotly draws a line up to 3 px wide
 # The columns of ``open_by_day`` that are indexes, with the names and colours of their lines.
 _INDEX_LINES = (("SPY", "SPY'ye koysaydın", "#e76624"),
                 ("BIST100", "BIST 100'e koysaydın", "#00a888"))
@@ -108,11 +109,8 @@ def picture(lines: list[Line], sign: str):
     figure.update_layout(
         # Plotly hides a day that would reach past the edge: room for half of "Ara 2026"
         height=260, margin={"l": 30, "r": 30, "t": 0, "b": 0},
-        showlegend=True, hovermode="x unified",
+        showlegend=False, hovermode="x unified",  # the page writes the names: line_names
         hoverlabel={"namelength": -1},  # Plotly cuts a longer name off
-        # A tap on a name would hide its line, and Plotly would say in English how to undo it.
-        legend={"orientation": "h", "x": 0, "y": 1, "yanchor": "bottom",
-                "itemclick": False, "itemdoubleclick": False},
         dragmode=False,  # with the fixed ranges: a finger moves the page
         xaxis={"tickmode": "array", "tickvals": days, "showgrid": False, "fixedrange": True,
                "ticktext": [_day(day, with_year=with_year) for day in days],
@@ -122,6 +120,29 @@ def picture(lines: list[Line], sign: str):
                "zeroline": False, "fixedrange": True},
     )
     return figure
+
+
+def line_names(figure) -> str:
+    """The names of the lines of *figure* as HTML, each after a short stroke of its color,
+    width and dash, for the page to write above the picture.  They wrap where it is narrow;
+    Plotly's own list would take a row for each there, and does not move when it grows."""
+    names = "".join(
+        '<span style="display:flex;align-items:center;gap:0.4rem">'
+        f'<span style="width:24px;height:{trace.line.width}px;background:{_stroke(trace.line)}">'
+        f'</span><span style="opacity:0.6">{trace.name}</span></span>'  # faded as small text is
+        for trace in figure.data
+    )
+    return ('<div style="display:flex;flex-wrap:wrap;column-gap:1rem;font-size:0.875rem">'
+            f'{names}</div>')
+
+
+def _stroke(line) -> str:
+    """The color of a stroke, in dashes as Plotly draws those of *line*.  (The page takes no
+    SVG from ``st.html``.)"""
+    length = _DASHES.get(line.dash)
+    if not length:
+        return line.color
+    return f"repeating-linear-gradient(90deg,{line.color} 0 {length}px,transparent 0 {2 * length}px)"
 
 
 def _by_day(closes: pd.Series) -> pd.Series:
