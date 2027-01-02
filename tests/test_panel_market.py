@@ -486,3 +486,16 @@ def test_a_market_that_is_in_the_list_too_has_a_switch_in_each_box(show):
 
     app.toggle(key=fixed).set_value(True).run()
     assert len(pictures(app)) == 2 and len(app.exception) == 0
+
+
+def test_the_picture_of_an_entry_stands_in_its_line(show):
+    eth = "CRYPTO:BINANCE:SPOT:ETH-USDT"
+    WATCHLIST_PATH.parent.mkdir(parents=True)
+    WatchlistStore(str(WATCHLIST_PATH)).add(eth)
+    app, _ = show(BTC=RISING, SPY=RISING, ETH=FALLING)
+
+    app.toggle(key=f"chart list {eth}").set_value(True).run()
+
+    [line] = [each for each in app.expander if each.label.startswith("**ETH**")]
+    [figure] = line.get("plotly_chart")
+    assert json.loads(figure.proto.spec)["data"][0]["y"][-1] == 201  # FALLING ends there
