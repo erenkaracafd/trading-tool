@@ -164,6 +164,17 @@ def test_dollars_and_parts_of_a_coin(page):
     )
 
 
+@pytest.mark.parametrize("money, quantity, value", [
+    ("999.999,5", "999.999,5", "999.999,50 TL"),
+    ("1.000.000,9", "1.000.000", "1.000.000,90 TL"),  # rounded down; the amount is as it is
+], ids=["just-below-a-million", "a-million"])
+def test_from_a_million_on_a_coin_is_written_in_whole_units(page, money, quantity, value):
+    page.radio[1].set_value("Kripto (küsuratlı)")
+    fill(page, money, "1", "0,999")  # the money limits the quantity: one coin for each lira
+
+    assert [metric.value for metric in page.metric][:2] == [quantity, value]
+
+
 def test_prices_keep_the_decimals_they_were_typed_with(page):
     fill(page, "100.000", "0,00001234", "0,0000121")
 

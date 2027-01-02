@@ -7,7 +7,7 @@ is. The page never says buy or sell.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import streamlit as st
 
@@ -180,9 +180,12 @@ def _answer(
     def price(amount: Decimal) -> str:  # with the decimals it was typed with
         return f"{write_number(amount, max(2, -amount.as_tuple().exponent))} {sign}"
 
-    quantity = write_number(plan.quantity, 0 if whole_units else 6)
-    if not whole_units:
-        quantity = quantity.rstrip("0").rstrip(",")
+    # From a million on, a millionth of a coin is nothing to anyone, and Karnem's form takes
+    # no number of more than 15 digits.
+    if whole_units or plan.quantity >= 1_000_000:
+        quantity = write_number(plan.quantity.to_integral_value(rounding=ROUND_DOWN), 0)
+    else:
+        quantity = write_number(plan.quantity, 6).rstrip("0").rstrip(",")
     st.metric("Alabileceğin adet", quantity)
     st.metric("Tutarı", money(plan.value))
     st.metric("En fazla zararın", money(plan.loss))

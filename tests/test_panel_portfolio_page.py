@@ -801,9 +801,9 @@ FROM_CALCULATOR = (
 
 
 def calculated(panel, choice="", currency="TL", kind="Hisse (tam adet)", capital="100.000",
-               stop="47"):
+               entry="50", stop="47"):
     """The page with an answer of the calculator, for an entry of the list or for *currency*
-    and *kind*: a price of 50 and the given stop."""
+    and *kind*, and the given money and prices."""
     WatchlistStore(str(WATCHLIST_PATH)).save([THYAO, AAPL, ETH])
     app = panel.run()
     if choice:
@@ -811,7 +811,7 @@ def calculated(panel, choice="", currency="TL", kind="Hisse (tam adet)", capital
     else:
         app.radio(key="currency").set_value(currency)
         app.radio(key="kind").set_value(kind)
-    for key, text in (("capital", capital), ("entry", "50"), ("stop", stop)):
+    for key, text in (("capital", capital), ("entry", entry), ("stop", stop)):
         app.text_input(key=key).set_value(text)
     app.run()
     assert len(app.exception) == 0
@@ -896,6 +896,17 @@ def test_only_kaydet_writes_the_file_with_what_was_corrected(panel):
     [one] = PositionFile().load()
     assert (one.instrument, one.quantity, one.price, one.stop, one.day) == (
         THYAO, Decimal("1666"), Decimal("51.25"), Decimal("47"), date(2027, 1, 1))
+
+
+def test_a_coin_bought_by_the_billion_is_kept_in_whole_units(panel):
+    # 100.000 dollars buy 8.064.516.129,032258 of them: more digits than a field takes
+    app = calculated(panel, ETH, entry="0,0000124", stop="0,00001234")
+
+    press(app, "to_karnem")
+    press(app, "save_purchase")
+
+    [one] = PositionFile().load()
+    assert (one.quantity, one.price) == (Decimal("8064516129"), Decimal("0.0000124"))
 
 
 def test_the_form_stays_filled_open_and_told_until_the_purchase_is_saved(panel):
