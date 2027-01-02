@@ -380,10 +380,10 @@ def test_a_purchase_is_entered_in_each_market(panel, place, code, entered):
     ({"code": ""}, "Kodu: bu alanı doldur."),
     ({"quantity": "on"}, "Kaç adet aldın: bunu sayı olarak okuyamadım. Örnek: 100.000 ya da "
      "2.500,50"),
-    ({"price": "0"}, "Tanesini kaça aldın: 0'dan büyük olmalı."),
+    ({"price": "0"}, "Tanesini kaç TL'ye aldın: 0'dan büyük olmalı."),
     ({"day": "31.02.2026"}, "Ne zaman aldın: bunu tarih olarak okuyamadım. Örnek: 15.12.2026"),
     ({"day": "02.01.2027"}, "Ne zaman aldın: bugünden sonra olamaz."),
-    ({"stop": "0"}, "Zararı kesme fiyatı (varsa): 0'dan büyük olmalı."),
+    ({"stop": "0"}, "Zararı kesme fiyatı (TL, varsa): 0'dan büyük olmalı."),
 ])
 def test_a_wrong_field_is_named_and_nothing_is_lost(panel, change, error):
     app = panel.run()
@@ -464,8 +464,8 @@ def test_degistir_shows_what_a_purchase_holds_and_kaydet_keeps_it(panel):
 
     assert [(element.label, element.value) for element in app.text_input
             if element.key.startswith("new_")] == [
-        ("Kaç adet aldın?", "1.234,567"), ("Tanesini kaça aldın?", "12,345"),
-        ("Ne zaman aldın?", "01.06.2026"), ("Zararı kesme fiyatı (varsa)", "11"),
+        ("Kaç adet aldın?", "1.234,567"), ("Tanesini kaç TL'ye aldın?", "12,345"),
+        ("Ne zaman aldın?", "01.06.2026"), ("Zararı kesme fiyatı (TL, varsa)", "11"),
     ]
     assert ("Kod yanlışsa alışı sil ve yeniden ekle. Hisse bölündüyse yeni adedi ve "
             "fiyatları yaz.") in [element.value for element in app.caption]
@@ -883,20 +883,23 @@ def opened_and_told(app):
     return app.session_state["bought_open"], FROM_CALCULATOR in [box.value for box in app.info]
 
 
-@pytest.mark.parametrize("choice, currency, kind, place, code, quantity", [
-    (THYAO, None, None, "Borsa İstanbul", "THYAO", "166"),
-    (AAPL, None, None, "ABD borsası", "AAPL", "166"),
-    (ETH, None, None, "Kripto", "ETH", "166,666666"),
-    ("", "TL", "Kripto (küsuratlı)", "Kripto", "", "166,666666"),
-    ("", "TL", "Hisse (tam adet)", "Borsa İstanbul", "", "166"),
-    ("", "Dolar", "Hisse (tam adet)", "ABD borsası", "", "166"),
+@pytest.mark.parametrize("choice, currency, kind, place, code, quantity, price, stop", [
+    (THYAO, None, None, "Borsa İstanbul", "THYAO", "166", "50", "47"),
+    (AAPL, None, None, "ABD borsası", "AAPL", "166", "50", "47"),
+    (ETH, None, None, "Kripto", "ETH", "166,666666", "50", "47"),
+    # a coin calculated in lira: its form reads dollars, so no price goes along
+    ("", "TL", "Kripto (küsuratlı)", "Kripto", "", "166,666666", "", ""),
+    ("", "TL", "Hisse (tam adet)", "Borsa İstanbul", "", "166", "50", "47"),
+    ("", "Dolar", "Hisse (tam adet)", "ABD borsası", "", "166", "50", "47"),
 ], ids=["bist", "us", "coin", "own-coin", "own-lira", "own-dollars"])
-def test_the_button_fills_the_form(panel, choice, currency, kind, place, code, quantity):
+def test_the_button_fills_the_form(
+    panel, choice, currency, kind, place, code, quantity, price, stop,
+):
     app = calculated(panel, choice, currency, kind)
 
     press(app, "to_karnem")
 
-    assert form(app) == (place, code, quantity, "50", "47", "01.01.2027")
+    assert form(app) == (place, code, quantity, price, stop, "01.01.2027")
 
 
 def test_the_button_replaces_what_was_typed_and_takes_the_day_of_istanbul(panel, monkeypatch):
@@ -1063,9 +1066,9 @@ def test_one_field_of_a_purchase_is_changed(panel, field, typed, changes):
 
 @pytest.mark.parametrize("field, typed, sentence", [
     ("new_quantity", "", "Kaç adet aldın: bu alanı doldur."),
-    ("new_price", "0", "Tanesini kaça aldın: 0'dan büyük olmalı."),
+    ("new_price", "0", "Tanesini kaç TL'ye aldın: 0'dan büyük olmalı."),
     ("new_day", "02.01.2027", "Ne zaman aldın: bugünden sonra olamaz."),
-    ("new_stop", "yok", "Zararı kesme fiyatı (varsa): bunu sayı olarak okuyamadım. "
+    ("new_stop", "yok", "Zararı kesme fiyatı (TL, varsa): bunu sayı olarak okuyamadım. "
                         "Örnek: 100.000 ya da 2.500,50"),
 ], ids=["quantity", "price", "day", "stop"])
 def test_a_wrong_field_of_a_change_is_named_and_nothing_is_written(
@@ -1144,3 +1147,108 @@ def test_only_one_action_is_open_also_under_a_sale(panel):
     press(app, f"delete {held.id}")
     assert TAKE_BACK not in written(app)
 
+
+
+# -- lira and dollars (#305) ----------------------------------------------------------
+
+COIN_PRICE = "TL ile aldıysan o günün dolar fiyatını yaz."
+
+
+def labels(app, *keys):
+    return [app.text_input(key=key).label for key in keys]
+
+
+def told_to_type(money):
+    return f"Hesaptaki adedi yazdım. Fiyatları {money} olarak sen yaz, sonra Kaydet'e bas."
+
+
+def test_the_form_asks_in_the_money_of_the_market_and_keeps_what_was_typed(panel):
+    app = panel.run()
+    app.text_input(key="bought_price").set_value("300")
+    app.text_input(key="bought_stop").set_value("250")
+
+    for place, to, money in (("Borsa İstanbul", "TL'ye", "TL"),
+                             ("ABD borsası", "dolara", "dolar"), ("Kripto", "dolara", "dolar")):
+        app.radio(key="bought_place").set_value(place).run()
+
+        assert labels(app, "bought_price", "bought_stop") == [
+            f"Tanesini kaç {to} aldın?", f"Zararı kesme fiyatı ({money}, varsa)"]
+        assert (COIN_PRICE in captions(app)) == (place == "Kripto")
+        assert [app.text_input(key=key).value for key in ("bought_price", "bought_stop")] == [
+            "300", "250"]
+
+    app.text_input(key="bought_price").set_value("")
+    press(app, "save_purchase")
+    assert "Tanesini kaç dolara aldın: bu alanı doldur." in errors(app)
+
+
+@pytest.mark.parametrize("instrument, to, money", [
+    (THYAO, "TL'ye", "TL"), (AAPL, "dolara", "dolar"), (ETH, "dolara", "dolar"),
+], ids=["bist", "us", "coin"])
+def test_a_sale_and_a_change_ask_in_the_money_of_the_market(panel, instrument, to, money):
+    one = keep(instrument, "10", "100", date(2026, 6, 1))
+    app = panel.run()
+
+    press(app, f"sell {one.id}")
+    assert labels(app, "sold_price") == [f"Tanesini kaç {to} sattın?"]
+    press(app, "save_sale")
+    assert f"Tanesini kaç {to} sattın: bu alanı doldur." in errors(app)
+
+    press(app, f"change {one.id}")
+    assert labels(app, "new_price", "new_stop") == [
+        f"Tanesini kaç {to} aldın?", f"Zararı kesme fiyatı ({money}, varsa)"]
+    app.text_input(key="new_price").set_value("")
+    app.text_input(key="new_stop").set_value("yok")
+    press(app, "save_change")
+    assert errors(app) == [
+        f"Tanesini kaç {to} aldın: bu alanı doldur.",
+        f"Zararı kesme fiyatı ({money}, varsa): bunu sayı olarak okuyamadım. "
+        "Örnek: 100.000 ya da 2.500,50",
+    ]
+
+
+@pytest.mark.parametrize("instrument, day, warning", [
+    (AAPL, date(2026, 9, 1), "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış ya da TL "
+     "olarak yazmış olabilirsin, hisse de bölünmüş olabilir. Değiştir'e bas, adedi ve fiyatı "
+     "dolar olarak yaz."),
+    (ETH, date(2026, 12, 30), "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış ya da TL "
+     "olarak yazmış olabilirsin. Değiştir'e bas, fiyatı dolar olarak yaz."),
+], ids=["us-stock", "coin"])
+def test_a_dollar_price_far_from_its_day_may_have_been_typed_in_lira(
+    panel, instrument, day, warning,
+):
+    keep(instrument, "1", "9000", day)  # the closes of those days: 200 and 100
+
+    app = panel.run()
+
+    assert [element.value for element in app.warning] == [warning]
+
+
+@pytest.mark.parametrize("choice, currency, kind, by_hand, wanted", [
+    ("", "TL", "Kripto (küsuratlı)", None, "dolar"),
+    (ETH, None, None, "TL", "dolar"),
+    (AAPL, None, None, "TL", "dolar"),
+    (THYAO, None, None, "Dolar", "TL"),
+], ids=["own-coin-in-lira", "coin-turned-to-lira", "us-turned-to-lira", "bist-turned-to-dollars"])
+def test_no_price_is_handed_over_in_the_wrong_money(
+    panel, choice, currency, kind, by_hand, wanted,
+):
+    app = calculated(panel, choice, currency, kind)
+    if by_hand:
+        app.radio(key="currency").set_value(by_hand).run()
+    app.text_input(key="bought_price").set_value("999")
+
+    press(app, "to_karnem")
+
+    assert form(app)[3:5] == ("", "")
+    assert [box.value for box in app.info] == [told_to_type(wanted)]
+
+
+def test_the_sentence_over_a_form_without_prices_follows_its_market(panel):
+    app = calculated(panel, ETH)
+    app.radio(key="currency").set_value("TL").run()
+    press(app, "to_karnem")
+
+    app.radio(key="bought_place").set_value("Borsa İstanbul").run()
+
+    assert [box.value for box in app.info] == [told_to_type("TL")]

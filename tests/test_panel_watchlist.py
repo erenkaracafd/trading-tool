@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 THYAO, AAPL = "EQUITY:XIST:THYAO", "EQUITY:XNAS:AAPL"
 ETH = "CRYPTO:BINANCE:SPOT:ETH-USDT"
 NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
+ASK_DOLLARS = "Toplam paranı dolar olarak yaz."
 TOO_OLD = "Son fiyat çok eski, artık işlem görmüyor olabilir."
 NOW = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)  # "today" of the page
 
@@ -466,7 +467,7 @@ def test_without_a_usable_stop_the_calculator_says_so(panel, history, price, sto
     app = panel.run()
 
     assert choose(app, AAPL)[2:] == (price, stop)
-    assert sentence in [caption.value for caption in app.caption]
+    assert f"{sentence} {ASK_DOLLARS}" in [caption.value for caption in app.caption]
 
 
 def test_writing_by_hand_again_changes_no_field(panel):
@@ -488,7 +489,7 @@ def test_a_choice_without_a_price_empties_the_price_fields(panel, answer):
     choose(app, "CRYPTO:BINANCE:SPOT:BTC-USDT")
 
     assert choose(app, ETH)[2:] == ("", "")
-    assert NOT_FILLED in [caption.value for caption in app.caption]
+    assert f"{NOT_FILLED} {ASK_DOLLARS}" in [caption.value for caption in app.caption]
 
 
 # -- the lines of the list (#295) ----------------------------------------------------
@@ -565,3 +566,93 @@ def test_a_line_goes_with_the_entry_that_is_taken_out(panel):
 
     app.button(key=f"remove {AAPL}").click().run()
     assert "**Listen**" not in written(app) and not lines(app)
+
+
+# -- lira and dollars (#305) -------------------------------------------------------
+
+
+def money(app):
+    """The money field as it stands: its label and what it holds."""
+    field = app.text_input(key="capital")
+    return field.label, field.value
+
+
+def note(app):
+    """The note under the fields of a chosen entry."""
+    [said] = [caption.value for caption in app.caption
+              if caption.value.startswith(("Alış fiyatına", NOT_FILLED))]
+    return said
+
+
+def type_into(app, key, text):
+    app.text_input(key=key).set_value(text).run()
+    assert len(app.exception) == 0
+
+
+@pytest.mark.parametrize("together, answer", [
+    (False, None), (True, None), (False, NetworkError("down")),
+], ids=["one-after-the-other", "typed-and-chosen-at-once", "no-price"])
+def test_typed_lira_do_not_count_as_dollars(panel, together, answer):
+    keep(THYAO, AAPL)
+    if answer:
+        panel.service.answers["AAPL"] = answer
+    app = panel.run()
+    app.text_input(key="capital").set_value("100.000")
+    app.text_input(key="open_risk").set_value("1.000")
+    if not together:
+        app.run()
+
+    choose(app, AAPL)
+
+    assert money(app) == ("Toplam paran (dolar)", "")
+    assert app.text_input(key="open_risk").value == "0"  # that of Karnem again
+    assert note(app).endswith(f" {ASK_DOLLARS}")
+    assert "Alabileceğin adet" not in [metric.label for metric in app.metric]
+    choose(app, THYAO)
+    assert money(app) == ("Toplam paran (TL)", "100.000")
+
+
+def test_each_money_keeps_the_amount_that_was_typed_in_it(panel):
+    save_yahoo(True)  # a price for each, so that the note is the same
+    panel.service.answers["THYAO"] = candles()
+    keep(THYAO, AAPL)
+    app = panel.run()
+    choose(app, THYAO)
+    assert note(app) == FILLED_WITH_A_STOP  # lira before it: nothing to ask
+    choose(app, AAPL)
+    type_into(app, "capital", "3.000")
+    assert note(app) == FILLED_WITH_A_STOP
+
+    choose(app, THYAO)
+    assert money(app) == ("Toplam paran (TL)", "")
+    assert note(app) == f"{FILLED_WITH_A_STOP} Toplam paranı TL olarak yaz."
+    type_into(app, "capital", "100.000")
+    choose(app, "")  # writing by hand in between changes no field
+    assert money(app) == ("Toplam paran (TL)", "100.000")
+
+    choose(app, AAPL)
+    assert money(app) == ("Toplam paran (dolar)", "3.000")
+    type_into(app, "capital", "")  # an emptied field stays empty
+    choose(app, THYAO)
+    assert money(app)[1] == "100.000"
+    choose(app, AAPL)
+    assert money(app)[1] == ""
+
+
+def test_a_click_on_the_currency_and_a_choice_in_it_leave_every_text(panel):
+    keep(THYAO, AAPL)
+    app = panel.run()
+    type_into(app, "capital", "100.000")  # lira
+    type_into(app, "open_risk", "1.000")
+    app.radio(key="currency").set_value("Dolar").run()  # by hand: all mean dollars now
+    assert money(app) == ("Toplam paran (dolar)", "100.000")
+
+    choose(app, AAPL)  # in dollars: no change of currency
+    assert money(app) == ("Toplam paran (dolar)", "100.000")
+    assert app.text_input(key="open_risk").value == "1.000"
+    assert note(app) == FILLED_WITH_A_STOP
+
+    choose(app, THYAO)
+    assert money(app)[1] == "100.000"  # typed as lira
+    choose(app, AAPL)
+    assert money(app)[1] == ""  # never typed as dollars

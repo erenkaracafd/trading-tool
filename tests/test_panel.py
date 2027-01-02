@@ -211,3 +211,15 @@ def test_a_wrong_input_shows_its_error_and_no_result(page, amounts, error):
     assert [element.value for element in page.error] == [error]
     assert len(page.metric) == 0
     assert page.caption[-1].value == "Yatırım tavsiyesi değildir."
+
+
+def test_the_money_field_names_its_money_and_its_message_does_not(page):
+    assert page.text_input(key="capital").label == "Toplam paran (TL)"
+    page.radio[0].set_value("Dolar")
+
+    fill(page, "çok", "50", "47")
+
+    assert page.text_input(key="capital").label == "Toplam paran (dolar)"
+    assert [element.value for element in page.error] == [
+        "Toplam paran: bunu sayı olarak okuyamadım. Örnek: 100.000 ya da 2.500,50"
+    ]
