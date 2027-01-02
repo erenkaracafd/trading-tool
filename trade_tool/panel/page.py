@@ -17,6 +17,7 @@ from trade_tool.panel.market_section import (
 )
 from trade_tool.panel.portfolio_section import OpenRisk, fill_purchase, portfolio_section
 from trade_tool.panel.position_size import plan_position
+from trade_tool.panel.positions import PositionFile, PositionFileError
 from trade_tool.panel.turkish_numbers import read_number, write_number
 
 # The sign after an amount, and "from" and "to" as they follow that sign. The dollar
@@ -34,6 +35,12 @@ _NO_STOP = (
 )
 _NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
 _OPEN_RISK = "Açık olan diğer alışlarının toplam riski"
+_FIRST_STEPS = (
+    "Nereden başlayacaksın?\n"
+    '1. "Listeme ekle" bölümünü aç ve takip ettiğin hisseyi ya da kriptoyu ekle.\n'
+    '2. Bir şey almayı düşünürsen "Ne kadar alabilirim?" kaç adet alabileceğini hesaplar.\n'
+    '3. Aldıklarını "Karnem" bölümüne yaz, ne kazandırdıklarını orada görürsün.'
+)
 
 
 def run_panel() -> None:
@@ -50,6 +57,7 @@ def run_panel() -> None:
     )
     st.title("Panel", anchor=False)
     st.write("Al ya da sat demez. Durumu gösterir ve hesabı yapar, kararı sen verirsin.")
+    _first_steps()
     markets = st.container()  # filled last, so that the calculator never waits for a price
     fields = _position_size()
     answer = st.container()  # filled after Karnem, which knows the open risk
@@ -63,6 +71,17 @@ def run_panel() -> None:
         # Karnem's form was drawn before the click was seen: draw the page once more. Only
         # now, because a field that is not drawn before st.rerun() loses what it holds.
         st.rerun()
+
+
+def _first_steps() -> None:
+    """Say where to begin while the list is empty and nothing is entered in Karnem."""
+    place = st.empty()  # it stays when the box goes, or "Listeme ekle" closes after "Ekle"
+    try:
+        empty = listed() == [] and PositionFile().load() == []
+    except PositionFileError:  # a file that cannot be read is not empty
+        return
+    if empty:
+        place.info(_FIRST_STEPS)
 
 
 def _choice() -> None:
