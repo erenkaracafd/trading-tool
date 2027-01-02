@@ -75,6 +75,7 @@ class PortfolioFigures:
     open_totals: OpenTotals
     sold_totals: Totals
     worst_fall_pct: float | None  # all of it, in dollars; None without a purchase or late closes
+    last_day: date  # the last one that is known, of a close, of the dollar rate or of an entry
 
 
 def _by_day(series: pd.Series | None) -> tuple[list[date], list[float]]:
@@ -288,4 +289,75 @@ def calculate_portfolio(
             [(one.position, lira, held) for one, lira, held in rows if one.value is not None],
             rates,
         ),
+        last_day=last_day,
     )
+
+
+def _held_open(result: PortfolioFigures) -> list[PositionFigures]:
+    """The open positions that have a value: those of ``open_totals``."""
+    return [one for one in result.positions
+            if one.position.sold_day is None and one.value is not None]
+
+
+def days_of_open(
+    result: PortfolioFigures,
+    *,
+    closes: Mapping[str, pd.Series | None],
+    dollar_in_lira: pd.Series | None,
+    indexes: Mapping[str, tuple[pd.Series | None, str]],
+) -> list[date]:
+    """The days for which ``open_by_day`` has figures, oldest first: from the first purchase that
+    is open and has a value on, the days of such purchases and each day with a close of one of
+    them, a dollar rate or a level of an index, up to the last day that is known."""
+    held = _held_open(result)
+    if not held:
+        return []
+    days = {one.position.day for one in held}
+    for series in [dollar_in_lira, *(series for series, _ in indexes.values()),
+                   *(closes.get(one.position.instrument) for one in held)]:
+        days.update(_by_day(series)[0])
+    first = min(one.position.day for one in held)
+    return sorted(day for day in days if first <= day <= result.last_day)
+
+
+def open_by_day(
+    result: PortfolioFigures,
+    *,
+    closes: Mapping[str, pd.Series | None],
+    dollar_in_lira: pd.Series | None,
+    indexes: Mapping[str, tuple[pd.Series | None, str]],
+) -> pd.DataFrame:
+    """The open purchases that have a value, in dollars, for each of ``days_of_open``.
+
+    ``cost`` is what those made by then have cost, ``value`` what they were worth, and the column
+    of an index what the same dollars were worth in it; an index that cannot be told for one of
+    them has no column.  The last row holds the figures of ``result.open_totals``.  *result* is
+    that of ``calculate_portfolio`` for the same series, and its ``open_totals`` must tell
+    ``cost_usd`` and ``value_usd``.
+    """
+    rates = _by_day(dollar_in_lira)
+    told = {name: (_by_day(series), money) for name, (series, money) in indexes.items()
+            if result.open_totals.index_value_usd[name] is not None}
+    held = []
+    for one in _held_open(result):
+        days, values = _by_day(closes.get(one.position.instrument))
+        first = bisect_left(days, one.position.day)  # only closes from the purchase day on count
+        lira = instrument_from_canonical_id(one.position.instrument).venue == "XIST"
+        held.append((one, lira, (days[first:], values[first:])))
+    days = days_of_open(result, closes=closes, dollar_in_lira=dollar_in_lira, indexes=indexes)
+    rows = []
+    for day in days:
+        row = dict.fromkeys(("cost", "value", *told), 0.0)
+        for one, lira, since in held:
+            position = one.position
+            if position.day > day:
+                continue
+            price = _at(since, day) or float(position.price)  # without a close: what it cost
+            row["cost"] += one.cost_usd
+            row["value"] += _in_both(float(position.quantity) * price, lira, _at(rates, day))[1]
+            for name, (index, money) in told.items():
+                gain = _gain_pct(_index_in_dollars(index, money, rates, day),
+                                 _index_in_dollars(index, money, rates, position.day))
+                row[name] += one.cost_usd * (1 + gain / 100)
+        rows.append(row)
+    return pd.DataFrame(rows, index=days)

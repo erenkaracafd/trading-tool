@@ -10,7 +10,7 @@ from decimal import Decimal
 import pandas as pd
 import pytest
 
-from trade_tool.panel.portfolio import calculate_portfolio
+from trade_tool.panel.portfolio import calculate_portfolio, open_by_day
 from trade_tool.panel.positions import Position, PositionFile, PositionFileError
 
 
@@ -236,6 +236,84 @@ def test_nothing_entered():
     assert (result.open_totals.cost_usd, result.open_totals.value_try) == (0, 0)
     assert (result.open_totals.gain_pct_usd, result.open_totals.open_risk_try) == (None, 0)
     assert (result.sold_totals.value_usd, result.sold_totals.gain_pct_try) == (0, None)
+
+
+# ---- the open purchases by day (#290) ----------------------------------------------------
+
+
+THE_TWO = [  # the purchases of the example, on different days: one in lira, one in dollars
+    held("EQUITY:XIST:THYAO", "100", "300", "2026-06-01"),
+    held("EQUITY:XNAS:AAPL", "2", "200", "2026-09-01"),
+]
+THEIR_CLOSES = {
+    "EQUITY:XIST:THYAO": {"2026-06-01": 300, "2026-09-01": 300, "2026-12-31": 360},
+    "EQUITY:XNAS:AAPL": {"2026-09-01": 200, "2026-12-31": 230},
+}
+
+
+def open_days(positions, closes, rate=RATE, spy=SPY, bist=BIST):
+    """The figures of *positions*, and the open ones together by day."""
+    given = {
+        "closes": {name: series(values) for name, values in closes.items()},
+        "dollar_in_lira": series(rate),
+        "indexes": {"SPY": (series(spy), "USD"), "BIST100": (series(bist), "TRY")},
+    }
+    result = calculate_portfolio(positions, **given)
+    return result, open_by_day(result, **given)
+
+
+def test_the_open_purchases_by_day():
+    # on 1 October there is only a dollar rate: the last closes count, changed at that rate
+    _, days = open_days(THE_TWO, THEIR_CLOSES, rate={**RATE, "2026-10-01": 48})
+
+    assert list(days.index) == [
+        date(2026, 6, 1), date(2026, 9, 1), date(2026, 10, 1), date(2026, 12, 31)]
+    assert days.to_dict("list") == {
+        "cost": close([750, 1150, 1150, 1150]),
+        "value": close([750, 1066.67, 1025, 1180]),
+        "SPY": close([750, 1187.5, 1187.5, 1244.05]),
+        "BIST100": close([750, 1200, 1125, 1170]),
+    }
+
+
+def test_the_last_point_of_each_line_is_the_figure_of_the_open_purchases():
+    # each source ends on another day, SPY last of all, and what is sold does not count
+    sold = held("EQUITY:XNAS:MSFT", "1", "50", "2026-05-01", sold=("80", "2026-07-01"))
+    closes = {"EQUITY:XIST:THYAO": {"2026-06-01": 300, "2026-12-29": 330},
+              "EQUITY:XNAS:AAPL": {"2026-09-01": 200, "2026-12-31": 230},
+              "EQUITY:XNAS:MSFT": {"2026-05-01": 50, "2026-07-01": 80}}
+
+    result, days = open_days([sold, *THE_TWO], closes,
+                             rate={"2026-05-01": 39, "2026-06-01": 40, "2026-12-30": 50},
+                             spy={**SPY, "2027-01-04": 700})
+
+    assert (days.index[0], days.index[-1]) == (date(2026, 6, 1), date(2026, 12, 31))
+    both = result.open_totals
+    assert days.iloc[-1].to_dict() == pytest.approx(
+        {"cost": both.cost_usd, "value": both.value_usd, **both.index_value_usd})
+
+
+@pytest.mark.parametrize("series_of_index, columns", [
+    ({"bist": {}}, ["cost", "value", "SPY"]),
+    ({"spy": {"2026-09-01": 630, "2026-12-31": 660}}, ["cost", "value", "BIST100"]),
+], ids=["no-bist", "spy-begins-after-a-purchase"])
+def test_an_index_that_cannot_be_told_has_no_line(series_of_index, columns):
+    _, days = open_days(THE_TWO, THEIR_CLOSES, **series_of_index)
+
+    assert list(days.columns) == columns
+
+
+def test_without_a_close_a_purchase_is_worth_what_it_cost_at_the_rate_of_the_day():
+    # bought on a Saturday: the first close since is that of Monday
+    one = held("EQUITY:XIST:THYAO", "1", "300", "2026-06-06")
+
+    _, days = open_days([one], {"EQUITY:XIST:THYAO": {"2026-06-05": 290, "2026-06-08": 310}},
+                        rate={"2026-06-05": 40, "2026-06-07": 50},
+                        spy={"2026-06-05": 600}, bist={"2026-06-05": 10_000})
+
+    assert list(days.index) == [date(2026, 6, 6), date(2026, 6, 7), date(2026, 6, 8)]
+    assert list(days["cost"]) == close([7.5, 7.5, 7.5])
+    assert list(days["value"]) == close([7.5, 6, 6.2])
 
 
 # ---- the file ----------------------------------------------------------------------------

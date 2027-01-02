@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -12,7 +13,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from trade_tool.panel.charts import market_picture, purchase_picture
+from trade_tool.panel.charts import (
+    line_names, market_picture, portfolio_picture, purchase_picture,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 END = date(2026, 12, 31)
@@ -66,7 +69,6 @@ def test_each_line_has_its_look():
     assert {(line.mode, line.fill) for line in lines} == {("lines", None)}
     layout = figure.layout
     assert (layout.height, layout.title.text, layout.xaxis.showgrid) == (260, None, False)
-    assert (layout.legend.orientation, layout.legend.yanchor) == ("h", "bottom")  # above
 
 
 def test_a_picture_stays_where_it_is():
@@ -74,7 +76,30 @@ def test_a_picture_stays_where_it_is():
 
     assert (layout.dragmode, layout.xaxis.fixedrange, layout.yaxis.fixedrange) == (
         False, True, True)
-    assert (layout.legend.itemclick, layout.legend.itemdoubleclick) == (False, False)
+
+
+def names_written(figure):
+    """The width and the look of the stroke and the name of each line, as the page writes them
+    above a picture."""
+    return re.findall(
+        r'height:([^;]+);background:([^"]+)"></span><span style="opacity:0\.6">([^<]+)</span>',
+        line_names(figure))
+
+
+def dashes(length):
+    return f"repeating-linear-gradient(90deg,#808080 0 {length}px,transparent 0 {2 * length}px)"
+
+
+def test_the_page_writes_the_names_of_the_lines_itself():
+    figure = purchase([10, 11], 10, stop=9)
+
+    assert figure.layout.showlegend is False  # Plotly shows no list
+    assert names_written(figure) == [
+        ("2px", "#257de0", "Fiyat"),
+        ("1.5px", dashes(9), "Alış fiyatın"),
+        ("1.5px", dashes(3), "Zararı kesme fiyatın"),
+    ]
+    assert "flex-wrap:wrap" in line_names(figure)  # on a narrow page
 
 
 @pytest.mark.parametrize("price, decimals, under_the_pointer, beside", [
@@ -117,6 +142,29 @@ def test_the_lines_of_a_purchase_are_level_and_written_like_their_prices():
 
     assert [list(line.y) for line in figure.data] == [[99, 105], [100, 100], [95, 95]]
     assert [line.customdata[-1] for line in figure.data] == ["105,00 $", "100,00 $", "95,0000 $"]
+
+
+def test_the_lines_of_the_portfolio():
+    figures = {"cost": [750, 1150], "value": [750, 3200 / 3],
+               "SPY": [750, 1187.5], "BIST100": [750, 1200]}
+    days = pd.DataFrame(figures, index=[date(2026, 6, 1), date(2026, 9, 1)])
+
+    figure = portfolio_picture(days)
+    lines = figure.data
+
+    assert [(line.name, line.line.color, line.line.width, line.line.dash, line.line.shape)
+            for line in lines] == [
+        ("Koyduğun para", "#808080", 1.5, "dash", "hv"),  # in steps
+        ("Değeri", "#257de0", 2, "solid", "linear"),
+        ("SPY'ye koysaydın", "#e76624", 2, "solid", "linear"),
+        ("BIST 100'e koysaydın", "#00a888", 2, "solid", "linear"),
+    ]
+    assert (figure.layout.showlegend, names_written(figure)) == (False, [
+        ("1.5px", dashes(9), "Koyduğun para"), ("2px", "#257de0", "Değeri"),
+        ("2px", "#e76624", "SPY'ye koysaydın"), ("2px", "#00a888", "BIST 100'e koysaydın"),
+    ])
+    assert lines[1].customdata[-1] == "1.066,67 $"
+    assert len(portfolio_picture(days[["cost", "value"]]).data) == 2  # no index to show
 
 
 def test_plotly_is_imported_only_when_a_picture_is_drawn():
