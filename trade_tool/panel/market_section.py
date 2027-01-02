@@ -100,11 +100,13 @@ def market_section() -> None:
             st.write("Listen okunamadı, dosyaya dokunmadım.")
         if entries:
             st.markdown("**Listen**")
-        for instrument in entries or []:
-            _entry(instrument)
-    with st.expander("Listeme ekle"):
+            with st.container(gap="xsmall"):  # closer than the rest, so they read as a list
+                for instrument in entries:
+                    _entry(instrument)
+    # With their icons these two do not look like entries of the list.
+    with st.expander("Listeme ekle", icon=":material/add:"):
         _add_form(broken=entries is None)
-    with st.expander("Bunlar ne demek?"):
+    with st.expander("Bunlar ne demek?", icon=":material/help:"):
         for sentence in _MEANINGS:
             st.write(sentence)
     names = ["Binance", "Alpaca"]
