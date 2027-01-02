@@ -738,9 +738,9 @@ def test_the_open_risk_is_that_of_karnem_in_the_chosen_money(panel):
 def test_a_typed_open_risk_stays(panel):
     keep_the_example(THYAO="320")
     app = panel.run()
+    app.radio(key="currency").set_value("Dolar").run()
     app.text_input(key="open_risk").set_value("1.000").run()
 
-    app.radio(key="currency").set_value("Dolar").run()
     buy(app, "Kripto", "ETH", quantity="1", price="100", day="30.12.2026", stop="50")
 
     assert risk(app) == "1.000"
@@ -924,7 +924,7 @@ def calculated(panel, choice="", currency="TL", kind="Hisse (tam adet)", capital
     if choice:
         app.selectbox(key="choice").set_value(choice).run()
     else:
-        app.radio(key="currency").set_value(currency)
+        app.radio(key="currency").set_value(currency).run()
         app.radio(key="kind").set_value(kind)
     for key, text in (("capital", capital), ("entry", entry), ("stop", stop)):
         app.text_input(key=key).set_value(text)
@@ -1298,6 +1298,7 @@ def test_no_price_is_handed_over_in_the_wrong_money(
     app = calculated(panel, choice, currency, kind)
     if by_hand:
         app.radio(key="currency").set_value(by_hand).run()
+        app.text_input(key="capital").set_value("100.000").run()  # the click emptied it
     app.text_input(key="bought_price").set_value("999")
 
     press(app, "to_karnem")
@@ -1309,6 +1310,7 @@ def test_no_price_is_handed_over_in_the_wrong_money(
 def test_the_sentence_over_a_form_without_prices_follows_its_market(panel):
     app = calculated(panel, ETH)
     app.radio(key="currency").set_value("TL").run()
+    app.text_input(key="capital").set_value("100.000").run()  # the click emptied it
     press(app, "to_karnem")
 
     app.radio(key="bought_place").set_value("Borsa İstanbul").run()

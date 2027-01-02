@@ -124,19 +124,25 @@ def _fill() -> None:
     st.session_state.update(entry=entry, stop=stop, note=note)
 
 
+def _click_currency() -> None:
+    """A click on ``Para birimi`` treats the money as a choice does."""
+    _change_currency(st.session_state["currency"])
+
+
 def _change_currency(currency: str) -> None:
-    """Give the calculator the money of a choice. No number may pass from one money into the
-    other: ``Toplam paran`` gets what was last typed in the new one, or nothing, and the open
-    risk is that of Karnem again."""
-    _note_money()  # when it is typed and chosen at once: before the field is written over
-    if currency == st.session_state["currency"]:
+    """Give the calculator the money of a choice or of a click. No number may pass from one
+    money into the other: ``Toplam paran`` gets what was last typed in the new one, or nothing,
+    and the open risk is that of Karnem again."""
+    # When it is typed and chosen or clicked at once: before the field is written over.
+    _note_money()
+    if currency == st.session_state["money_of"]:  # after a click the radio holds the new one
         return
     brought = st.session_state.get("amounts", {}).get(currency, "")
     st.session_state.update(
-        currency=currency, capital=brought,
+        currency=currency, money_of=currency, capital=brought,
         amount_seen=brought,  # brought, not typed: nothing new to note
         money_changed=True, risk_typed=False,
-        open_risk="",  # typed and chosen at once: its on_change can come after this one
+        open_risk="",  # typed and changed at once: its on_change can come after this one
     )
 
 
@@ -147,15 +153,17 @@ def _bring_kept_money() -> None:
         return
     amounts = load_money() or {}  # a file that cannot be read counts as none
     brought = amounts.get("TL", "")
-    st.session_state.update(amounts=amounts, amount_seen=brought, capital=brought)
+    st.session_state.update(
+        amounts=amounts, money_of="TL", amount_seen=brought, capital=brought,
+    )
 
 
 def _note_money() -> None:
-    """Keep a newly typed ``Toplam paran`` as that of the money the calculator is in, for this
+    """Keep a newly typed ``Toplam paran`` as that of the money it was typed in, for this
     visit and for the next."""
     typed = st.session_state["capital"]
     if typed != st.session_state.get("amount_seen", ""):
-        currency = st.session_state["currency"]
+        currency = st.session_state["money_of"]  # not the radio, which may just have changed
         st.session_state.setdefault("amounts", {})[currency] = typed
         st.session_state["amount_seen"] = typed
         _keep_money(currency, typed)
@@ -196,7 +204,10 @@ def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
     _bring_kept_money()
     st.subheader("Ne kadar alabilirim?", anchor=False)
     _choice()
-    currency = st.radio("Para birimi", list(_CURRENCIES), horizontal=True, key="currency")
+    currency = st.radio(
+        "Para birimi", list(_CURRENCIES), horizontal=True, key="currency",
+        on_change=_click_currency,
+    )
     kind = st.radio("Ne alıyorsun?", list(_WHOLE_UNITS), horizontal=True, key="kind")
     money = MONEY_WORDS[currency][0]
     typed = {
@@ -210,11 +221,12 @@ def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
         ),
     }
     _note_money()
-    if st.session_state["choice"]:  # as long as the choice stands
-        note = st.session_state["note"]
-        if st.session_state.get("money_changed") and not typed[_CAPITAL].strip():
-            note = f"{note} Toplam paranı {money} olarak yaz."
-        st.caption(note)
+    line = st.empty()  # always there: a line that came or went would close an expander below
+    said = [st.session_state["note"]] if st.session_state["choice"] else []  # while it stands
+    if st.session_state.get("money_changed") and not typed[_CAPITAL].strip():
+        said.append(f"Toplam paranı {money} olarak yaz.")
+    if said:
+        line.caption(" ".join(said))
     risk_pct = st.select_slider(
         "Bu alış kötü giderse paranın en fazla ne kadarını kaybetmeye razısın?",
         options=_RISK_SHARES,

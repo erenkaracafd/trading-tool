@@ -157,7 +157,7 @@ def test_an_emptied_open_risk_counts_as_none(page):
 
 
 def test_dollars_and_parts_of_a_coin(page):
-    page.radio[0].set_value("Dolar")
+    page.radio[0].set_value("Dolar").run()  # clicked first, then typed
     page.radio[1].set_value("Kripto (küsuratlı)")
     page.select_slider[0].set_value(Decimal("1"))
     fill(page, "1.000", "60.000", "57.000")
@@ -219,7 +219,7 @@ def test_a_wrong_input_shows_its_error_and_no_result(page, amounts, error):
 def test_the_money_field_names_its_money_and_its_message_does_not(page):
     assert page.text_input(key="capital").label == "Toplam paran (TL)"
     assert page.text_input(key="capital").placeholder == "100.000"
-    page.radio[0].set_value("Dolar")
+    page.radio[0].set_value("Dolar").run()  # clicked first, then typed
 
     fill(page, "çok", "50", "47")
 

@@ -640,23 +640,23 @@ def test_each_money_keeps_the_amount_that_was_typed_in_it(panel):
     assert money(app)[1] == ""
 
 
-def test_a_click_on_the_currency_and_a_choice_in_it_leave_every_text(panel):
+def test_a_choice_in_the_currency_of_the_field_leaves_every_text(panel):
     keep(THYAO, AAPL)
     app = panel.run()
     type_into(app, "capital", "100.000")  # lira
+    app.radio(key="currency").set_value("Dolar").run()
+    type_into(app, "capital", "3.000")
     type_into(app, "open_risk", "1.000")
-    app.radio(key="currency").set_value("Dolar").run()  # by hand: all mean dollars now
-    assert money(app) == ("Toplam paran (dolar)", "100.000")
 
     choose(app, AAPL)  # in dollars: no change of currency
-    assert money(app) == ("Toplam paran (dolar)", "100.000")
+    assert money(app) == ("Toplam paran (dolar)", "3.000")
     assert app.text_input(key="open_risk").value == "1.000"
     assert note(app) == FILLED_WITH_A_STOP
 
     choose(app, THYAO)
     assert money(app)[1] == "100.000"  # typed as lira
     choose(app, AAPL)
-    assert money(app)[1] == ""  # never typed as dollars
+    assert money(app)[1] == "3.000"  # typed as dollars
 
 
 # -- the money of the visit before (#312) --------------------------------------------
@@ -764,3 +764,108 @@ def test_the_first_steps_stay_when_only_an_amount_was_typed(panel):
 
     assert money(app)[1] == "100.000"
     assert any(box.value.startswith("Nereden başlayacaksın?") for box in app.info)
+
+
+# -- a click on the currency (#315) --------------------------------------------------
+
+ASK_LIRA = "Toplam paranı TL olarak yaz."
+
+
+def click(app, currency):
+    app.radio(key="currency").set_value(currency).run()
+    assert len(app.exception) == 0
+
+
+def said(app):
+    return [caption.value for caption in app.caption]
+
+
+def test_a_click_on_dollars_leaves_the_kept_lira_behind(panel):
+    type_into(panel.run(), "capital", "100.000")
+    app = panel.run()  # a new visit starts with the kept lira
+    type_into(app, "entry", "50")
+    type_into(app, "stop", "47")
+    assert "Alabileceğin adet" in [metric.label for metric in app.metric]
+
+    click(app, "Dolar")
+
+    assert money(app) == ("Toplam paran (dolar)", "")
+    assert "Alabileceğin adet" not in [metric.label for metric in app.metric]
+    assert ASK_DOLLARS in said(app)
+
+
+def test_a_click_back_brings_the_lira_back(panel):
+    app = panel.run()
+    type_into(app, "capital", "100.000")
+    click(app, "Dolar")
+
+    click(app, "TL")
+
+    assert money(app) == ("Toplam paran (TL)", "100.000")
+    assert ASK_LIRA not in said(app)
+
+
+def test_dollars_of_an_earlier_visit_come_with_the_click(panel):
+    app = panel.run()
+    click(app, "Dolar")
+    type_into(app, "capital", "3.000")
+    app = panel.run()
+
+    click(app, "Dolar")
+    assert money(app) == ("Toplam paran (dolar)", "3.000")
+
+    click(app, "TL")
+    assert money(app)[1] == "" and ASK_LIRA in said(app)  # no lira was ever typed
+
+
+def test_after_a_click_the_note_of_a_choice_ends_with_the_line(panel):
+    keep(AAPL)
+    app = panel.run()
+    choose(app, AAPL)
+    type_into(app, "capital", "3.000")
+
+    click(app, "TL")
+
+    assert note(app) == f"{FILLED_WITH_A_STOP} {ASK_LIRA}"
+
+
+def test_a_click_leaves_the_price_and_the_stop(panel):
+    app = panel.run()
+    type_into(app, "entry", "50")
+    type_into(app, "stop", "47")
+
+    click(app, "Dolar")
+
+    assert (app.text_input(key="entry").value, app.text_input(key="stop").value) == ("50", "47")
+
+
+def test_a_click_takes_a_typed_open_risk_away(panel):
+    app = panel.run()
+    type_into(app, "open_risk", "1.000")
+
+    click(app, "Dolar")
+
+    assert app.text_input(key="open_risk").value == "0"  # that of Karnem: nothing is bought
+
+
+def test_an_amount_typed_and_clicked_away_at_once_is_lira(panel):
+    app = panel.run()
+    app.text_input(key="capital").set_value("100.000")
+
+    click(app, "Dolar")  # one run with both
+
+    assert money(app)[1] == ""
+    assert amounts_in_the_file()["money"] == {"TL": "100.000"}
+    click(app, "TL")
+    assert money(app)[1] == "100.000"
+
+
+def test_a_click_writes_nothing(panel):
+    app = panel.run()
+    type_into(app, "capital", "100.000")
+    CALCULATOR_PATH.unlink()  # a click that writes would bring it back
+
+    click(app, "Dolar")
+    click(app, "TL")
+
+    assert money(app)[1] == "100.000" and not CALCULATOR_PATH.exists()
