@@ -253,6 +253,7 @@ def _open_box(one: PositionFigures, candles: pd.DataFrame | None) -> None:
             day = closes.index[-1].date()
             sentence += f", {_long_day(day)} kapanışı {_price(last, instrument)}"
         st.write(f"{sentence}.")
+        st.write(_paid_and_worth(one, instrument))
         if position.stop is not None:
             st.write(_stop_line(position.stop, one.at_stop, instrument))
         doubt = None if candles is None else _against_its_day(one, instrument, candles)
@@ -267,6 +268,17 @@ def _open_box(one: PositionFigures, candles: pd.DataFrame | None) -> None:
         if closes is not None:
             _picture_of_purchase(position, instrument, closes)
         _actions(position)
+
+
+def _paid_and_worth(one: PositionFigures, instrument: Instrument) -> str:
+    """What a purchase has cost, and what it is worth now or what its sale has brought."""
+    sign = "TL" if instrument.venue == "XIST" else r"\$"
+    paid = f"Toplam {_money(one.cost, sign)} ödedin"
+    if one.position.sold_day is not None:
+        return f"{paid}, eline {_money(one.value, sign)} geçti."
+    if one.value is None or one.waiting:  # before a close of its own the value is the cost
+        return f"{paid}."
+    return f"{paid}, şimdi {_money(one.value, sign)} ediyor."
 
 
 def _against_its_day(
@@ -335,6 +347,7 @@ def _sold(result: PortfolioFigures) -> None:
                     f"{_bought(position, instrument)}, {_on(position.sold_day)} "
                     f"{_price(position.sold_price, instrument)}{_ending(instrument)} sattın."
                 )
+                st.write(_paid_and_worth(one, instrument))
                 _gains(one, with_fall=False)
                 _take_back(position)
 
