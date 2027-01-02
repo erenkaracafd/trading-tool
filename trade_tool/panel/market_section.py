@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pandas as pd
@@ -21,6 +21,7 @@ from trade_tool.market_data.provider import (
     AuthenticationError, InstrumentNotFoundError, InsufficientDataError,
 )
 from trade_tool.market_data.service import MarketDataService
+from trade_tool.panel.charts import CONFIG, market_picture
 from trade_tool.panel.market_state import MarketState, closes_state, market_state
 from trade_tool.panel.positions import PositionFile, PositionFileError
 from trade_tool.panel.prices import (
@@ -38,6 +39,8 @@ from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 _LOG = logging.getLogger(__name__)
 
 _FIXED = {BITCOIN: BITCOIN_NAME, SPY: SPY_NAME}
+SWITCH = "Grafiği göster"  # under a box; while it is on, its picture stands there
+_PICTURE_BACK = timedelta(days=730)  # the year shown, and the closes before it for the average
 # What the box of the BIST 100 says; for other reasons it says what every box says.
 _NO_BIST = {
     "needs_evds": "BIST 100 için Merkez Bankası'nın ücretsiz anahtarı gerekiyor.",
@@ -259,6 +262,10 @@ def _box(instrument: Instrument, name: str, *, removable: bool = False) -> None:
             sign = "TL" if instrument.venue == "XIST" else r"\$"
             crypto = instrument.asset_class is AssetClass.CRYPTO
             _state_lines(*_texts(found, sign, crypto=crypto))
+            # A market of the page can be in the list too: each box has its own switch.
+            key = f"chart {'list ' if removable else ''}{instrument.canonical_id}"
+            if st.toggle(SWITCH, key=key):
+                _picture_of_market(instrument, found.close, key)
         if removable:
             st.button(
                 "Listeden çıkar", key=f"remove {instrument.canonical_id}",
@@ -283,6 +290,32 @@ def _bist_box() -> None:
             st.write(_NO_BIST.get(state) or NO_PRICE[state])
         else:
             _state_lines(*_texts(state, "", crypto=False))
+            if st.toggle(SWITCH, key="chart bist"):  # the series of the box serves it
+                decimals = price_decimals(Decimal(str(state.close)), crypto=False)
+                figure = market_picture(series[0], "Endeks", decimals=decimals, sign="")
+                show_picture(figure, "chart bist")
+
+
+def sign_of(instrument: Instrument) -> str:
+    """The money of a price as a picture writes it; Markdown wants the dollar sign escaped."""
+    return "TL" if instrument.venue == "XIST" else "$"
+
+
+def show_picture(figure, key: str) -> None:
+    """A figure of ``charts``; *key* keeps two of the same market apart."""
+    st.plotly_chart(figure, config=CONFIG, key=f"picture {key}")
+
+
+def _picture_of_market(instrument: Instrument, close: float, key: str) -> None:
+    """The closes of a year under a box, or why there are none. *close* is that of the box."""
+    closes = closes_of(instrument, today() - _PICTURE_BACK)
+    if isinstance(closes, str):
+        st.write(NO_PRICE[closes])
+        return
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    decimals = price_decimals(Decimal(str(close)), crypto=crypto)
+    figure = market_picture(closes, "Fiyat", decimals=decimals, sign=sign_of(instrument))
+    show_picture(figure, key)
 
 
 def _state_lines(close_line: str, parts: list[tuple[str, str, str]]) -> None:

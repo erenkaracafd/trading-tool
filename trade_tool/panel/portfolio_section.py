@@ -20,9 +20,10 @@ import streamlit as st
 
 from trade_tool.instruments import AssetClass, Instrument, instrument_from_canonical_id
 from trade_tool.market_data.provider import InstrumentNotFoundError
+from trade_tool.panel.charts import purchase_picture
 from trade_tool.panel.market_section import (
-    NO_PRICE, NOT_ADDED, PLACES, closes_of, is_old, price_decimals, state_of, today,
-    turkey_series,
+    NO_PRICE, NOT_ADDED, PLACES, SWITCH, closes_of, is_old, price_decimals, show_picture,
+    sign_of, state_of, today, turkey_series,
 )
 from trade_tool.panel.portfolio import PortfolioFigures, PositionFigures, calculate_portfolio
 from trade_tool.panel.positions import Position, PositionFile, PositionFileError
@@ -198,7 +199,23 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
             st.warning(_WRONG_PRICE)
         _gains(one, one.worst_fall_pct)
         st.write(_compared(one.index_gain_pct))
+        if closes is not None:
+            _picture_of_purchase(position, instrument, closes)
         _actions(position)
+
+
+def _picture_of_purchase(position: Position, instrument: Instrument, closes: pd.Series) -> None:
+    """The switch of a purchase with two closes since its day, and the picture of them."""
+    since = closes[pd.to_datetime(closes.index).date >= position.day]
+    key = f"chart {position.id}"
+    if len(since) < 2 or not st.toggle(SWITCH, key=key):
+        return
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    figure = purchase_picture(
+        since, position.price, position.stop,
+        decimals=lambda price: price_decimals(price, crypto=crypto), sign=sign_of(instrument),
+    )
+    show_picture(figure, key)
 
 
 def _stop_line(stop: Decimal, at_stop: bool, instrument: Instrument) -> str:

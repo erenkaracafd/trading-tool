@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +24,8 @@ from trade_tool.market_data.provider import (
 )
 from trade_tool.panel.market_state import closes_state, market_state
 from trade_tool.panel.prices import closed_candles, market_service
+from trade_tool.panel.settings import WATCHLIST_PATH
+from trade_tool.watchlists import WatchlistStore
 
 ROOT = Path(__file__).resolve().parents[1]
 END = date(2026, 12, 31)
@@ -420,3 +423,66 @@ def test_a_failed_market_is_asked_again_only_with_the_button(show):
 
     next(button for button in app.button if button.label == "Fiyatları yenile").click().run()
     assert len(service.asked) == 4
+
+
+# -- the pictures (#289) -----------------------------------------------------------
+
+
+def pictures(app):
+    """The figures on the page, as the browser gets them."""
+    return [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+
+
+def switches(app):
+    return [toggle for toggle in app.toggle if toggle.label == "Grafiği göster"]
+
+
+def test_a_picture_is_asked_for_only_while_its_switch_is_on(show):
+    app, service = show(BTC=RISING, SPY=FALLING)
+
+    assert [switch.value for switch in switches(app)] == [False, False]
+    assert not pictures(app) and len(service.asked) == 2
+
+    switches(app)[0].set_value(True).run()
+
+    assert service.asked[2:] == [(BTC, Timeframe("1d"), 731, AdjustmentPolicy.RAW)]  # 730 days
+    [chart] = app.get("plotly_chart")
+    assert json.loads(chart.proto.config) == {"displayModeBar": False}  # no tool bar
+
+
+def test_the_picture_of_a_market_ends_where_its_box_does(show):
+    app, _ = show(BTC=RISING, SPY=FALLING)
+
+    app.toggle(key=f"chart {BTC.canonical_id}").set_value(True).run()
+
+    [figure] = pictures(app)
+    price, average = figure["data"]
+    state = market_state(RISING, year=365)
+    assert (price["name"], price["y"][-1]) == ("Fiyat", state.close)
+    assert average["name"] == "200 günlük ortalama"
+    assert average["y"][-1] == pytest.approx(state.close / (1 + state.distance_pct / 100))
+    assert price["customdata"][-1] == "120,00 $"
+
+
+def test_without_closes_the_sentence_stands_where_the_picture_would(show):
+    app, service = show(BTC=RISING, SPY=FALLING)
+    service.answers["BTC"] = NetworkError("down")  # the box keeps its state for 15 minutes
+
+    app.toggle(key=f"chart {BTC.canonical_id}").set_value(True).run()
+
+    assert [element.value for element in app.markdown].count(NOT_NOW) == 1
+    assert not pictures(app) and len(app.exception) == 0
+    assert len(app.metric) == 6  # both boxes stay
+
+
+def test_a_market_that_is_in_the_list_too_has_a_switch_in_each_box(show):
+    WATCHLIST_PATH.parent.mkdir(parents=True)
+    WatchlistStore(str(WATCHLIST_PATH)).add(BTC.canonical_id)
+    app, _ = show(BTC=RISING, SPY=FALLING)
+    fixed, in_list = f"chart {BTC.canonical_id}", f"chart list {BTC.canonical_id}"
+
+    app.toggle(key=in_list).set_value(True).run()
+    assert len(pictures(app)) == 1 and not app.toggle(key=fixed).value
+
+    app.toggle(key=fixed).set_value(True).run()
+    assert len(pictures(app)) == 2 and len(app.exception) == 0
