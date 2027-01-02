@@ -29,7 +29,7 @@ from trade_tool.panel.portfolio import PortfolioFigures, PositionFigures, calcul
 from trade_tool.panel.positions import Position, PositionFile, PositionFileError
 from trade_tool.panel.prices import SPY, alpaca_keys, instrument_for, written_code
 from trade_tool.panel.turkish_numbers import read_number, write_number
-from trade_tool.panel.words import day_in_words, percent, rounded
+from trade_tool.panel.words import AFTER_MONTH, day_in_words, percent, rounded
 
 _LOG = logging.getLogger(__name__)
 
@@ -50,7 +50,6 @@ _LATE_CLOSES = "Fiyat geçmişi alış gününe kadar gitmiyor, en büyük düş
 _INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
 _FIELDS = ("bought_code", "bought_quantity", "bought_price", "bought_day", "bought_stop")
 # What follows a day, as in "1 Haziran'da" and "15 Aralık 2025'te".
-_AFTER_MONTH = ("ta", "ta", "ta", "da", "ta", "da", "da", "ta", "de", "de", "da", "ta")
 _AFTER_YEAR = dict(zip(range(1990, 2030), (
     "da de de te te te da de de da "
     "de de de te te te da de de da "
@@ -299,7 +298,7 @@ def _long_day(day: date) -> str:
 def _on(day: date) -> str:
     """``1 Haziran'da`` or ``15 Aralık 2025'te``."""
     if day.year == today().year:
-        return f"{_long_day(day)}'{_AFTER_MONTH[day.month - 1]}"
+        return f"{_long_day(day)}'{AFTER_MONTH[day.month - 1]}"
     return f"{_long_day(day)}'{_AFTER_YEAR.get(day.year, 'de')}"
 
 

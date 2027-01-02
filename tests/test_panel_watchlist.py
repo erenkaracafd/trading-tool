@@ -240,8 +240,8 @@ def test_the_list_keeps_its_order_after_a_restart(panel):
     assert names(app) == ["Bitcoin", "ABD borsası (SPY)", "BIST 100", "ETH", "THYAO", "AAPL"]
     assert app.selectbox(key="choice").options == [
         "Kendim yazacağım", "Bitcoin", "ETH", "THYAO", "AAPL"]
-    assert r"31 Aralık kapanışı: 120,00 \$" in written(app)
-    assert "31 Aralık kapanışı: 120,00 TL" in written(app)
+    assert r"31 Aralık kapanışı: 120,00 \$ (öncekiyle aynı)" in written(app)
+    assert "31 Aralık kapanışı: 120,00 TL (öncekiyle aynı)" in written(app)
 
 
 def test_an_entry_is_removed_also_when_the_calculator_has_chosen_it(panel):
@@ -367,7 +367,7 @@ def test_a_young_stock_shows_what_a_short_history_can_tell(panel):
 
     app = panel.run()
 
-    assert "31 Aralık kapanışı: 120,00 TL" in written(app)
+    assert "31 Aralık kapanışı: 120,00 TL (öncekiyle aynı)" in written(app)
     assert [metric.value for metric in app.metric][-3:] == [
         "Belli değil", "Belli değil", "%20,0 aşağıda"]
 
@@ -413,7 +413,7 @@ def test_a_choice_fills_the_calculator(
     app = panel.run()
     sign = "TL" if entry == THYAO else r"\$"
 
-    assert f"31 Aralık kapanışı: {price} {sign}" in written(app)  # the box alike
+    assert f"31 Aralık kapanışı: {price} {sign} (öncekiyle aynı)" in written(app)  # the box
     assert choose(app, entry) == (currency, kind, price, stop)
     if stop:  # two times ATR14, which is twice the spread, within 1%
         distance = float(read_number(price) - read_number(stop))

@@ -35,10 +35,11 @@ CHAT = 42
 # The text of the issue, character by character.
 EXAMPLE = """Panel, 2 Ocak (son kapanışlara göre)
 
-Bitcoin: düşüşte, hareketi oynak, zirveden %49,1 aşağıda
-ABD borsası (SPY): yükselişte, hareketi sakin, zirveden %1,2 aşağıda
-BIST 100: yükselişte, hareketi normal, zirvede
+Bitcoin: %1,3 düştü. Genel yönü düşüşte, hareketi oynak, zirveden %49,1 aşağıda
+ABD borsası (SPY): %1,2 düştü. Genel yönü yükselişte, hareketi sakin, zirveden %1,2 aşağıda
+BIST 100: %1,0 yükseldi. Genel yönü yükselişte, hareketi normal, zirvede
 
+Listende son gün: AAPL +%0,2, KO +%0,2, ETH -%0,3
 Listende yükselişte: AAPL, KO
 Listende düşüşte: ETH
 
@@ -248,7 +249,11 @@ def test_without_anything_of_the_maintainer_there_are_the_markets():
     ))
 
 
-LISTING = "Listende yükselişte: AAPL, KO\nListende düşüşte: ETH\n\n"
+DAYS = "Listende son gün: AAPL +%0,2, KO +%0,2, ETH -%0,3\n"
+LISTING = DAYS + "Listende yükselişte: AAPL, KO\nListende düşüşte: ETH\n\n"
+SPY_TEXT = ("\nABD borsası (SPY): %1,2 düştü. Genel yönü yükselişte, hareketi sakin, "
+            "zirveden %1,2 aşağıda")
+BIST_TEXT = "\nBIST 100: %1,0 yükseldi. Genel yönü yükselişte, hareketi normal, zirvede"
 MISSING = "\nFiyatı şu an alınamayan: XYZ"
 STOPPED = "\nZararı kesme fiyatına inen: BTC"
 BIST_LINE = "Borsa İstanbul hisseleri bu mesajda yok: ASELS, THYAO\n"
@@ -282,15 +287,16 @@ def only_sold_purchases(panel, monkeypatch):
 def no_key_of_the_central_bank(panel, monkeypatch):
     monkeypatch.delenv("EVDS_API_KEY")
     panel.bank.answer = AssertionError("the bank is not asked without a key")
-    return changed(("\nBIST 100: yükselişte, hareketi normal, zirvede", ""),
+    return changed((BIST_TEXT, ""),
                    ("TL olarak %41,2, ", ""))
 
 
 def no_keys_of_alpaca(panel, monkeypatch):
     monkeypatch.delenv("APCA_API_SECRET_KEY")
     return changed(
-        ("\nABD borsası (SPY): yükselişte, hareketi sakin, zirveden %1,2 aşağıda", ""),
-        ("Listende yükselişte: AAPL, KO\n", ""), ("alınamayan: XYZ", "alınamayan: AAPL, KO, XYZ"),
+        (SPY_TEXT, ""),
+        ("AAPL +%0,2, KO +%0,2, ", ""), ("Listende yükselişte: AAPL, KO\n", ""),
+        ("alınamayan: XYZ", "alınamayan: AAPL, KO, XYZ"),
     )
 
 
@@ -354,8 +360,80 @@ def test_an_entry_with_a_short_history_has_no_direction(panel):
 
     assert written() == changed(
         ("Listende düşüşte: ETH", "Listende düşüşte: ETH\nListende yönü belli olmayan: XYZ"),
-        (MISSING, ""),
+        (MISSING, ""), ("ETH -%0,3", "ETH -%0,3, XYZ +%0,3"),
     )
+
+
+TURNED_DOWN = [100] * 199 + [120, 80]  # above its average, then below
+TURNED_UP = [100] * 200 + [101]  # at its average, which is not above it, then above
+
+
+def test_whose_direction_has_changed_stands_first_and_once(panel):
+    enter(crypto("BTC"), us("KO", "XNYS"), us("AAPL"))
+    buy(crypto("BTC"))  # a market, on the list and bought
+    buy(crypto("SOL"))  # bought and not on the list
+    panel.service.answers.update(
+        BTC=candles(TURNED_DOWN), KO=candles(TURNED_UP), SOL=candles(TURNED_DOWN))
+    days = [LAST - timedelta(days=back) for back in range(len(TURNED_UP) - 1, -1, -1)]
+    _, total, rate = panel.bank.answer
+    panel.bank.answer = (pd.Series(TURNED_UP, index=days, dtype="float64"), total, rate)
+
+    blocks = written().split("\n\n")
+
+    assert blocks[1] == ("Yön değişti: Bitcoin artık düşüşte, BIST 100 artık yükselişte, "
+                         "KO artık yükselişte, SOL artık düşüşte")
+    assert blocks[2].startswith("Bitcoin: %33,3 düştü. Genel yönü düşüşte, ")
+    assert blocks[3].startswith("Listende son gün: BTC -%33,3, KO +%1,0, AAPL +%0,2\n")
+
+
+def test_without_a_close_before_nothing_is_said_about_the_last_day(panel):
+    example()
+    panel.service.answers.update(BTC=candles([100]), XYZ=candles([100]))
+
+    text = written()
+
+    assert "\nBitcoin: Genel yönü belli değil, hareketi belli değil, zirvede\n" in text
+    assert DAYS in text  # XYZ has a price and is not in the line
+
+
+def test_a_last_day_that_rounds_to_nothing(panel):
+    example()
+    hardly_lower = candles([200] * 300 + [199.96])
+    panel.service.answers.update(BTC=hardly_lower, ETH=hardly_lower)
+
+    text = written()
+
+    assert "\nBitcoin: değişmedi. Genel yönü düşüşte, " in text
+    assert "Listende son gün: AAPL +%0,2, KO +%0,2, ETH %0,0\n" in text
+
+
+def test_an_old_close_is_named_by_its_day_and_a_turn_since_then(panel):
+    enter(us("KO", "XNYS"))
+    panel.service.answers.update(
+        BTC=candles(TURNED_DOWN, end=date(2027, 1, 3)),  # turned yesterday
+        KO=candles(TURNED_UP),  # turned on Friday, as all but Bitcoin end there
+        SPY=candles([100] * 301),
+    )
+    _, total, rate = panel.bank.answer
+    panel.bank.answer = (pd.Series([1000.0], index=[LAST]), total, rate)  # one close only
+    monday = datetime(2027, 1, 4, 5, tzinfo=timezone.utc)
+
+    lines = message.write_message(dict(os.environ), now=monday).splitlines()
+
+    assert lines[2] == "Yön değişti: Bitcoin artık düşüşte, KO 1 Ocak'tan beri yükselişte"
+    assert lines[4].startswith("Bitcoin: %33,3 düştü. Genel yönü düşüşte, ")
+    assert lines[5].startswith("ABD borsası (SPY): 1 Ocak'ta değişmedi. Genel yönü ")
+    assert lines[6] == "BIST 100: Genel yönü belli değil, hareketi belli değil, zirvede"
+
+
+def test_the_ending_after_a_day_follows_its_month(panel):
+    enter(us("KO", "XNYS"))
+    panel.service.answers["KO"] = candles(TURNED_UP, end=date(2027, 6, 1))
+    later = datetime(2027, 6, 3, 5, tzinfo=timezone.utc)
+
+    text = message.write_message(dict(os.environ), now=later)
+
+    assert "\nYön değişti: KO 1 Haziran'dan beri yükselişte\n" in text
 
 
 def test_what_a_source_does_not_give_is_named(panel):
@@ -364,9 +442,9 @@ def test_what_a_source_does_not_give_is_named(panel):
     panel.bank.answer = NetworkError("down")
 
     assert written() == changed(
-        ("\nABD borsası (SPY): yükselişte, hareketi sakin, zirveden %1,2 aşağıda", ""),
-        ("\nBIST 100: yükselişte, hareketi normal, zirvede", ""),
-        ("AAPL, KO", "KO"), ("TL olarak %41,2, ", ""),
+        (SPY_TEXT, ""),
+        (BIST_TEXT, ""),
+        ("AAPL, KO", "KO"), ("AAPL +%0,2, ", ""), ("TL olarak %41,2, ", ""),
         ("alınamayan: XYZ", "alınamayan: ABD borsası (SPY), BIST 100, AAPL, XYZ"),
     )
 
@@ -390,7 +468,7 @@ def test_a_last_close_that_is_too_old_is_no_price(panel, end, priced):
 
     text = written()
 
-    assert ("Bitcoin: düşüşte" in text) is priced
+    assert ("Genel yönü düşüşte" in text) is priced
     assert ("alınamayan: Bitcoin, XYZ" in text) is not priced
     assert ("Kazancın (THYAO hariç)" in text) is priced
 
@@ -403,7 +481,7 @@ def test_without_a_bist_100_the_dollar_rate_still_counts(panel, index):
     panel.bank.answer = (index, total, rate)
 
     assert written() == changed(
-        ("\nBIST 100: yükselişte, hareketi normal, zirvede", ""),
+        (BIST_TEXT, ""),
         ("alınamayan: XYZ", "alınamayan: BIST 100, XYZ"),
     )
 
@@ -743,7 +821,9 @@ def test_reached_on_the_second_try_with_a_message_written_anew(panel, monkeypatc
 
     first, second = (body["text"] for _, body, _ in fake.posted)
     assert first == EXAMPLE
-    assert second == changed((MISSING, ""), ("AAPL, KO", "AAPL, KO, XYZ"))
+    assert second == changed(
+        (MISSING, ""), ("AAPL, KO", "AAPL, KO, XYZ"), ("ETH -%0,3", "ETH -%0,3, XYZ +%0,2"),
+    )
     assert capsys.readouterr() == ("", "Telegram'a bağlanılamadı." + AGAIN)
 
 

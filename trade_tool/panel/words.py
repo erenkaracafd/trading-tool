@@ -14,6 +14,8 @@ MONTHS = (
 SHORT_MONTHS = tuple(month[:3] for month in MONTHS)  # "15 Ara", as it is written
 MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
 BITCOIN_NAME, SPY_NAME, BIST_NAME = "Bitcoin", "ABD borsası (SPY)", "BIST 100"
+# What follows a day of each month, as in "31 Aralık'ta"; with an "n" after it, "since".
+AFTER_MONTH = ("ta", "ta", "ta", "da", "ta", "da", "da", "ta", "de", "de", "da", "ta")
 
 
 def day_in_words(day: date) -> str:
@@ -30,3 +32,11 @@ def percent(value: float) -> str:
     """``%5,0`` and ``-%5,0``: one decimal."""
     figure = rounded(value, 1)
     return f"{'-' if figure < 0 else ''}%{write_number(abs(figure), 1)}"
+
+
+def change_in_words(change_pct: float) -> str | None:
+    """``%1,2 düştü`` or ``%0,3 yükseldi``; ``None`` for a change that rounds to 0,0."""
+    figure = rounded(change_pct, 1)
+    if figure == 0:
+        return None
+    return f"%{write_number(abs(figure), 1)} {'yükseldi' if figure > 0 else 'düştü'}"
