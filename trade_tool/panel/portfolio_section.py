@@ -50,6 +50,9 @@ _NO_TURKEY = {
 _TURKEY_FAILED = "Merkez Bankası'ndan veri şu an alınamadı."
 _LATE_CLOSES = "Fiyat geçmişi alış gününe kadar gitmiyor, en büyük düşüşü hesaplanamadı."
 _OPEN_ONLY = "Satmadığın alışlar, dolar olarak, temettüler yalnızca kıyasta."
+_FROM_CALCULATOR = (
+    "Hesaptaki sayıları yazdım. Gerçekten aldığın adedi ve fiyatı düzelt, sonra Kaydet'e bas."
+)
 _INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
 _FIELDS = ("bought_code", "bought_quantity", "bought_price", "bought_day", "bought_stop")
 # What follows a day, as in "1 Haziran'da" and "15 Aralık 2025'te".
@@ -84,7 +87,12 @@ def portfolio_section() -> OpenRisk | None:
         st.write("Karnen okunamadı, dosyaya dokunmadım.")
     if positions == []:
         st.write("Henüz alış girmedin. Aldıklarını yazarsan ne kazandırdığını burada görürsün.")
-    with st.expander("Alış ekle"):
+    if "to_fill" in st.session_state:  # from the calculator, before the fields are drawn
+        st.session_state.update(
+            st.session_state.pop("to_fill"), bought_open=True, from_calculator=True,
+        )
+    # Its key and on_change let the program open it, and close it after saving.
+    with st.expander("Alış ekle", key="bought_open", on_change="rerun"):
         _purchase_form(broken=positions is None)
     if positions:
         risk = _show(positions)
@@ -349,7 +357,18 @@ def _money(amount: float | None, sign: str) -> str:
 # -- entering and changing ---------------------------------------------------------
 
 
+def fill_purchase(place: str, code: str, quantity: str, price: str, stop: str) -> None:
+    """Keep a purchase of today for the form. This run has drawn the form already: the next
+    one writes it into it, in place of what was typed there, and opens it."""
+    st.session_state["to_fill"] = dict(
+        bought_place=place, bought_code=code, bought_quantity=quantity, bought_price=price,
+        bought_day=f"{today():%d.%m.%Y}", bought_stop=stop,
+    )
+
+
 def _purchase_form(*, broken: bool) -> None:
+    if st.session_state.get("from_calculator"):
+        st.info(_FROM_CALCULATOR)
     place = st.radio("Nerede?", list(PLACES), horizontal=True, key="bought_place")
     st.text_input("Kodu", placeholder=PLACES[place][1], key="bought_code")
     st.text_input("Kaç adet aldın?", placeholder="100", key="bought_quantity")
@@ -389,6 +408,8 @@ def _save_purchase() -> None:
             errors.append(_NOT_WRITTEN)
         else:
             st.session_state.update(dict.fromkeys(_FIELDS, ""))
+            if st.session_state.pop("from_calculator", False):
+                st.session_state["bought_open"] = False
             return
     st.session_state["purchase_errors"] = errors
 

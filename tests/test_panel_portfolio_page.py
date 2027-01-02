@@ -25,7 +25,8 @@ from trade_tool.panel.portfolio_section import _compared, _on, read_day
 from trade_tool.panel.positions import DEFAULT_PATH, PositionFile
 from trade_tool.panel.prices import closed_candles
 from trade_tool.panel.settings import DEFAULT_PATH as SETTINGS_PATH
-from trade_tool.panel.settings import save_yahoo
+from trade_tool.panel.settings import WATCHLIST_PATH, save_yahoo
+from trade_tool.watchlists import WatchlistStore
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2027, 1, 1, 12, tzinfo=timezone.utc)  # "today" of the page
@@ -790,3 +791,113 @@ def test_the_portfolio_has_no_switch_without_all_it_takes(panel, monkeypatch, pu
     app = panel.run()
 
     assert "chart portfolio" not in [toggle.key for toggle in app.toggle]
+
+
+# -- from the calculator into Karnem (#294) --------------------------------------------
+
+FROM_CALCULATOR = (
+    "Hesaptaki sayıları yazdım. Gerçekten aldığın adedi ve fiyatı düzelt, sonra Kaydet'e bas."
+)
+
+
+def calculated(panel, choice="", currency="TL", kind="Hisse (tam adet)", capital="100.000",
+               stop="47"):
+    """The page with an answer of the calculator, for an entry of the list or for *currency*
+    and *kind*: a price of 50 and the given stop."""
+    WatchlistStore(str(WATCHLIST_PATH)).save([THYAO, AAPL, ETH])
+    app = panel.run()
+    if choice:
+        app.selectbox(key="choice").set_value(choice).run()
+    else:
+        app.radio(key="currency").set_value(currency)
+        app.radio(key="kind").set_value(kind)
+    for key, text in (("capital", capital), ("entry", "50"), ("stop", stop)):
+        app.text_input(key=key).set_value(text)
+    app.run()
+    assert len(app.exception) == 0
+    return app
+
+
+def form(app):
+    """What the form of Karnem holds."""
+    return (app.radio(key="bought_place").value, *(
+        app.text_input(key=key).value for key in (
+            "bought_code", "bought_quantity", "bought_price", "bought_stop", "bought_day")))
+
+
+def opened_and_told(app):
+    """Whether the form is open, and whether it says where its numbers come from."""
+    return app.session_state["bought_open"], FROM_CALCULATOR in [box.value for box in app.info]
+
+
+@pytest.mark.parametrize("choice, currency, kind, place, code, quantity", [
+    (THYAO, None, None, "Borsa İstanbul", "THYAO", "166"),
+    (AAPL, None, None, "ABD borsası", "AAPL", "166"),
+    (ETH, None, None, "Kripto", "ETH", "166,666666"),
+    ("", "TL", "Kripto (küsuratlı)", "Kripto", "", "166,666666"),
+    ("", "TL", "Hisse (tam adet)", "Borsa İstanbul", "", "166"),
+    ("", "Dolar", "Hisse (tam adet)", "ABD borsası", "", "166"),
+], ids=["bist", "us", "coin", "own-coin", "own-lira", "own-dollars"])
+def test_the_button_fills_the_form(panel, choice, currency, kind, place, code, quantity):
+    app = calculated(panel, choice, currency, kind)
+
+    press(app, "to_karnem")
+
+    assert form(app) == (place, code, quantity, "50", "47", "01.01.2027")
+
+
+def test_the_button_replaces_what_was_typed_and_takes_the_day_of_istanbul(panel, monkeypatch):
+    app = calculated(panel, ETH)
+    app.text_input(key="bought_code").set_value("ZZZ")
+    app.text_input(key="bought_day").set_value("01.06.2026")
+    late = datetime(2027, 1, 1, 22, tzinfo=timezone.utc)  # 2 January in Istanbul
+    monkeypatch.setattr("trade_tool.panel.market_section._now", lambda: late)
+
+    press(app, "to_karnem")
+
+    assert form(app)[1::4] == ("ETH", "02.01.2027")
+
+
+def test_the_button_takes_the_fields_as_they_are_when_it_is_pressed(panel):
+    app = calculated(panel, THYAO)  # 166 of them at 50
+    app.text_input(key="entry").set_value("57")  # no Enter: the button is pressed at once
+
+    press(app, "to_karnem")
+
+    assert form(app)[2:4] == ("50", "57")
+
+
+@pytest.mark.parametrize("capital, stop", [("50", "47"), ("100.000", "")],
+                         ids=["not-one-can-be-bought", "a-field-missing"])
+def test_there_is_no_button_without_a_quantity(panel, capital, stop):
+    app = calculated(panel, capital=capital, stop=stop)
+
+    assert "to_karnem" not in [button.key for button in app.button]
+
+
+def test_only_kaydet_writes_the_file_with_what_was_corrected(panel):
+    app = calculated(panel, THYAO, capital="1.000.000")  # 1.666 of them
+
+    press(app, "to_karnem")
+    assert PositionFile().load() == []  # the button writes nothing
+    app.text_input(key="bought_price").set_value("51,25")
+    press(app, "save_purchase")
+
+    [one] = PositionFile().load()
+    assert (one.instrument, one.quantity, one.price, one.stop, one.day) == (
+        THYAO, Decimal("1666"), Decimal("51.25"), Decimal("47"), date(2027, 1, 1))
+
+
+def test_the_form_stays_filled_open_and_told_until_the_purchase_is_saved(panel):
+    app = calculated(panel)  # without an entry of the list: there is no code
+    assert opened_and_told(app) == (False, False)
+
+    press(app, "to_karnem")
+    press(app, "save_purchase")  # nothing is written without a code
+
+    assert "Kodu: bu alanı doldur." in [error.value for error in app.error]
+    assert (opened_and_told(app), form(app)[2]) == ((True, True), "166")
+    app.text_input(key="bought_code").set_value("THYAO")
+    press(app, "save_purchase")
+    assert opened_and_told(app) == (False, False)
+    assert form(app)[1:] == ("",) * 5

@@ -15,7 +15,7 @@ from trade_tool.instruments import AssetClass, instrument_from_canonical_id
 from trade_tool.panel.market_section import (
     BITCOIN, listed, market_section, price_decimals, state_of,
 )
-from trade_tool.panel.portfolio_section import OpenRisk, portfolio_section
+from trade_tool.panel.portfolio_section import OpenRisk, fill_purchase, portfolio_section
 from trade_tool.panel.position_size import plan_position
 from trade_tool.panel.turkish_numbers import read_number, write_number
 
@@ -59,6 +59,10 @@ def run_panel() -> None:
     st.caption("Yatırım tavsiyesi değildir.")
     with markets:
         market_section()
+    if st.session_state.get("to_karnem"):
+        # Karnem's form was drawn before the click was seen: draw the page once more. Only
+        # now, because a field that is not drawn before st.rerun() loses what it holds.
+        st.rerun()
 
 
 def _choice() -> None:
@@ -201,6 +205,26 @@ def _answer(
         "Komisyon ve vergi hesaba katılmadı. Fiyat bir gecede zararı kesme fiyatının "
         "altına atlarsa kaybın daha büyük olur."
     )
+    # The button writes nothing, it only fills the form of Karnem. It has no callback: that
+    # would get the numbers of the page as it was drawn before the last typing.
+    if plan.quantity > 0 and st.button("Bunu aldım, karneme yaz", key="to_karnem"):
+        fill_purchase(*_bought(kind, currency), quantity, typed["Alış fiyatı"],
+                      typed["Zararı kesme fiyatı"])
+
+
+def _bought(kind: str, currency: str) -> tuple[str, str]:
+    """Where a purchase of the calculator is made and its code, as the form of Karnem takes
+    them: those of the chosen entry, and without one no code."""
+    chosen = st.session_state["choice"]
+    if chosen:
+        instrument = instrument_from_canonical_id(chosen)
+        crypto = instrument.asset_class is AssetClass.CRYPTO
+        lira, code = instrument.venue == "XIST", instrument.symbol
+    else:
+        crypto, lira, code = not _WHOLE_UNITS[kind], currency == "TL", ""
+    if crypto:
+        return "Kripto", code
+    return "Borsa İstanbul" if lira else "ABD borsası", code
 
 
 def _open_risk_field(currency: str, risk: OpenRisk | None) -> str:
