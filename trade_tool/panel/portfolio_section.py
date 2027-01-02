@@ -40,10 +40,26 @@ _LOG = logging.getLogger(__name__)
 _BEFORE = timedelta(days=15)  # closes are asked from so long before a purchase
 _UNKNOWN = "Belli değil"
 _NOT_WRITTEN = "Karnene yazılamadı. Biraz sonra yine dene."
-_WRONG_PRICE = (
-    "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış yazmış olabilirsin ya da hisse "
-    "bölünmüş olabilir. Bölündüyse Değiştir'e bas, yeni adedi ve fiyatı yaz."
-)
+# The money of each market, by the choices of "Nerede?", as "Para birimi" names the two.
+MARKET_MONEY = {"Borsa İstanbul": "TL", "ABD borsası": "Dolar", "Kripto": "Dolar"}
+# A money as a word in a sentence, and as it follows "kaç" in the question of a price.
+MONEY_WORDS = {"TL": ("TL", "TL'ye"), "Dolar": ("dolar", "dolara")}
+_WRONG_PRICE = {  # by the market of the purchase
+    "Borsa İstanbul": (
+        "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış yazmış olabilirsin ya da hisse "
+        "bölünmüş olabilir. Bölündüyse Değiştir'e bas, yeni adedi ve fiyatı yaz."
+    ),
+    "ABD borsası": (
+        "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış ya da TL olarak yazmış "
+        "olabilirsin, hisse de bölünmüş olabilir. Değiştir'e bas, adedi ve fiyatı dolar "
+        "olarak yaz."
+    ),
+    "Kripto": (
+        "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış ya da TL olarak yazmış "
+        "olabilirsin. Değiştir'e bas, fiyatı dolar olarak yaz."
+    ),
+}
+_COIN_PRICE = "TL ile aldıysan o günün dolar fiyatını yaz."
 _NO_TURKEY = {
     "needs_evds": "TL ile dolar arasındaki çeviri ve BIST 100 kıyası için Merkez Bankası'nın "
     "ücretsiz anahtarı gerekiyor.",
@@ -54,6 +70,10 @@ _LATE_CLOSES = "Fiyat geçmişi alış gününe kadar gitmiyor, en büyük düş
 _OPEN_ONLY = "Satmadığın alışlar, dolar olarak, temettüler yalnızca kıyasta."
 _FROM_CALCULATOR = (
     "Hesaptaki sayıları yazdım. Gerçekten aldığın adedi ve fiyatı düzelt, sonra Kaydet'e bas."
+)
+# When the calculator's prices are in another money than the market's; {} is the market's.
+_PRICES_TO_TYPE = (
+    "Hesaptaki adedi yazdım. Fiyatları {} olarak sen yaz, sonra Kaydet'e bas."
 )
 _INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
 _CHANGE_NOTE = (  # under the fields of a change
@@ -93,9 +113,7 @@ def portfolio_section() -> OpenRisk | None:
     if positions == []:
         st.write("Henüz alış girmedin. Aldıklarını yazarsan ne kazandırdığını burada görürsün.")
     if "to_fill" in st.session_state:  # from the calculator, before the fields are drawn
-        st.session_state.update(
-            st.session_state.pop("to_fill"), bought_open=True, from_calculator=True,
-        )
+        st.session_state.update(st.session_state.pop("to_fill"), bought_open=True)
     # Its key and on_change let the program open it, and close it after saving.
     with st.expander("Alış ekle", key="bought_open", on_change="rerun"):
         _purchase_form(broken=positions is None)
@@ -224,7 +242,7 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
         if one.waiting:
             st.write("Henüz kapanış yok.")
         if not one.fits_the_day:
-            st.warning(_WRONG_PRICE)
+            st.warning(_WRONG_PRICE[place_of(instrument)])
         _gains(one, one.worst_fall_pct)
         st.write(_compared(one.index_gain_pct))
         if closes is not None:
@@ -378,24 +396,54 @@ def _money(amount: float | None, sign: str) -> str:
 # -- entering and changing ---------------------------------------------------------
 
 
-def fill_purchase(place: str, code: str, quantity: str, price: str, stop: str) -> None:
+def place_of(instrument: Instrument) -> str:
+    """The choice of "Nerede?" that holds *instrument*."""
+    if instrument.asset_class is AssetClass.CRYPTO:
+        return "Kripto"
+    return "Borsa İstanbul" if instrument.venue == "XIST" else "ABD borsası"
+
+
+def _currency_of(position: Position) -> str:
+    return MARKET_MONEY[place_of(instrument_from_canonical_id(position.instrument))]
+
+
+# A label of a form is also the name of its field in a message about it.
+def _price_question(currency: str, verb: str) -> str:
+    return f"Tanesini kaç {MONEY_WORDS[currency][1]} {verb}?"
+
+
+def _stop_label(currency: str) -> str:
+    return f"Zararı kesme fiyatı ({MONEY_WORDS[currency][0]}, varsa)"
+
+
+def fill_purchase(
+    place: str, code: str, quantity: str, price: str, stop: str, currency: str,
+) -> None:
     """Keep a purchase of today for the form. This run has drawn the form already: the next
-    one writes it into it, in place of what was typed there, and opens it."""
+    one writes it into it, in place of what was typed there, and opens it. *price* and *stop*
+    are in *currency*: when the market of *place* has another, both are left empty."""
+    told = _FROM_CALCULATOR
+    if MARKET_MONEY[place] != currency:
+        price, stop, told = "", "", _PRICES_TO_TYPE
     st.session_state["to_fill"] = dict(
         bought_place=place, bought_code=code, bought_quantity=quantity, bought_price=price,
-        bought_day=f"{today():%d.%m.%Y}", bought_stop=stop,
+        bought_day=f"{today():%d.%m.%Y}", bought_stop=stop, from_calculator=told,
     )
 
 
 def _purchase_form(*, broken: bool) -> None:
-    if st.session_state.get("from_calculator"):
-        st.info(_FROM_CALCULATOR)
+    if told := st.session_state.get("from_calculator"):
+        wanted = MARKET_MONEY[st.session_state["bought_place"]]  # as it is chosen now
+        st.info(told.format(MONEY_WORDS[wanted][0]))
     place = st.radio("Nerede?", list(PLACES), horizontal=True, key="bought_place")
+    currency = MARKET_MONEY[place]
     st.text_input("Kodu", placeholder=PLACES[place][1], key="bought_code")
     st.text_input("Kaç adet aldın?", placeholder="100", key="bought_quantity")
-    st.text_input("Tanesini kaça aldın?", placeholder="50", key="bought_price")
+    st.text_input(_price_question(currency, "aldın"), placeholder="50", key="bought_price")
+    if place == "Kripto":
+        st.caption(_COIN_PRICE)
     st.text_input("Ne zaman aldın?", placeholder="15.12.2026", key="bought_day")
-    st.text_input("Zararı kesme fiyatı (varsa)", placeholder="47", key="bought_stop")
+    st.text_input(_stop_label(currency), placeholder="47", key="bought_stop")
     st.button("Kaydet", key="save_purchase", on_click=_save_purchase, disabled=broken)
     for sentence in st.session_state.pop("purchase_errors", []):
         st.error(sentence)
@@ -406,13 +454,14 @@ def _purchase_form(*, broken: bool) -> None:
 def _save_purchase() -> None:
     """Write the typed purchase; the form is emptied only when it is written."""
     errors: list[str] = []
+    currency = MARKET_MONEY[st.session_state["bought_place"]]
     typed = st.session_state.get("bought_code", "").strip()
     if not typed:
         errors.append("Kodu: bu alanı doldur.")
     quantity = _number_of("Kaç adet aldın?", "bought_quantity", errors)
-    price = _number_of("Tanesini kaça aldın?", "bought_price", errors)
+    price = _number_of(_price_question(currency, "aldın"), "bought_price", errors)
     day = _day_of("Ne zaman aldın?", "bought_day", errors)
-    stop = _number_of("Zararı kesme fiyatı (varsa)", "bought_stop", errors, optional=True)
+    stop = _number_of(_stop_label(currency), "bought_stop", errors, optional=True)
     if not errors:
         market = PLACES[st.session_state["bought_place"]][0]
         instrument, code = _bought_instrument(market, typed)
@@ -467,18 +516,19 @@ def _actions(position: Position) -> None:
     action, chosen = st.session_state.get("doing") or (None, None)
     if chosen != position.id:
         return
+    currency = _currency_of(position)
     if action == "sell":
         st.text_input("Kaç adet sattın?", key="sold_quantity")
-        st.text_input("Tanesini kaça sattın?", key="sold_price")
+        st.text_input(_price_question(currency, "sattın"), key="sold_price")
         st.text_input("Ne zaman sattın?", placeholder="15.12.2026", key="sold_day")
         st.button("Kaydet", key="save_sale", on_click=_sell, args=(position,))
     elif action == "change":
         if st.session_state["opened"] != position:  # changed elsewhere: show what it holds now
             _fill_fields(position)
         st.text_input("Kaç adet aldın?", key="new_quantity")
-        st.text_input("Tanesini kaça aldın?", key="new_price")
+        st.text_input(_price_question(currency, "aldın"), key="new_price")
         st.text_input("Ne zaman aldın?", placeholder="15.12.2026", key="new_day")
-        st.text_input("Zararı kesme fiyatı (varsa)", key="new_stop")
+        st.text_input(_stop_label(currency), key="new_stop")
         st.button("Kaydet", key="save_change", on_click=_save_change)
         st.caption(_CHANGE_NOTE)
     else:
@@ -515,7 +565,7 @@ def _close() -> None:
 def _sell(position: Position) -> None:
     errors: list[str] = []
     quantity = _number_of("Kaç adet sattın?", "sold_quantity", errors)
-    price = _number_of("Tanesini kaça sattın?", "sold_price", errors)
+    price = _number_of(_price_question(_currency_of(position), "sattın"), "sold_price", errors)
     day = _day_of("Ne zaman sattın?", "sold_day", errors)
     if day is not None and day < position.day:
         errors.append("Ne zaman sattın: alış gününden önce olamaz.")
@@ -524,10 +574,11 @@ def _sell(position: Position) -> None:
 
 def _save_change() -> None:
     errors: list[str] = []
+    currency = _currency_of(st.session_state["opened"])
     quantity = _number_of("Kaç adet aldın?", "new_quantity", errors)
-    price = _number_of("Tanesini kaça aldın?", "new_price", errors)
+    price = _number_of(_price_question(currency, "aldın"), "new_price", errors)
     day = _day_of("Ne zaman aldın?", "new_day", errors)
-    stop = _number_of("Zararı kesme fiyatı (varsa)", "new_stop", errors, optional=True)
+    stop = _number_of(_stop_label(currency), "new_stop", errors, optional=True)
     _rewrite(st.session_state["opened"], errors,
              quantity=quantity, price=price, day=day, stop=stop)
 

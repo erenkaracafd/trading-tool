@@ -15,7 +15,9 @@ from trade_tool.instruments import AssetClass, instrument_from_canonical_id
 from trade_tool.panel.market_section import (
     BITCOIN, listed, market_section, price_decimals, state_of,
 )
-from trade_tool.panel.portfolio_section import OpenRisk, fill_purchase, portfolio_section
+from trade_tool.panel.portfolio_section import (
+    MARKET_MONEY, MONEY_WORDS, OpenRisk, fill_purchase, place_of, portfolio_section,
+)
 from trade_tool.panel.position_size import plan_position
 from trade_tool.panel.positions import PositionFile, PositionFileError
 from trade_tool.panel.turkish_numbers import read_number, write_number
@@ -34,6 +36,7 @@ _NO_STOP = (
     "onu kendin yaz."
 )
 _NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
+_CAPITAL = "Toplam paran"  # its label adds the money, its messages do not
 _OPEN_RISK = "Açık olan diğer alışlarının toplam riski"
 _FIRST_STEPS = (
     "Nereden başlayacaksın?\n"
@@ -103,7 +106,7 @@ def _fill() -> None:
         return
     instrument = instrument_from_canonical_id(chosen)
     crypto = instrument.asset_class is AssetClass.CRYPTO
-    st.session_state["currency"] = "TL" if instrument.venue == "XIST" else "Dolar"
+    _change_currency(MARKET_MONEY[place_of(instrument)])
     st.session_state["kind"] = "Kripto (küsuratlı)" if crypto else "Hisse (tam adet)"
     found = state_of(instrument)
     if isinstance(found, str):
@@ -112,6 +115,28 @@ def _fill() -> None:
         entry, stop = _entry_and_stop(found.close, found.volatility_pct, crypto=crypto)
         note = _FILLED if stop else _NO_STOP
     st.session_state.update(entry=entry, stop=stop, note=note)
+
+
+def _change_currency(currency: str) -> None:
+    """Give the calculator the money of a choice. No number may pass from one money into the
+    other: ``Toplam paran`` gets what was last typed in the new one, or nothing, and the open
+    risk is that of Karnem again."""
+    _note_money()  # when it is typed and chosen at once: before the field is written over
+    if currency == st.session_state["currency"]:
+        return
+    st.session_state.update(
+        currency=currency, capital=st.session_state.get("amounts", {}).get(currency, ""),
+        money_changed=True, risk_typed=False,
+        open_risk="",  # typed and chosen at once: its on_change can come after this one
+    )
+
+
+def _note_money() -> None:
+    """Keep a newly typed ``Toplam paran`` as that of the money the calculator is in."""
+    typed = st.session_state["capital"]
+    if typed != st.session_state.get("amount_seen", ""):
+        st.session_state.setdefault("amounts", {})[st.session_state["currency"]] = typed
+        st.session_state["amount_seen"] = typed
 
 
 def _entry_and_stop(close: float, atr_pct: float | None, *, crypto: bool) -> tuple[str, str]:
@@ -133,16 +158,21 @@ def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
     _choice()
     currency = st.radio("Para birimi", list(_CURRENCIES), horizontal=True, key="currency")
     kind = st.radio("Ne alıyorsun?", list(_WHOLE_UNITS), horizontal=True, key="kind")
+    money = MONEY_WORDS[currency][0]
     typed = {
-        "Toplam paran": st.text_input("Toplam paran", placeholder="100.000", key="capital"),
+        _CAPITAL: st.text_input(f"{_CAPITAL} ({money})", placeholder="100.000", key="capital"),
         "Alış fiyatı": st.text_input("Alış fiyatı", placeholder="50", key="entry"),
         "Zararı kesme fiyatı": st.text_input(
             "Zararı kesme fiyatı", placeholder="47", key="stop",
             help="Fiyat buraya düşerse satacağın yer.",
         ),
     }
+    _note_money()
     if st.session_state["choice"]:  # as long as the choice stands
-        st.caption(st.session_state["note"])
+        note = st.session_state["note"]
+        if st.session_state.get("money_changed") and not typed[_CAPITAL].strip():
+            note = f"{note} Toplam paranı {money} olarak yaz."
+        st.caption(note)
     risk_pct = st.select_slider(
         "Bu alış kötü giderse paranın en fazla ne kadarını kaybetmeye razısın?",
         options=_RISK_SHARES,
@@ -176,7 +206,7 @@ def _answer(
 
     errors = []
     if capital <= 0:
-        errors.append("Toplam paran 0'dan büyük olmalı.")
+        errors.append(f"{_CAPITAL} 0'dan büyük olmalı.")
     if entry_price <= 0:
         errors.append("Alış fiyatı 0'dan büyük olmalı.")
     elif stop_price >= entry_price:
@@ -231,7 +261,7 @@ def _answer(
     # would get the numbers of the page as it was drawn before the last typing.
     if plan.quantity > 0 and st.button("Bunu aldım, karneme yaz", key="to_karnem"):
         fill_purchase(*_bought(kind, currency), quantity, typed["Alış fiyatı"],
-                      typed["Zararı kesme fiyatı"])
+                      typed["Zararı kesme fiyatı"], currency)
 
 
 def _bought(kind: str, currency: str) -> tuple[str, str]:
@@ -240,13 +270,10 @@ def _bought(kind: str, currency: str) -> tuple[str, str]:
     chosen = st.session_state["choice"]
     if chosen:
         instrument = instrument_from_canonical_id(chosen)
-        crypto = instrument.asset_class is AssetClass.CRYPTO
-        lira, code = instrument.venue == "XIST", instrument.symbol
-    else:
-        crypto, lira, code = not _WHOLE_UNITS[kind], currency == "TL", ""
-    if crypto:
-        return "Kripto", code
-    return "Borsa İstanbul" if lira else "ABD borsası", code
+        return place_of(instrument), instrument.symbol
+    if not _WHOLE_UNITS[kind]:
+        return "Kripto", ""
+    return "Borsa İstanbul" if currency == "TL" else "ABD borsası", ""
 
 
 def _open_risk_field(currency: str, risk: OpenRisk | None) -> str:
