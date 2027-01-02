@@ -11,6 +11,7 @@ MONTHS = (
     "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
     "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
 )
+SHORT_MONTHS = tuple(month[:3] for month in MONTHS)  # "15 Ara", as it is written
 MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
 BITCOIN_NAME, SPY_NAME, BIST_NAME = "Bitcoin", "ABD borsası (SPY)", "BIST 100"
 
