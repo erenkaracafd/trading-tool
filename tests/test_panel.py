@@ -98,11 +98,13 @@ def page(tmp_path, monkeypatch):
 
     The section of the markets is left out: it asks the network for prices, and
     tests/test_panel_market.py tests it. Karnem is left out too, and
-    tests/test_panel_portfolio_page.py tests it.
+    tests/test_panel_portfolio_page.py tests it. So is the box of the first steps,
+    which an empty folder would show: it is about the two sections, and is tested there.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("trade_tool.panel.page.market_section", lambda: None)
     monkeypatch.setattr("trade_tool.panel.page.portfolio_section", lambda: None)
+    monkeypatch.setattr("trade_tool.panel.page._first_steps", lambda: None)
     app = AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run()
     yield app
     assert len(app.exception) == 0

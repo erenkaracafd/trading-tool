@@ -793,6 +793,54 @@ def test_the_portfolio_has_no_switch_without_all_it_takes(panel, monkeypatch, pu
     assert "chart portfolio" not in [toggle.key for toggle in app.toggle]
 
 
+# -- first steps on an empty panel (#298) ----------------------------------------------
+
+FIRST_STEPS = (
+    "Nereden başlayacaksın?\n"
+    '1. "Listeme ekle" bölümünü aç ve takip ettiğin hisseyi ya da kriptoyu ekle.\n'
+    '2. Bir şey almayı düşünürsen "Ne kadar alabilirim?" kaç adet alabileceğini hesaplar.\n'
+    '3. Aldıklarını "Karnem" bölümüne yaz, ne kazandırdıklarını orada görürsün.'
+)
+
+
+def told_where_to_begin(app):
+    return FIRST_STEPS in [box.value for box in app.info]
+
+
+def test_an_empty_panel_says_where_to_begin(panel):
+    assert told_where_to_begin(panel.run())
+
+
+def test_the_box_goes_at_once_with_the_first_entry_of_the_list(panel):
+    app = panel.run()
+    assert told_where_to_begin(app)
+    app.radio(key="place").set_value("Kripto")
+    app.text_input(key="code").set_value("ETH")
+
+    next(button for button in app.button if button.label == "Ekle").click().run()
+
+    assert not told_where_to_begin(app)
+
+
+def test_the_box_goes_at_once_with_the_first_purchase(panel):
+    app = panel.run()
+    assert told_where_to_begin(app)
+
+    buy(app)
+
+    assert not told_where_to_begin(app)
+
+
+@pytest.mark.parametrize("path", [WATCHLIST_PATH, DEFAULT_PATH], ids=["the-list", "karnem"])
+def test_a_file_that_cannot_be_read_is_not_empty(panel, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{broken", encoding="utf-8")
+
+    app = panel.run()
+
+    assert not told_where_to_begin(app)
+
+
 # -- from the calculator into Karnem (#294) --------------------------------------------
 
 FROM_CALCULATOR = (
