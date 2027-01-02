@@ -5,6 +5,7 @@ file is written in a folder of its own."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -249,7 +250,7 @@ def test_a_price_far_from_its_day_is_asked_about_and_stays(panel):
 
     assert [warning.value for warning in app.warning] == [
         "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış yazmış olabilirsin ya da "
-        "hisse bölünmüş olabilir. Bölündüyse yeni adedi ve fiyatı yaz."
+        "hisse bölünmüş olabilir. Bölündüyse Değiştir'e bas, yeni adedi ve fiyatı yaz."
     ]
     assert len(PositionFile().load()) == 1
 
@@ -453,20 +454,24 @@ def test_a_purchase_is_sold(panel):
     assert not metric(app, "Değeri (TL)")  # nothing is held any more
 
 
-def test_the_stop_is_changed_and_taken_away(panel):
-    one = keep(THYAO, "100", "300", date(2026, 6, 1), stop="250")
+def test_degistir_shows_what_a_purchase_holds_and_kaydet_keeps_it(panel):
+    one = keep(THYAO, "1234.567", "12.345", date(2026, 6, 1), stop="11")
     app = panel.run()
+    before = DEFAULT_PATH.read_bytes()
+    assert app.button(key=f"change {one.id}").label == "Değiştir"
 
-    press(app, f"stop {one.id}")
-    assert app.text_input(key="new_stop").value == "250"
-    app.text_input(key="new_stop").set_value("320")
-    press(app, "save_stop")
-    assert [each.stop for each in PositionFile().load()] == [Decimal(320)]
+    press(app, f"change {one.id}")
 
-    press(app, f"stop {one.id}")
-    app.text_input(key="new_stop").set_value("")
-    press(app, "save_stop")
-    assert [each.stop for each in PositionFile().load()] == [None]
+    assert [(element.label, element.value) for element in app.text_input
+            if element.key.startswith("new_")] == [
+        ("Kaç adet aldın?", "1.234,567"), ("Tanesini kaça aldın?", "12,345"),
+        ("Ne zaman aldın?", "01.06.2026"), ("Zararı kesme fiyatı (varsa)", "11"),
+    ]
+    assert ("Kod yanlışsa alışı sil ve yeniden ekle. Hisse bölündüyse yeni adedi ve "
+            "fiyatları yaz.") in [element.value for element in app.caption]
+    press(app, "save_change")
+    assert DEFAULT_PATH.read_bytes() == before
+    assert "new_price" not in [element.key for element in app.text_input]  # closed again
 
 
 def test_deleting_asks_first(panel):
@@ -569,9 +574,9 @@ def test_the_line_of_the_stop_follows_a_changed_stop(panel):
     one = keep(THYAO, "100", "300", date(2026, 6, 1), stop="250")
     app = panel.run()
 
-    press(app, f"stop {one.id}")
+    press(app, f"change {one.id}")
     app.text_input(key="new_stop").set_value("360")
-    press(app, "save_stop")
+    press(app, "save_change")
 
     assert "Zararı kesme fiyatın 360,00 TL, fiyat buraya indi." in written(app)
 
@@ -970,3 +975,172 @@ def test_the_form_stays_filled_open_and_told_until_the_purchase_is_saved(panel):
     press(app, "save_purchase")
     assert opened_and_told(app) == (False, False)
     assert form(app)[1:] == ("",) * 5
+
+
+# -- selling a part, changing a purchase, taking back a sale (#303) --------------------
+
+TAKE_BACK = "Bu satışı geri almak istediğine emin misin? Alış yeniden elinde sayılır."
+CHANGED = "Bu alış bu arada değişmiş, bir şey yazmadım."
+
+
+def errors(app):
+    return [element.value for element in app.error]
+
+
+def sell(app, quantity):
+    for key, text in (("sold_quantity", quantity), ("sold_price", "330"),
+                      ("sold_day", "01.09.2026")):
+        app.text_input(key=key).set_value(text)
+    press(app, "save_sale")
+
+
+def held_and_sold():
+    return [(each.quantity, each.sold_day is None) for each in PositionFile().load()]
+
+
+def test_a_part_is_sold_and_then_a_part_of_the_rest(panel):
+    one = keep(THYAO, "120", "300", date(2026, 6, 1), stop="250")
+    app = panel.run()
+
+    for quantity, filled in (("40", "120"), ("30", "80")):
+        press(app, f"sell {one.id}")
+        assert app.text_input(key="sold_quantity").value == filled
+        sell(app, quantity)
+
+    assert held_and_sold() == [(40, False), (30, False), (50, True)]
+    assert PositionFile().load()[-1].id == one.id
+    assert {each.stop for each in PositionFile().load()} == {Decimal(250)}
+    assert "**THYAO** · 50 adet" in written(app)
+
+
+@pytest.mark.parametrize("typed, sentence", [
+    ("121", "Kaç adet sattın: elinde 120 adet var."),
+    ("", "Kaç adet sattın: bu alanı doldur."),
+    ("çok", "Kaç adet sattın: bunu sayı olarak okuyamadım. Örnek: 100.000 ya da 2.500,50"),
+], ids=["more-than-held", "nothing", "no-number"])
+def test_a_quantity_that_cannot_be_sold_is_named_and_nothing_is_written(panel, typed, sentence):
+    one = keep(THYAO, "120", "300", date(2026, 6, 1))
+    app = panel.run()
+    press(app, f"sell {one.id}")
+    before = DEFAULT_PATH.read_bytes()
+
+    sell(app, typed)
+
+    assert errors(app) == [sentence]
+    assert DEFAULT_PATH.read_bytes() == before
+
+
+def test_what_is_held_is_what_the_file_says_when_the_sale_is_saved(panel):
+    one = keep(THYAO, "120", "300", date(2026, 6, 1))
+    app = panel.run()
+    press(app, f"sell {one.id}")  # filled with 120
+    PositionFile().sell(one.id, Decimal(100), Decimal(330), date(2026, 9, 1))  # elsewhere
+
+    sell(app, "120")
+
+    assert errors(app) == ["Kaç adet sattın: elinde 20 adet var."]
+    assert held_and_sold() == [(100, False), (20, True)]
+
+
+@pytest.mark.parametrize("field, typed, changes", [
+    ("new_quantity", "80", {"quantity": Decimal(80)}),
+    ("new_price", "310,50", {"price": Decimal("310.50")}),
+    ("new_day", "2.6.2026", {"day": date(2026, 6, 2)}),
+    ("new_stop", "320", {"stop": Decimal(320)}),
+    ("new_stop", "", {"stop": None}),
+], ids=["quantity", "price", "day", "stop", "stop-taken-away"])
+def test_one_field_of_a_purchase_is_changed(panel, field, typed, changes):
+    one = keep(THYAO, "100", "300", date(2026, 6, 1), stop="250")
+    app = panel.run()
+    press(app, f"change {one.id}")
+
+    app.text_input(key=field).set_value(typed)
+    press(app, "save_change")
+
+    assert PositionFile().load() == [replace(one, **changes)]
+    assert not errors(app)
+
+
+@pytest.mark.parametrize("field, typed, sentence", [
+    ("new_quantity", "", "Kaç adet aldın: bu alanı doldur."),
+    ("new_price", "0", "Tanesini kaça aldın: 0'dan büyük olmalı."),
+    ("new_day", "02.01.2027", "Ne zaman aldın: bugünden sonra olamaz."),
+    ("new_stop", "yok", "Zararı kesme fiyatı (varsa): bunu sayı olarak okuyamadım. "
+                        "Örnek: 100.000 ya da 2.500,50"),
+], ids=["quantity", "price", "day", "stop"])
+def test_a_wrong_field_of_a_change_is_named_and_nothing_is_written(
+    panel, field, typed, sentence,
+):
+    one = keep(THYAO, "100", "300", date(2026, 6, 1), stop="250")
+    app = panel.run()
+    press(app, f"change {one.id}")
+    before = DEFAULT_PATH.read_bytes()
+
+    app.text_input(key=field).set_value(typed)
+    press(app, "save_change")
+
+    assert errors(app) == [sentence]
+    assert DEFAULT_PATH.read_bytes() == before
+
+
+@pytest.mark.parametrize("drawn_again", [False, True], ids=["at-once", "after-a-new-run"])
+def test_a_change_never_writes_over_what_was_done_elsewhere(panel, drawn_again):
+    one = keep(THYAO, "120", "300", date(2026, 6, 1))
+    app = panel.run()
+    press(app, f"change {one.id}")  # filled with 120
+    PositionFile().sell(one.id, Decimal(50), Decimal(330), date(2026, 9, 1))  # elsewhere
+    if drawn_again:
+        app.run()
+
+    press(app, "save_change")
+
+    assert held_and_sold() == [(50, False), (70, True)]
+    assert errors(app) == ([] if drawn_again else [CHANGED])
+    if not drawn_again:  # the fields show what the purchase holds now
+        assert app.text_input(key="new_quantity").value == "70"
+
+
+def test_a_sale_is_taken_back_after_asking(panel):
+    one = keep(THYAO, "100", "300", date(2026, 6, 1), stop="250",
+               sold=("330", date(2026, 9, 1)))
+    app = panel.run()
+
+    press(app, f"unsell {one.id}")
+    assert app.button(key=f"unsell {one.id}").label == "Satışı geri al"
+    assert TAKE_BACK in written(app)
+    press(app, "unsell_no")
+    assert PositionFile().load() == [one] and TAKE_BACK not in written(app)
+
+    press(app, f"unsell {one.id}")
+    press(app, "unsell_yes")
+
+    assert PositionFile().load() == [replace(one, sold_price=None, sold_day=None)]
+    assert app.button(key=f"sell {one.id}")  # open again, with its buttons
+
+
+def test_a_sold_part_comes_back_as_a_purchase_of_its_own(panel):
+    one = keep(THYAO, "100", "300", date(2026, 6, 1))
+    PositionFile().sell(one.id, Decimal(40), Decimal(330), date(2026, 9, 1))
+    part = PositionFile().load()[0]
+    app = panel.run()
+
+    press(app, f"unsell {part.id}")
+    press(app, "unsell_yes")
+
+    assert [(each.id, each.quantity, each.sold_day) for each in PositionFile().load()] == [
+        (part.id, 40, None), (one.id, 60, None)]
+
+
+def test_only_one_action_is_open_also_under_a_sale(panel):
+    held = keep(THYAO, "100", "300", date(2026, 6, 1))
+    sold = keep(THYAO, "5", "300", date(2026, 6, 1), sold=("330", date(2026, 9, 1)))
+    app = panel.run()
+    press(app, f"change {held.id}")
+
+    press(app, f"unsell {sold.id}")
+
+    assert TAKE_BACK in written(app)
+    assert "new_quantity" not in [element.key for element in app.text_input]
+    press(app, f"delete {held.id}")
+    assert TAKE_BACK not in written(app)
+

@@ -28,7 +28,9 @@ from trade_tool.panel.market_section import (
 from trade_tool.panel.portfolio import (
     PortfolioFigures, PositionFigures, calculate_portfolio, days_of_open, open_by_day,
 )
-from trade_tool.panel.positions import Position, PositionFile, PositionFileError
+from trade_tool.panel.positions import (
+    MoreThanHeld, Position, PositionFile, PositionFileError,
+)
 from trade_tool.panel.prices import SPY, alpaca_keys, instrument_for, written_code
 from trade_tool.panel.turkish_numbers import read_number, write_number
 from trade_tool.panel.words import AFTER_MONTH, day_in_words, percent, rounded
@@ -40,7 +42,7 @@ _UNKNOWN = "Belli değil"
 _NOT_WRITTEN = "Karnene yazılamadı. Biraz sonra yine dene."
 _WRONG_PRICE = (
     "Yazdığın fiyat o günün fiyatından çok farklı. Yanlış yazmış olabilirsin ya da hisse "
-    "bölünmüş olabilir. Bölündüyse yeni adedi ve fiyatı yaz."
+    "bölünmüş olabilir. Bölündüyse Değiştir'e bas, yeni adedi ve fiyatı yaz."
 )
 _NO_TURKEY = {
     "needs_evds": "TL ile dolar arasındaki çeviri ve BIST 100 kıyası için Merkez Bankası'nın "
@@ -54,6 +56,10 @@ _FROM_CALCULATOR = (
     "Hesaptaki sayıları yazdım. Gerçekten aldığın adedi ve fiyatı düzelt, sonra Kaydet'e bas."
 )
 _INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
+_CHANGE_NOTE = (  # under the fields of a change
+    "Kod yanlışsa alışı sil ve yeniden ekle. Hisse bölündüyse yeni adedi ve fiyatları yaz."
+)
+_CHANGED = "Bu alış bu arada değişmiş, bir şey yazmadım."
 _FIELDS = ("bought_code", "bought_quantity", "bought_price", "bought_day", "bought_stop")
 # What follows a day, as in "1 Haziran'da" and "15 Aralık 2025'te".
 _AFTER_YEAR = dict(zip(range(1990, 2030), (
@@ -250,7 +256,8 @@ def _sold(result: PortfolioFigures) -> None:
     sold = [one for one in result.positions if one.position.sold_day is not None]
     if not sold:
         return
-    with st.expander("Sattıkların"):
+    # Its key keeps it open when a sale is taken back and a box appears above it.
+    with st.expander("Sattıkların", key="sold_open", on_change="rerun"):
         st.markdown("**Hepsi**")
         _gains(result.sold_totals, with_fall=False)
         for one in sorted(sold, key=lambda one: one.position.sold_day, reverse=True):
@@ -263,6 +270,21 @@ def _sold(result: PortfolioFigures) -> None:
                     f"{_price(position.sold_price, instrument)}{_ending(instrument)} sattın."
                 )
                 _gains(one, with_fall=False)
+                _take_back(position)
+
+
+def _take_back(position: Position) -> None:
+    """The button under a sale that takes it back, after asking."""
+    st.button("Satışı geri al", key=f"unsell {position.id}", on_click=_open,
+              args=("unsell", position))
+    if st.session_state.get("doing") != ("unsell", position.id):
+        return
+    st.write("Bu satışı geri almak istediğine emin misin? Alış yeniden elinde sayılır.")
+    yes, no = st.columns(2)
+    yes.button("Evet, geri al", key="unsell_yes", on_click=_unsell, args=(position,))
+    no.button("Vazgeç", key="unsell_no", on_click=_close)
+    for sentence in st.session_state.pop("action_errors", []):
+        st.error(sentence)
 
 
 def _title(position: Position, instrument: Instrument) -> None:
@@ -438,9 +460,7 @@ def _bought_instrument(market: str, typed: str) -> tuple[Instrument | None, str]
 
 
 def _actions(position: Position) -> None:
-    buttons = (
-        ("sell", "Sattım"), ("stop", "Zararı kesme fiyatını değiştir"), ("delete", "Sil"),
-    )
+    buttons = (("sell", "Sattım"), ("change", "Değiştir"), ("delete", "Sil"))
     for column, (action, label) in zip(st.columns(len(buttons)), buttons):
         column.button(label, key=f"{action} {position.id}", on_click=_open,
                       args=(action, position))
@@ -448,12 +468,19 @@ def _actions(position: Position) -> None:
     if chosen != position.id:
         return
     if action == "sell":
+        st.text_input("Kaç adet sattın?", key="sold_quantity")
         st.text_input("Tanesini kaça sattın?", key="sold_price")
         st.text_input("Ne zaman sattın?", placeholder="15.12.2026", key="sold_day")
         st.button("Kaydet", key="save_sale", on_click=_sell, args=(position,))
-    elif action == "stop":
+    elif action == "change":
+        if st.session_state["opened"] != position:  # changed elsewhere: show what it holds now
+            _fill_fields(position)
+        st.text_input("Kaç adet aldın?", key="new_quantity")
+        st.text_input("Tanesini kaça aldın?", key="new_price")
+        st.text_input("Ne zaman aldın?", placeholder="15.12.2026", key="new_day")
         st.text_input("Zararı kesme fiyatı (varsa)", key="new_stop")
-        st.button("Kaydet", key="save_stop", on_click=_move_stop, args=(position,))
+        st.button("Kaydet", key="save_change", on_click=_save_change)
+        st.caption(_CHANGE_NOTE)
     else:
         st.write("Bu alışı listeden silmek istediğine emin misin?")
         yes, no = st.columns(2)
@@ -464,11 +491,21 @@ def _actions(position: Position) -> None:
 
 
 def _open(action: str, position: Position) -> None:
-    """Show the fields of *action* under the purchase, or close them again."""
+    """Show the fields of *action* under the purchase, filled, or close them again."""
     shown = st.session_state.get("doing") == (action, position.id)
     st.session_state["doing"] = None if shown else (action, position.id)
-    stop = "" if position.stop is None else _plain(position.stop)
-    st.session_state.update(sold_price="", sold_day="", new_stop=stop)
+    _fill_fields(position)
+
+
+def _fill_fields(position: Position) -> None:
+    """Write into the fields of the actions what *position* holds."""
+    quantity = _plain(position.quantity)
+    st.session_state.update(
+        opened=position, sold_quantity=quantity, sold_price="", sold_day="",
+        new_quantity=quantity, new_price=_plain(position.price),
+        new_day=f"{position.day:%d.%m.%Y}",
+        new_stop="" if position.stop is None else _plain(position.stop),
+    )
 
 
 def _close() -> None:
@@ -477,17 +514,37 @@ def _close() -> None:
 
 def _sell(position: Position) -> None:
     errors: list[str] = []
+    quantity = _number_of("Kaç adet sattın?", "sold_quantity", errors)
     price = _number_of("Tanesini kaça sattın?", "sold_price", errors)
     day = _day_of("Ne zaman sattın?", "sold_day", errors)
     if day is not None and day < position.day:
         errors.append("Ne zaman sattın: alış gününden önce olamaz.")
-    _change(errors, lambda file: file.replace(replace(position, sold_price=price, sold_day=day)))
+    _change(errors, lambda file: file.sell(position.id, quantity, price, day))
 
 
-def _move_stop(position: Position) -> None:
+def _save_change() -> None:
     errors: list[str] = []
+    quantity = _number_of("Kaç adet aldın?", "new_quantity", errors)
+    price = _number_of("Tanesini kaça aldın?", "new_price", errors)
+    day = _day_of("Ne zaman aldın?", "new_day", errors)
     stop = _number_of("Zararı kesme fiyatı (varsa)", "new_stop", errors, optional=True)
-    _change(errors, lambda file: file.replace(replace(position, stop=stop)))
+    _rewrite(st.session_state["opened"], errors,
+             quantity=quantity, price=price, day=day, stop=stop)
+
+
+def _unsell(position: Position) -> None:
+    _rewrite(position, [], sold_price=None, sold_day=None)
+
+
+def _rewrite(shown: Position, errors: list[str], **fields) -> None:
+    """Write *fields* into a purchase, unless the file no longer holds it as it was shown."""
+    def write(file: PositionFile) -> None:
+        if shown in file.load():
+            file.replace(replace(shown, **fields))
+        else:
+            errors.append(_CHANGED)
+
+    _change(errors, write)
 
 
 def _delete(position: Position) -> None:
@@ -501,6 +558,8 @@ def _change(errors: list[str], write: Callable[[PositionFile], None]) -> None:
         except PositionFileError:
             _LOG.warning("The positions cannot be written", exc_info=True)
             errors.append(_NOT_WRITTEN)
+        except MoreThanHeld as error:
+            errors.append(f"Kaç adet sattın: elinde {_plain(error.held)} adet var.")
         except ValueError:  # removed in another window
             errors.append("Bu alış artık karnende yok.")
     if errors:
