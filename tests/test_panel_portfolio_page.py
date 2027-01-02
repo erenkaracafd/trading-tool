@@ -1314,3 +1314,100 @@ def test_the_sentence_over_a_form_without_prices_follows_its_market(panel):
     app.radio(key="bought_place").set_value("Borsa İstanbul").run()
 
     assert [box.value for box in app.info] == [told_to_type("TL")]
+
+
+# -- a price against its day --------------------------------------------------------
+
+# The lowest price, the highest and the close of each day. The day before 2 June is wide.
+THYAO_DAYS = {
+    "2026-06-01": (200, 400, 300),
+    "2026-06-02": (290, 305, 300),
+    "2026-12-31": (355, 365, 360),
+}
+
+
+def traded(days: dict) -> pd.DataFrame:
+    """Candles of the lowest price, the highest and the close of each day."""
+    low, high, close = ([float(each[part]) for each in days.values()] for part in range(3))
+    return pd.DataFrame(
+        {"open": close, "high": high, "low": low, "close": close, "volume": 1.0},
+        index=pd.to_datetime(list(days), utc=True),
+    )
+
+
+def of_its_day(app):
+    """The captions about the price or the day of a purchase."""
+    return [text for text in captions(app)
+            if "arasındaydı" in text or "borsa kapalıydı" in text]
+
+
+@pytest.mark.parametrize("price, typed", [
+    ("345", "345,00"),  # above its day, which alone counts for a stock
+    ("280", "280,00"),  # below it
+    ("308.06", "308,06"),  # just more than 1% above the highest
+    ("287.09", "287,09"),  # and below the lowest
+    ("308.05", None),  # 1% above is not more than 1%
+    ("287.10", None),
+])
+def test_a_price_outside_what_was_traded_on_its_day_is_said(panel, price, typed):
+    panel.service.answers["THYAO"] = traded(THYAO_DAYS)
+    keep(THYAO, "100", price, date(2026, 6, 2))
+
+    app = panel.run()
+
+    assert of_its_day(app) == ([] if typed is None else [
+        f"2 Haziran 2026'da fiyatı 290,00 TL ile 305,00 TL arasındaydı, sen {typed} TL "
+        "yazmışsın. Birkaç alışın ortalamasıysa sorun yok. Değilse fiyatı ve günü kontrol et; "
+        "hisse sonradan bölündüyse yeni adedi ve fiyatı yaz."])
+    assert not app.warning
+
+
+def test_a_coin_is_held_against_its_day_and_the_day_before(panel):
+    panel.service.answers["ETH"] = traded({
+        "2026-12-29": (50, 400, 200), "2026-12-30": (190, 200, 195),
+        "2026-12-31": (200, 210, 205),
+    })
+    keep(ETH, "1", "192", date(2026, 12, 31))  # only the day before holds it
+    keep(ETH, "1", "160", date(2026, 12, 31))
+
+    app = panel.run()
+
+    assert of_its_day(app) == [
+        r"31 Aralık 2026'da fiyatı 190,00 \$ ile 210,00 \$ arasındaydı, sen 160,00 \$ "
+        "yazmışsın. Birkaç alışın ortalamasıysa sorun yok. Değilse fiyatı ve günü kontrol et."]
+
+
+def test_a_price_far_from_its_day_gets_the_warning_and_no_line(panel):
+    panel.service.answers["THYAO"] = traded(THYAO_DAYS)
+    keep(THYAO, "100", "400", date(2026, 6, 2))
+
+    app = panel.run()
+
+    assert len(app.warning) == 1
+    assert of_its_day(app) == []
+
+
+@pytest.mark.parametrize("price, warnings", [("345", 0), ("1000", 1)])
+def test_a_day_without_trading_is_said_and_its_price_is_not_looked_at(panel, price, warnings):
+    panel.service.answers["THYAO"] = traded(THYAO_DAYS)
+    keep(THYAO, "100", price, date(2026, 6, 15))
+
+    app = panel.run()
+
+    assert of_its_day(app) == ["15 Haziran 2026'da borsa kapalıydı, günü kontrol et."]
+    assert len(app.warning) == warnings
+
+
+@pytest.mark.parametrize("day, yahoo", [
+    (date(2026, 6, 15), False),  # no prices
+    (date(2026, 5, 1), True),  # closes that begin after the purchase
+    (date(2027, 1, 1), True),  # a purchase of today: its day has no close yet
+])
+def test_there_is_no_line_where_it_cannot_be_told(panel, day, yahoo):
+    panel.service.answers["THYAO"] = traded(THYAO_DAYS)
+    save_yahoo(yahoo, SETTINGS_PATH)
+    keep(THYAO, "100", "345", day)
+
+    app = panel.run()
+
+    assert of_its_day(app) == []
