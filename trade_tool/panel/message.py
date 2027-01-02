@@ -2,8 +2,9 @@
 
 ``python -m trade_tool.panel.message`` prints it and sends nothing. ``--connect`` stores in
 ``storage/panel/message.json`` the chat that has written to the bot, and ``--send`` sends the
-message there. When Telegram cannot be reached, ``--send`` tries again by itself. The token of
-the bot is ``TELEGRAM_BOT_TOKEN``; the keys of the sources are those of the page.
+message there. When Telegram cannot be reached, or a market that the message always names has no
+price for a reason that may pass, ``--send`` waits and tries again by itself. The token of the
+bot is ``TELEGRAM_BOT_TOKEN``; the keys of the sources are those of the page.
 
 Prices, states and gains come from the functions of the page. Yahoo Finance is never asked,
 whatever the switch of the panel says, so a stock of Borsa Istanbul is only named. No amount, no
@@ -26,6 +27,7 @@ from time import sleep
 import pandas as pd
 
 from trade_tool.instruments import AssetClass, Instrument, instrument_from_canonical_id
+from trade_tool.market_data.provider import AuthenticationError
 from trade_tool.panel import telegram
 from trade_tool.panel.market_state import MarketState, closes_state, market_state
 from trade_tool.panel.portfolio import calculate_portfolio
@@ -59,6 +61,13 @@ class _Stopped(Exception):
     """Why the command stops, in a sentence for the reader."""
 
 
+class _Text(str):
+    """The text of a message. ``out_of_reach`` names the markets of every message that have no
+    price for a reason that may pass."""
+
+    out_of_reach: tuple[str, ...] = ()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog=_COMMAND, description="Print the daily message of the panel, or send it.",
@@ -84,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def write_message(environ: Mapping[str, str], *, now: datetime) -> str:
+def write_message(environ: Mapping[str, str], *, now: datetime) -> _Text:
     """The message at *now*, from the files of the panel and from its sources."""
     today = now.astimezone(ISTANBUL).date()
     yesterday = today - timedelta(days=1)
@@ -95,8 +104,9 @@ def write_message(environ: Mapping[str, str], *, now: datetime) -> str:
     fixed = [(instrument_from_canonical_id(BITCOIN), BITCOIN_NAME)]
     if alpaca_keys(environ):
         fixed.append((instrument_from_canonical_id(SPY), SPY_NAME))
-    found = _ask([*(instrument for instrument, _ in fixed), *own], environ, now)
-    bist, rate = _turkey(environ, positions or [], now)
+    failed: set[str] = set()  # for a reason that may pass: IDs of instruments, and BIST_NAME
+    found = _ask([*(instrument for instrument, _ in fixed), *own], environ, now, failed)
+    bist, rate = _turkey(environ, positions or [], now, failed)
 
     priced = [(name, found[instrument.canonical_id][0])
               for instrument, name in fixed if found[instrument.canonical_id]]
@@ -130,7 +140,12 @@ def write_message(environ: Mapping[str, str], *, now: datetime) -> str:
         notes,
         ["Yatırım tavsiyesi değildir."],
     ]
-    return "\n\n".join("\n".join(block) for block in blocks if block)
+    text = _Text("\n\n".join("\n".join(block) for block in blocks if block))
+    out_of_reach = [name for instrument, name in fixed if instrument.canonical_id in failed]
+    if BIST_NAME in failed:
+        out_of_reach.append(BIST_NAME)
+    text.out_of_reach = tuple(out_of_reach)
+    return text
 
 
 def _listed() -> list[Instrument] | None:
@@ -151,11 +166,12 @@ def _positions() -> list[Position] | None:
 
 
 def _ask(
-    instruments: list[Instrument], environ: Mapping[str, str], now: datetime,
+    instruments: list[Instrument], environ: Mapping[str, str], now: datetime, failed: set[str],
 ) -> dict[str, tuple[MarketState, pd.Series] | None]:
     """The state and the closes of each instrument by canonical ID, each asked once and for the
     days that the page asks for its list; ``None`` where there is none or the last close is too
-    old. Stocks of Borsa Istanbul are not asked about, and US stocks not without keys."""
+    old. Stocks of Borsa Istanbul are not asked about, and US stocks not without keys. The IDs of
+    those that failed, but not for a refused key, are added to *failed*."""
     service = market_service(environ, yahoo=False)  # never Yahoo: its terms forbid it
     found = {}
     for instrument in instruments:
@@ -170,6 +186,8 @@ def _ask(
             state = market_state(candles, year=365 if crypto else 252)
         except Exception as error:  # the message names it among what has no price
             _LOG.warning("No price for %s (%s)", instrument.symbol, type(error).__name__)
+            if not isinstance(error, AuthenticationError):
+                failed.add(instrument.canonical_id)
             continue
         if not is_too_old(state.day, now):
             found[instrument.canonical_id] = state, candles["close"]
@@ -177,10 +195,11 @@ def _ask(
 
 
 def _turkey(
-    environ: Mapping[str, str], positions: list[Position], now: datetime,
+    environ: Mapping[str, str], positions: list[Position], now: datetime, failed: set[str],
 ) -> tuple[MarketState | None, pd.Series | None]:
     """The state of the BIST 100 and the price of one dollar in lira; ``None`` for what cannot
-    be had. Without a key nothing is asked."""
+    be had. Without a key nothing is asked. After a failure, but not for a refused key,
+    ``BIST_NAME`` is added to *failed*."""
     key = evds_key(environ)
     if key is None:
         return None, None
@@ -192,6 +211,8 @@ def _turkey(
         state = closes_state(index, year=252)
     except Exception as error:
         _LOG.warning("No figures of the central bank (%s)", type(error).__name__)
+        if not isinstance(error, AuthenticationError):
+            failed.add(BIST_NAME)
     if state is not None and is_too_old(state.day, now):
         state = None
     return state, rate
@@ -317,14 +338,20 @@ def _send(environ: Mapping[str, str]) -> None:
     if chat_id is None:
         raise _Stopped(f"Henüz bağlanmadın: önce {_COMMAND} --connect çalıştır.")
     for tries_left in reversed(range(_FURTHER_TRIES + 1)):
-        try:  # written anew each time: the prices may have been out of reach too
-            telegram.send(token, chat_id, write_message(environ, now=_now()))
-            return
-        except telegram.TemporaryTelegramError as reason:
-            if not tries_left:
-                raise
-            _say(f"{reason} {_AGAIN}", sys.stderr)
-            sleep(_WAIT_SECONDS)
+        # written anew each time: what was out of reach may be there now
+        text = write_message(environ, now=_now())
+        if tries_left and text.out_of_reach:  # on the last try it goes as it is
+            reason = f"Fiyatı alınamadı: {_names(text.out_of_reach)}."
+        else:
+            try:
+                telegram.send(token, chat_id, text)
+                return
+            except telegram.TemporaryTelegramError as error:
+                if not tries_left:
+                    raise
+                reason = str(error)
+        _say(f"{reason} {_AGAIN}", sys.stderr)
+        sleep(_WAIT_SECONDS)
 
 
 def _token(environ: Mapping[str, str]) -> str:
