@@ -170,10 +170,19 @@ def closes_of(
 ) -> pd.Series | str:
     """The closed daily closes of *instrument* back to *since*, or why there are none.
     *total_return* gives them with the dividends."""
+    found = candles_of(instrument, since, total_return=total_return)
+    return found if isinstance(found, str) else found["close"]
+
+
+def candles_of(
+    instrument: Instrument, since: date, *, total_return: bool = False,
+) -> pd.DataFrame | str:
+    """The whole daily candles of which ``closes_of`` gives the closes, or why there are
+    none: both are one question to the source, and one answer that is remembered."""
     service = _source(instrument)
     if isinstance(service, str):
         return service
-    return _closes(instrument.canonical_id, since, total_return, service)
+    return _candles(instrument.canonical_id, since, total_return, service)
 
 
 def turkey_series() -> tuple[pd.Series, pd.Series, pd.Series] | str:
@@ -191,7 +200,7 @@ def turkey_series() -> tuple[pd.Series, pd.Series, pd.Series] | str:
 
 def clear_prices() -> None:
     """Forget every answer of a source, also every failure."""
-    for remembered in (_look_at, _closes, _ask_turkey):
+    for remembered in (_look_at, _candles, _ask_turkey):
         remembered.clear()
 
 
@@ -219,17 +228,16 @@ def _look_at(canonical_id: str, _service: MarketDataService) -> MarketState | st
 
 
 @st.cache_data(ttl=15 * 60, show_spinner="Fiyatlar geliyor...")
-def _closes(
+def _candles(
     canonical_id: str, since: date, total_return: bool, _service: MarketDataService,
-) -> pd.Series | str:
+) -> pd.DataFrame | str:
     instrument = instrument_from_canonical_id(canonical_id)
     try:
-        candles = closed_candles(
+        return closed_candles(
             _service, instrument, now=_now(), since=since, total_return=total_return,
         )
     except Exception as error:
         return _reason(error, canonical_id)
-    return candles["close"]
 
 
 @st.cache_data(ttl=6 * 60 * 60, show_spinner="Fiyatlar geliyor...")

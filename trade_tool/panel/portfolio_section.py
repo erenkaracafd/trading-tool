@@ -22,8 +22,8 @@ from trade_tool.instruments import AssetClass, Instrument, instrument_from_canon
 from trade_tool.market_data.provider import InstrumentNotFoundError
 from trade_tool.panel.charts import portfolio_picture, purchase_picture
 from trade_tool.panel.market_section import (
-    NO_PRICE, NOT_ADDED, PLACES, SWITCH, closes_of, is_old, price_decimals, show_picture,
-    sign_of, state_of, today, turkey_series,
+    NO_PRICE, NOT_ADDED, PLACES, SWITCH, candles_of, closes_of, is_old, price_decimals,
+    show_picture, sign_of, state_of, today, turkey_series,
 )
 from trade_tool.panel.portfolio import (
     PortfolioFigures, PositionFigures, calculate_portfolio, days_of_open, open_by_day,
@@ -38,6 +38,8 @@ from trade_tool.panel.words import AFTER_MONTH, day_in_words, percent, rounded
 _LOG = logging.getLogger(__name__)
 
 _BEFORE = timedelta(days=15)  # closes are asked from so long before a purchase
+_ONE_DAY = timedelta(days=1)
+_NEAR_ITS_DAY = Decimal("0.01")  # a price so far outside what was traded on its day is fine
 _UNKNOWN = "Belli değil"
 _NOT_WRITTEN = "Karnene yazılamadı. Biraz sonra yine dene."
 # The money of each market, by the choices of "Nerede?", as "Para birimi" names the two.
@@ -124,7 +126,8 @@ def portfolio_section() -> OpenRisk | None:
 
 
 def _show(positions: list[Position]) -> OpenRisk | None:
-    closes, indexes, rate, reasons = _series(positions)
+    candles, indexes, rate, reasons = _series(positions)
+    closes = {canonical_id: each["close"] for canonical_id, each in candles.items()}
     series = {"closes": closes, "dollar_in_lira": rate, "indexes": indexes}
     result = calculate_portfolio(positions, **series)
     opened = [one for one in result.positions if one.position.sold_day is None]
@@ -144,7 +147,7 @@ def _show(positions: list[Position]) -> OpenRisk | None:
                           if one.position.sold_day is not None)
         _totals(result, opened, every_close, series)
     for one in opened:
-        _open_box(one, closes.get(one.position.instrument))
+        _open_box(one, candles.get(one.position.instrument))
     _sold(result)
     if not opened:
         return None
@@ -158,13 +161,13 @@ def _show(positions: list[Position]) -> OpenRisk | None:
 
 
 def _series(positions: list[Position]):
-    """The closes, the indexes and the dollar rate that the calculation takes, and why
-    some of them are missing."""
-    closes, reasons, spy = {}, [], None
+    """The candles of what is entered, the indexes and the dollar rate that the calculation
+    takes, and why some of them are missing."""
+    candles, reasons, spy = {}, [], None
     for canonical_id in dict.fromkeys(each.instrument for each in positions):
         own = [each for each in positions if each.instrument == canonical_id]
         instrument = instrument_from_canonical_id(canonical_id)
-        found = closes_of(instrument, min(each.day for each in own) - _BEFORE)
+        found = candles_of(instrument, min(each.day for each in own) - _BEFORE)
         held = any(each.sold_day is None for each in own)
         # An old last close is no value of what is held; a sale needs only the past.
         if not isinstance(found, str) and held and is_old(found.index[-1].date()):
@@ -172,7 +175,7 @@ def _series(positions: list[Position]):
         if isinstance(found, str):
             reasons.append(_why(instrument, found))
         else:
-            closes[canonical_id] = found
+            candles[canonical_id] = found
     open_days = [each.day for each in positions if each.sold_day is None]
     if open_days:  # only what is held is compared with the indexes
         fund = instrument_from_canonical_id(SPY)
@@ -187,7 +190,7 @@ def _series(positions: list[Position]):
     else:
         _, bist, rate = turkish
     indexes = {"SPY": (spy, "USD"), "BIST100": (bist, "TRY")}
-    return closes, indexes, rate, list(dict.fromkeys(reasons))
+    return candles, indexes, rate, list(dict.fromkeys(reasons))
 
 
 def _why(instrument: Instrument, reason: str) -> str:
@@ -238,9 +241,10 @@ def _picture_of_open(result: PortfolioFigures, series: dict) -> None:
     st.caption(_OPEN_ONLY)
 
 
-def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
+def _open_box(one: PositionFigures, candles: pd.DataFrame | None) -> None:
     position = one.position
     instrument = instrument_from_canonical_id(position.instrument)
+    closes = None if candles is None else candles["close"]
     with st.container(border=True):
         _title(position, instrument)
         sentence = _bought(position, instrument)
@@ -251,6 +255,9 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
         st.write(f"{sentence}.")
         if position.stop is not None:
             st.write(_stop_line(position.stop, one.at_stop, instrument))
+        doubt = None if candles is None else _against_its_day(one, instrument, candles)
+        if doubt:
+            st.caption(doubt)
         if one.waiting:
             st.write("Henüz kapanış yok.")
         if not one.fits_the_day:
@@ -260,6 +267,35 @@ def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:
         if closes is not None:
             _picture_of_purchase(position, instrument, closes)
         _actions(position)
+
+
+def _against_its_day(
+    one: PositionFigures, instrument: Instrument, candles: pd.DataFrame,
+) -> str | None:
+    """What the box says when the price or the day of an open purchase does not fit what
+    was traded, or None. Only a day with its candle or with candles on both sides of it is
+    looked at."""
+    position = one.position
+    days = list(pd.to_datetime(candles.index).date)
+    if not days[0] <= position.day <= days[-1]:
+        return None
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    # The day of the source of a coin begins at 03:00 in Istanbul: the day before counts too.
+    counted = {position.day, position.day - _ONE_DAY} if crypto else {position.day}
+    traded = candles[[day in counted for day in days]]
+    if traded.empty:
+        return None if crypto else f"{_on(position.day)} borsa kapalıydı, günü kontrol et."
+    if not one.fits_the_day:  # far from its close: the warning says so
+        return None
+    low, high = (Decimal(str(float(value)))
+                 for value in (traded["low"].min(), traded["high"].max()))
+    if low * (1 - _NEAR_ITS_DAY) <= position.price <= high * (1 + _NEAR_ITS_DAY):
+        return None
+    lowest, highest, typed = (_price(value, instrument) for value in (low, high, position.price))
+    end = "." if crypto else "; hisse sonradan bölündüyse yeni adedi ve fiyatı yaz."
+    return (f"{_on(position.day)} fiyatı {lowest} ile {highest} arasındaydı, sen {typed} "
+            "yazmışsın. Birkaç alışın ortalamasıysa sorun yok. Değilse fiyatı ve günü "
+            f"kontrol et{end}")
 
 
 def _picture_of_purchase(position: Position, instrument: Instrument, closes: pd.Series) -> None:
