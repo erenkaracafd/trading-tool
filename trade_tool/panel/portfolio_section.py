@@ -137,17 +137,19 @@ def _show(positions: list[Position]) -> OpenRisk | None:
         ))
     if reasons:
         st.caption(" ".join(reasons))
-    complete = all(one.value is not None for one in opened)  # each open one has a value
     if opened:
-        # The fall also needs the closes of what is sold: without them it stays flat.
-        every_close = all(one.position.instrument in closes for one in result.positions)
-        _totals(result, complete, every_close, series)
+        # The fall also needs the closes of what is sold: without them it stays flat. An
+        # open purchase without closes is left out of it.
+        every_close = all(one.position.instrument in closes for one in result.positions
+                          if one.position.sold_day is not None)
+        _totals(result, opened, every_close, series)
     for one in opened:
         _open_box(one, closes.get(one.position.instrument))
     _sold(result)
     if not opened:
         return None
     totals = result.open_totals
+    complete = all(one.value is not None for one in opened)  # or the risk would be too small
     return OpenRisk(
         totals.open_risk_try if complete else None,
         totals.open_risk_usd if complete else None,
@@ -190,7 +192,10 @@ def _series(positions: list[Position]):
 
 def _why(instrument: Instrument, reason: str) -> str:
     if reason == "yahoo_off":
-        return "Borsa İstanbul fiyatları kapalı."
+        return (
+            'Borsa İstanbul fiyatları kapalı. Görmek için "Listeme ekle" bölümündeki Yahoo '
+            "seçeneğini aç."
+        )
     if reason in ("needs_key", "key_refused"):
         return NO_PRICE[reason]
     return f"{instrument.symbol}: {NO_PRICE[reason]}"
@@ -199,16 +204,23 @@ def _why(instrument: Instrument, reason: str) -> str:
 # -- the boxes ---------------------------------------------------------------------
 
 
-def _totals(result: PortfolioFigures, complete: bool, every_close: bool, series: dict) -> None:
+def _totals(
+    result: PortfolioFigures, opened: list[PositionFigures], every_close: bool, series: dict,
+) -> None:
+    """The box of the open purchases that have a price, together. What it leaves out stands
+    beside its name; without any price it tells nothing."""
     totals = result.open_totals
-    fall = result.worst_fall_pct if complete and every_close else None
-    if not complete:  # without one of the purchases it would not be all of them
-        totals = replace(
-            totals, value_try=None, value_usd=None, gain_pct_try=None, gain_pct_usd=None,
-            index_gain_pct=dict.fromkeys(totals.index_gain_pct),
-        )
+    left_out = dict.fromkeys(  # each code once, in the order of the boxes below
+        instrument_from_canonical_id(one.position.instrument).symbol
+        for one in opened if one.value is None
+    )
+    priced = any(one.value is not None for one in opened)
+    if not priced:  # the sums of nothing are 0, which is no value
+        totals = replace(totals, value_try=None, value_usd=None)
+    fall = result.worst_fall_pct if priced and every_close else None
     with st.container(border=True):
-        st.markdown("**Hepsi birlikte**")
+        beside = f" ({', '.join(left_out)} hariç)" if priced and left_out else ""
+        st.markdown(f"**Hepsi birlikte**{beside}")  # a code is letters and digits only
         lira, dollars = st.columns(2)
         lira.metric("Değeri (TL)", _money(totals.value_try, "TL"))
         dollars.metric("Değeri (dolar)", _money(totals.value_usd, r"\$"))

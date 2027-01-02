@@ -37,6 +37,8 @@ _NO_STOP = (
 )
 _NOT_FILLED = "Fiyat şu an alınamadı, fiyatları kendin yaz."
 _CAPITAL = "Toplam paran"  # its label adds the money, its messages do not
+# The grey example of its empty field: one of lira would look like the amount still in it.
+_CAPITAL_EXAMPLES = {"TL": "100.000", "Dolar": "3.000"}
 _OPEN_RISK = "Açık olan diğer alışlarının toplam riski"
 _FIRST_STEPS = (
     "Nereden başlayacaksın?\n"
@@ -160,7 +162,9 @@ def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
     kind = st.radio("Ne alıyorsun?", list(_WHOLE_UNITS), horizontal=True, key="kind")
     money = MONEY_WORDS[currency][0]
     typed = {
-        _CAPITAL: st.text_input(f"{_CAPITAL} ({money})", placeholder="100.000", key="capital"),
+        _CAPITAL: st.text_input(
+            f"{_CAPITAL} ({money})", placeholder=_CAPITAL_EXAMPLES[currency], key="capital",
+        ),
         "Alış fiyatı": st.text_input("Alış fiyatı", placeholder="50", key="entry"),
         "Zararı kesme fiyatı": st.text_input(
             "Zararı kesme fiyatı", placeholder="47", key="stop",
