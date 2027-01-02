@@ -1413,3 +1413,45 @@ def test_there_is_no_line_where_it_cannot_be_told(panel, day, yahoo):
     app = panel.run()
 
     assert of_its_day(app) == []
+
+
+# -- what was paid and what it is worth ---------------------------------------------
+
+
+def paid(app):
+    return [text for text in written(app) if text.startswith("Toplam ")]
+
+
+def test_an_open_purchase_says_what_was_paid_and_what_it_is_worth(panel):
+    keep_the_example(THYAO="270")
+
+    app = panel.run()
+
+    lira = "Toplam 30.000,00 TL ödedin, şimdi 36.000,00 TL ediyor."
+    assert paid(app) == [r"Toplam 400,00 \$ ödedin, şimdi 460,00 \$ ediyor.", lira]
+    texts = written(app)  # the line stands between the first sentence and the stop
+    at = texts.index(lira)
+    assert "tanesini 300,00 TL'den aldın" in texts[at - 1]
+    assert texts[at + 1].startswith("Zararı kesme fiyatın")
+
+
+@pytest.mark.parametrize("day, yahoo", [
+    (date(2026, 6, 1), False),  # without a price
+    (date(2027, 1, 1), True),  # before its first close
+])
+def test_a_purchase_without_a_value_says_only_what_was_paid(panel, day, yahoo):
+    save_yahoo(yahoo, SETTINGS_PATH)
+    keep(THYAO, "100", "300", day)
+
+    app = panel.run()
+
+    assert paid(app) == ["Toplam 30.000,00 TL ödedin."]
+
+
+def test_a_sale_says_what_was_paid_and_what_it_brought(panel):
+    save_yahoo(False, SETTINGS_PATH)  # a sale needs no price
+    keep(THYAO, "100", "300", date(2026, 6, 1), sold=("350", date(2026, 9, 1)))
+
+    app = panel.run()
+
+    assert paid(app) == ["Toplam 30.000,00 TL ödedin, eline 35.000,00 TL geçti."]
