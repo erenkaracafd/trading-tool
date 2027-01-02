@@ -19,7 +19,7 @@ import logging
 import os
 import sys
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from time import sleep
 
@@ -36,7 +36,8 @@ from trade_tool.panel.prices import (
 from trade_tool.panel.settings import WATCHLIST_PATH
 from trade_tool.panel.turkey import ASKED_BACK, turkey
 from trade_tool.panel.words import (
-    BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, change_in_words, day_in_words, percent, rounded,
+    AFTER_MONTH, BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, change_in_words, day_in_words,
+    percent, rounded,
 )
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
@@ -85,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def write_message(environ: Mapping[str, str], *, now: datetime) -> str:
     """The message at *now*, from the files of the panel and from its sources."""
+    today = now.astimezone(ISTANBUL).date()
+    yesterday = today - timedelta(days=1)
     entries = _listed()
     positions = _positions()
     opened = [each for each in positions or [] if each.sold_day is None]
@@ -99,12 +102,11 @@ def write_message(environ: Mapping[str, str], *, now: datetime) -> str:
               for instrument, name in fixed if found[instrument.canonical_id]]
     if bist:
         priced.append((BIST_NAME, bist))
-    markets = [_market_line(name, state) for name, state in priced]
+    markets = [_market_line(name, state, yesterday) for name, state in priced]
     market_names = {instrument.canonical_id: name for instrument, name in fixed}
     priced += [(market_names.get(each.canonical_id, each.symbol), found[each.canonical_id][0])
                for each in own if found.get(each.canonical_id)]
-    turned = _names(
-        f"{name} artık {_SIDES[state.rising]}" for name, state in priced if state.turned)
+    turned = _names(_turn(name, state, yesterday) for name, state in priced if state.turned)
 
     missing = [name for instrument, name in fixed if not found[instrument.canonical_id]]
     if evds_key(environ) and not bist:
@@ -120,7 +122,7 @@ def write_message(environ: Mapping[str, str], *, now: datetime) -> str:
         notes.append(f"Fiyatı şu an alınamayan: {_names(missing)}")
 
     blocks = [
-        [f"Panel, {day_in_words(now.astimezone(ISTANBUL).date())} (son kapanışlara göre)"],
+        [f"Panel, {day_in_words(today)} (son kapanışlara göre)"],
         [f"Yön değişti: {turned}"] if turned else [],
         markets,
         ["Listen okunamadı."] if entries is None else _list_lines(entries, found),
@@ -195,16 +197,29 @@ def _turkey(
     return state, rate
 
 
-def _market_line(name: str, state: MarketState) -> str:
-    """The last day of a market and the three words of the page about it, in one line."""
+def _market_line(name: str, state: MarketState, yesterday: date) -> str:
+    """The last day of a market and the three words of the page about it, in one line. A
+    last day before *yesterday* is named."""
     last_day = ""
     if state.change_pct is not None:
-        last_day = f"{change_in_words(state.change_pct) or 'değişmedi'}. "
+        on = f"{_on(state.day)} " if state.day < yesterday else ""
+        last_day = f"{on}{change_in_words(state.change_pct) or 'değişmedi'}. "
     direction = "belli değil" if state.rising is None else _SIDES[state.rising]
     movement = "belli değil" if state.volatility is None else MOVEMENT[state.volatility].lower()
     fall = abs(state.fall_pct)
     peak = "zirvede" if rounded(fall, 1) == 0 else f"zirveden {percent(fall)} aşağıda"
     return f"{name}: {last_day}Genel yönü {direction}, hareketi {movement}, {peak}"
+
+
+def _turn(name: str, state: MarketState, yesterday: date) -> str:
+    """A changed direction; a close before *yesterday* says since when."""
+    since = "artık" if state.day >= yesterday else f"{_on(state.day)}n beri"
+    return f"{name} {since} {_SIDES[state.rising]}"
+
+
+def _on(day: date) -> str:
+    """``31 Aralık'ta``."""
+    return f"{day_in_words(day)}'{AFTER_MONTH[day.month - 1]}"
 
 
 def _list_lines(entries: list[Instrument], found: dict) -> list[str]:

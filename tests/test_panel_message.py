@@ -407,6 +407,35 @@ def test_a_last_day_that_rounds_to_nothing(panel):
     assert "Listende son gün: AAPL +%0,2, KO +%0,2, ETH %0,0\n" in text
 
 
+def test_an_old_close_is_named_by_its_day_and_a_turn_since_then(panel):
+    enter(us("KO", "XNYS"))
+    panel.service.answers.update(
+        BTC=candles(TURNED_DOWN, end=date(2027, 1, 3)),  # turned yesterday
+        KO=candles(TURNED_UP),  # turned on Friday, as all but Bitcoin end there
+        SPY=candles([100] * 301),
+    )
+    _, total, rate = panel.bank.answer
+    panel.bank.answer = (pd.Series([1000.0], index=[LAST]), total, rate)  # one close only
+    monday = datetime(2027, 1, 4, 5, tzinfo=timezone.utc)
+
+    lines = message.write_message(dict(os.environ), now=monday).splitlines()
+
+    assert lines[2] == "Yön değişti: Bitcoin artık düşüşte, KO 1 Ocak'tan beri yükselişte"
+    assert lines[4].startswith("Bitcoin: %33,3 düştü. Genel yönü düşüşte, ")
+    assert lines[5].startswith("ABD borsası (SPY): 1 Ocak'ta değişmedi. Genel yönü ")
+    assert lines[6] == "BIST 100: Genel yönü belli değil, hareketi belli değil, zirvede"
+
+
+def test_the_ending_after_a_day_follows_its_month(panel):
+    enter(us("KO", "XNYS"))
+    panel.service.answers["KO"] = candles(TURNED_UP, end=date(2027, 6, 1))
+    later = datetime(2027, 6, 3, 5, tzinfo=timezone.utc)
+
+    text = message.write_message(dict(os.environ), now=later)
+
+    assert "\nYön değişti: KO 1 Haziran'dan beri yükselişte\n" in text
+
+
 def test_what_a_source_does_not_give_is_named(panel):
     example()
     panel.service.answers.update(SPY=NetworkError("down"), AAPL=NetworkError("down"))
@@ -439,7 +468,7 @@ def test_a_last_close_that_is_too_old_is_no_price(panel, end, priced):
 
     text = written()
 
-    assert ("Bitcoin: %1,3 düştü." in text) is priced
+    assert ("Genel yönü düşüşte" in text) is priced
     assert ("alınamayan: Bitcoin, XYZ" in text) is not priced
     assert ("Kazancın (THYAO hariç)" in text) is priced
 

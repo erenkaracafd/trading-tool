@@ -13,6 +13,8 @@ MONTHS = (
 )
 MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
 BITCOIN_NAME, SPY_NAME, BIST_NAME = "Bitcoin", "ABD borsası (SPY)", "BIST 100"
+# What follows a day of each month, as in "31 Aralık'ta"; with an "n" after it, "since".
+AFTER_MONTH = ("ta", "ta", "ta", "da", "ta", "da", "da", "ta", "de", "de", "da", "ta")
 
 
 def day_in_words(day: date) -> str:
