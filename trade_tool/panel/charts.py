@@ -25,6 +25,9 @@ _GRAY = "#808080"
 _BACK = timedelta(days=364)  # the last close and the 364 days before it: 365 days
 _AVERAGE_DAYS = 200
 _MOST_DAYS = 6
+# The columns of ``open_by_day`` that are indexes, with the names and colours of their lines.
+_INDEX_LINES = (("SPY", "SPY'ye koysaydın", "#e76624"),
+                ("BIST100", "BIST 100'e koysaydın", "#00a888"))
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,7 @@ class Line:
     color: str = _GRAY
     width: float = 1.5
     dash: str = "solid"
+    step: bool = False  # level up to the next day, then straight up or down
 
 
 def market_picture(closes: pd.Series, name: str, *, decimals: int, sign: str):
@@ -69,6 +73,18 @@ def purchase_picture(
     return picture(lines, sign)
 
 
+def portfolio_picture(by_day: pd.DataFrame):
+    """What the open purchases have cost and what they were worth, day by day in dollars, and
+    what the same dollars were worth in each index that *by_day* has."""
+    lines = [
+        Line("Koyduğun para", by_day["cost"], 2, dash="dash", step=True),
+        Line("Değeri", by_day["value"], 2, _PRICE, 2),
+    ]
+    lines += [Line(name, by_day[column], 2, color, 2)
+              for column, name, color in _INDEX_LINES if column in by_day]
+    return picture(lines, "$")
+
+
 def picture(lines: list[Line], sign: str):
     """The figure of *lines*: days under it, round figures beside it and, under the pointer,
     the day and then each line's name and value, followed by *sign*."""
@@ -77,7 +93,8 @@ def picture(lines: list[Line], sign: str):
     figure = go.Figure([
         go.Scatter(
             x=list(line.values.index), y=list(line.values), name=line.name, mode="lines",
-            line={"color": line.color, "width": line.width, "dash": line.dash},
+            line={"color": line.color, "width": line.width, "dash": line.dash,
+                  "shape": "hv" if line.step else "linear"},
             customdata=[_written(value, line.decimals, sign) for value in line.values],
             hovertemplate="%{customdata}",
         )

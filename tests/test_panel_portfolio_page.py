@@ -742,3 +742,49 @@ def test_a_purchase_with_less_than_two_closes_has_no_switch(panel, day):
     app = panel.run()
 
     assert f"chart {one.id}" not in [toggle.key for toggle in app.toggle]
+
+
+# -- the picture of the whole portfolio (#290) ----------------------------------------
+
+
+def test_the_picture_of_the_open_purchases(panel):
+    keep_the_example()
+    app = panel.run()
+    asked, calls = list(panel.service.asked), list(panel.bank.calls)
+    assert pictures(app) == []  # off at the start
+
+    app.toggle(key="chart portfolio").set_value(True).run()
+
+    assert (panel.service.asked, panel.bank.calls) == (asked, calls)
+    [lines] = pictures(app)
+    assert [line["name"] for line in lines] == [
+        "Koyduğun para", "Değeri", "SPY'ye koysaydın", "BIST 100'e koysaydın"]
+    assert lines[1]["x"] == ["2026-06-01", "2026-09-01", "2026-12-31"]
+    assert lines[1]["customdata"][-1] == "1.180,00 $"  # as in the box
+    sentence = "Satmadığın alışlar, dolar olarak, temettüler yalnızca kıyasta."
+    assert sentence in captions(app)
+
+
+def test_the_days_are_calculated_only_while_the_switch_is_on(panel, monkeypatch):
+    keep_the_example()
+    monkeypatch.setattr("trade_tool.panel.portfolio_section.open_by_day", None)  # a call fails
+
+    app = panel.run()
+
+    assert "chart portfolio" in [toggle.key for toggle in app.toggle]
+
+
+@pytest.mark.parametrize("purchases, missing", [
+    ([*BOUGHT, ("EQUITY:XNAS:MSFT", "1", "10", date(2026, 6, 1))], None),  # no prices of it
+    (BOUGHT, "EVDS_API_KEY"),  # no dollar rate for the purchase in lira
+    ([(AAPL, "2", "230", date(2027, 1, 1))], None),
+], ids=["a-value-missing", "no-dollar-rate", "one-day-only"])
+def test_the_portfolio_has_no_switch_without_all_it_takes(panel, monkeypatch, purchases, missing):
+    for each in purchases:
+        keep(*each)
+    if missing:
+        monkeypatch.delenv(missing)
+
+    app = panel.run()
+
+    assert "chart portfolio" not in [toggle.key for toggle in app.toggle]

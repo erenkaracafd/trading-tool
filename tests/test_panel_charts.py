@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from trade_tool.panel.charts import market_picture, purchase_picture
+from trade_tool.panel.charts import market_picture, portfolio_picture, purchase_picture
 
 ROOT = Path(__file__).resolve().parents[1]
 END = date(2026, 12, 31)
@@ -117,6 +117,24 @@ def test_the_lines_of_a_purchase_are_level_and_written_like_their_prices():
 
     assert [list(line.y) for line in figure.data] == [[99, 105], [100, 100], [95, 95]]
     assert [line.customdata[-1] for line in figure.data] == ["105,00 $", "100,00 $", "95,0000 $"]
+
+
+def test_the_lines_of_the_portfolio():
+    figures = {"cost": [750, 1150], "value": [750, 3200 / 3],
+               "SPY": [750, 1187.5], "BIST100": [750, 1200]}
+    days = pd.DataFrame(figures, index=[date(2026, 6, 1), date(2026, 9, 1)])
+
+    lines = portfolio_picture(days).data
+
+    assert [(line.name, line.line.color, line.line.width, line.line.dash, line.line.shape)
+            for line in lines] == [
+        ("Koyduğun para", "#808080", 1.5, "dash", "hv"),  # in steps
+        ("Değeri", "#257de0", 2, "solid", "linear"),
+        ("SPY'ye koysaydın", "#e76624", 2, "solid", "linear"),
+        ("BIST 100'e koysaydın", "#00a888", 2, "solid", "linear"),
+    ]
+    assert lines[1].customdata[-1] == "1.066,67 $"
+    assert len(portfolio_picture(days[["cost", "value"]]).data) == 2  # no index to show
 
 
 def test_plotly_is_imported_only_when_a_picture_is_drawn():
