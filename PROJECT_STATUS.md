@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
 **Dated:** 2027-01-02
-**Reviewed merged base:** `main` at `fc31157` (merged 2027-01-02; lira and dollars kept apart in the panel).
-**Evidence used:** current code and tests, merged history through PR #316, GitHub issues #224 to
-#315, the GitHub run of `main` at `fc31157` and the official runs of the BIST and US versions.
+**Reviewed merged base:** `main` at `11ac06b` (merged 2027-01-02; lira and dollars kept apart in the panel).
+**Evidence used:** current code and tests, merged history through PR #319, GitHub issues #224 to
+#318, the GitHub run of `main` at `11ac06b` and the official runs of the BIST and US versions.
 
 | Area | State |
 |------|-------|
@@ -16,7 +16,7 @@
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
 | US stocks (M10) | Ended on 2026-12-30: of U1 to U4 (DEC-11) only U4 passed round 1 on 2017 to 2021, and it failed the last exam on 2022 to November 2026 ([evidence](docs/US_STRATEGY_TEST.md)). The free prices are on the maintainer's computer ([what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)) |
 | Automatic trading | On hold since 2027-01-01 (DEC-17), to be taken up again later: [checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) |
-| Panel for daily use (M11) | Built: position size (#267, #294, #305, #312, #315), state of Bitcoin, SPY and the BIST 100 with a list of its own (#270, #273, #278, #291, #295), portfolio beside the indices (#272, #278, #282, #303, #306, #311), pictures (#289, #290), prices from Alpaca (#266) and the central bank (#277), daily message (#284, #288, #307). A task of Windows sends the message every morning at 09:00, the first time on 2027-01-02. Open: a week of use by the maintainer, and their key of the central bank |
+| Panel for daily use (M11) | Built: position size (#267, #294, #305, #312, #315), state of Bitcoin, SPY and the BIST 100 with a list of its own (#270, #273, #278, #291, #295), portfolio beside the indices (#272, #278, #282, #303, #306, #311, #318), pictures (#289, #290), prices from Alpaca (#266) and the central bank (#277), daily message (#284, #288, #307). A task of Windows sends the message every morning at 09:00, the first time on 2027-01-02. Open: a week of use by the maintainer, and their key of the central bank |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 rests with automatic trading and waits for the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
@@ -31,9 +31,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `fc31157`
-  ([GitHub run 53266404222](https://github.com/erenkaracafd/trading-tool/actions/runs/53266404222)):
-  **4,410 passed**.
+- Full suite on `main` at `11ac06b`
+  ([GitHub run 53268160445](https://github.com/erenkaracafd/trading-tool/actions/runs/53268160445)):
+  **4,414 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -44,7 +44,7 @@ and the issue list; the implementation chat takes one issue at a time.
   Running the app writes the maintainer's paper ledger into the working copy, so a local
   difference is normal. Never commit, reset or overwrite it.
 
-## M11: the panel for daily use (#266 to #315)
+## M11: the panel for daily use (#266 to #318)
 
 A page of its own beside the dashboard of the crypto strategy. It shows and calculates, never says
 buy or sell, and imports no execution code.
@@ -99,7 +99,8 @@ buy or sell, and imports no execution code.
   converted. The amount last typed in each currency is kept in `storage/panel/calculator.json` for the
   next visit (#312).
 - Changing what was entered (#303): a part of a purchase can be sold, and becomes a purchase of its own;
-  quantity, price, day and stop can be changed; a sale can be taken back.
+  quantity, price, day and stop can be changed; a sale can be taken back. Each box says what was paid
+  and what it is worth, or what the sale brought (#318).
 - Without a price (#306): `Hepsi birlikte` shows the figures of the purchases that have one and names the
   others. The open risk for the calculator still says nothing then, because one that is too small would
   be worse than none.
