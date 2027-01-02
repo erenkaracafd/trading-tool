@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import astuple, replace
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -11,7 +12,7 @@ import pandas as pd
 import pytest
 
 from trade_tool.panel.portfolio import calculate_portfolio, open_by_day
-from trade_tool.panel.positions import Position, PositionFile, PositionFileError
+from trade_tool.panel.positions import MoreThanHeld, Position, PositionFile, PositionFileError
 
 
 def held(instrument="EQUITY:XNAS:AAPL", quantity="1", price="100", day="2026-06-01", stop=None,
@@ -394,6 +395,7 @@ def test_replace_and_remove_and_the_copy_of_the_version_before(tmp_path):
 @pytest.mark.parametrize("call", [
     lambda store: store.remove("nobody"),
     lambda store: store.replace(entry(id="nobody")),
+    lambda store: store.sell("nobody", Decimal("1"), Decimal("1"), date(2026, 6, 1)),
 ])
 def test_an_unknown_id_changes_nothing(tmp_path, call):
     path = tmp_path / "positions.json"
@@ -440,6 +442,105 @@ def test_an_interrupted_write_leaves_the_version_before(
     assert store.load() == before
     assert sorted(file.name for file in tmp_path.iterdir()) == [
         "positions.json", "positions.previous.json"]
+
+
+# ---- selling all or a part (#303) --------------------------------------------------------
+
+
+def two_purchases(path):
+    """120 shares of one stock, and another purchase before them."""
+    store = PositionFile(path)
+    return store, [
+        store.add(instrument=instrument, quantity=Decimal(quantity), price=Decimal("12.345"),
+                  day=date(2026, 6, 1), stop=Decimal("11"))
+        for instrument, quantity in (("EQUITY:XNYS:KO", "2"), ("EQUITY:XNAS:AAPL", "120"))
+    ]
+
+
+def sold_on(store, one, quantity):
+    store.sell(one.id, Decimal(quantity), Decimal("15"), date(2026, 9, 1))
+
+
+def test_a_part_sold_stands_before_the_rest_which_keeps_the_id(tmp_path):
+    store, (other, one) = two_purchases(tmp_path / "positions.json")
+
+    sold_on(store, one, "40")
+
+    kept, sold, rest = store.load()
+    assert kept == other and rest == replace(one, quantity=Decimal("80"))
+    assert sold == replace(one, id=sold.id, quantity=Decimal("40"), sold_price=Decimal("15"),
+                           sold_day=date(2026, 9, 1))
+    assert sold.id not in (one.id, other.id)
+    # one write: the version before holds the whole purchase
+    assert PositionFile(tmp_path / "positions.previous.json").load() == [other, one]
+
+    sold_on(store, one, "30")  # of the rest
+
+    assert [(each.quantity, each.sold_day is None) for each in store.load()] == [
+        (2, True), (40, False), (30, False), (50, True)]
+    assert store.load()[-1].id == one.id
+
+
+def test_all_of_a_purchase_is_sold_in_its_place(tmp_path):
+    store, (other, one) = two_purchases(tmp_path / "positions.json")
+
+    sold_on(store, one, "120")
+
+    assert store.load() == [
+        other, replace(one, sold_price=Decimal("15"), sold_day=date(2026, 9, 1))]
+
+
+@pytest.mark.parametrize("before, quantity, error", [
+    ((), "120.001", MoreThanHeld),
+    (("100",), "21", MoreThanHeld),  # what is held is what the file says
+    (("120",), "1", ValueError),  # sold already
+])
+def test_more_than_is_held_is_not_sold(tmp_path, before, quantity, error):
+    path = tmp_path / "positions.json"
+    store, (_, one) = two_purchases(path)
+    for each in before:
+        sold_on(store, one, each)
+    kept = path.read_bytes()
+
+    with pytest.raises(error):
+        sold_on(store, one, quantity)
+
+    assert path.read_bytes() == kept
+
+
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_a_sale_that_cannot_be_written_leaves_the_purchase_whole(tmp_path, monkeypatch, step):
+    store, (other, one) = two_purchases(tmp_path / "positions.json")
+    real, calls = getattr(os, step), []
+
+    def broken(*args):
+        calls.append(args)
+        if len(calls) == 2:  # the new version, after the copy of the one before
+            raise OSError("the power went out")
+        return real(*args)
+
+    monkeypatch.setattr(os, step, broken)
+    with pytest.raises(PositionFileError):
+        sold_on(store, one, "40")
+    monkeypatch.undo()
+
+    assert store.load() == [other, one]
+
+
+def test_a_purchase_sold_in_two_parts_gives_the_figures_of_one_sold_at_once(tmp_path):
+    closes = {"EQUITY:XNAS:AAPL": {"2026-06-01": 120, "2026-09-01": 90, "2026-12-31": 500}}
+    figures = []
+    for number, parts in enumerate((("5",), ("2", "3"))):
+        store = PositionFile(tmp_path / f"{number}.json")
+        one = store.add(instrument="EQUITY:XNAS:AAPL", quantity=Decimal("5"),
+                        price=Decimal("100"), day=date(2026, 6, 1))
+        for quantity in parts:
+            sold_on(store, one, quantity)
+        figures.append(calculate(store.load(), closes))
+
+    at_once, in_parts = figures
+    assert astuple(in_parts.sold_totals) == pytest.approx(astuple(at_once.sold_totals))
+    assert in_parts.worst_fall_pct == close(at_once.worst_fall_pct)
 
 
 def stored(**changes) -> str:

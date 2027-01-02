@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +27,14 @@ _FROM_TEXT = {"quantity": Decimal, "price": Decimal, "day": date.fromisoformat,
 
 class PositionFileError(Exception):
     """The file of the positions cannot be read or written; its entries are as they were."""
+
+
+class MoreThanHeld(ValueError):
+    """A sale of more than the file holds of a purchase."""
+
+    def __init__(self, held: Decimal) -> None:
+        super().__init__(f"only {held} are held")
+        self.held = held
 
 
 @dataclass(frozen=True)
@@ -123,6 +131,30 @@ class PositionFile:
         if position.id not in ids:
             raise ValueError(f"no position has the id {position.id!r}")
         positions[ids.index(position.id)] = position
+        self._write(before, positions)
+
+    def sell(self, id: str, quantity: Decimal, price: Decimal, day: date) -> None:
+        """Sell all of the open purchase with this ``id``, or a part of it.
+
+        A part becomes a purchase of its own, with the sale and a new ``id``, right before the
+        rest.  The file is written once, so that no half of a sale can be left.
+        """
+        before, positions = self._read()
+        opened = [old.id if old.sold_day is None else None for old in positions]
+        if id not in opened:
+            raise ValueError(f"no open position has the id {id!r}")
+        at = opened.index(id)
+        held = positions[at]
+        if quantity > held.quantity:
+            raise MoreThanHeld(held.quantity)
+        sold = replace(held, sold_price=price, sold_day=day)
+        if quantity == held.quantity:
+            positions[at] = sold
+        else:
+            positions[at:at + 1] = [
+                replace(sold, id=uuid4().hex, quantity=quantity),
+                replace(held, quantity=held.quantity - quantity),
+            ]
         self._write(before, positions)
 
     def remove(self, id: str) -> None:
