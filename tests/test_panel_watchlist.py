@@ -3,6 +3,7 @@ only: no test reaches the network, and every file is written in a folder of its 
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from trade_tool.market_data.provider import (
 from trade_tool.panel.market_section import NO_PRICE, WATCHLIST_PATH
 from trade_tool.panel.prices import closed_candles, instrument_for
 from trade_tool.panel.settings import DEFAULT_PATH as SETTINGS_PATH
-from trade_tool.panel.settings import load_yahoo, save_yahoo
+from trade_tool.panel.settings import CALCULATOR_PATH, load_yahoo, save_yahoo
 from trade_tool.panel.turkish_numbers import read_number
 from trade_tool.watchlists import WatchlistStore
 
@@ -656,3 +657,110 @@ def test_a_click_on_the_currency_and_a_choice_in_it_leave_every_text(panel):
     assert money(app)[1] == "100.000"  # typed as lira
     choose(app, AAPL)
     assert money(app)[1] == ""  # never typed as dollars
+
+
+# -- the money of the visit before (#312) --------------------------------------------
+
+
+def amounts_in_the_file():
+    return json.loads(CALCULATOR_PATH.read_bytes())
+
+
+def test_the_next_visit_has_the_amount_of_each_money(panel):
+    keep(THYAO, AAPL)
+    app = panel.run()
+    type_into(app, "capital", "100.000")
+    choose(app, AAPL)
+    type_into(app, "capital", "3.000")
+    assert amounts_in_the_file() == {"version": 1, "money": {"TL": "100.000", "Dolar": "3.000"}}
+
+    app = panel.run()
+
+    assert money(app) == ("Toplam paran (TL)", "100.000")
+    choose(app, AAPL)
+    assert money(app) == ("Toplam paran (dolar)", "3.000")
+
+
+@pytest.mark.parametrize("emptied", ["", "  "], ids=["empty", "blank"])
+def test_an_emptied_field_takes_the_amount_of_its_money_out(panel, emptied):
+    keep(THYAO, AAPL)
+    app = panel.run()
+    choose(app, AAPL)
+    type_into(app, "capital", "3.000")
+    choose(app, THYAO)
+    type_into(app, "capital", "100.000")
+
+    type_into(app, "capital", emptied)
+
+    assert amounts_in_the_file() == {"version": 1, "money": {"Dolar": "3.000"}}
+    assert money(panel.run()) == ("Toplam paran (TL)", "")
+
+
+@pytest.mark.parametrize("typed", ["abc", "0", "-5"])
+def test_what_is_no_amount_leaves_the_kept_one(panel, typed):
+    app = panel.run()
+    type_into(app, "capital", "100.000")
+
+    type_into(app, "capital", typed)
+
+    assert money(panel.run()) == ("Toplam paran (TL)", "100.000")
+
+
+def test_nothing_is_written_without_a_new_amount(panel):
+    keep(THYAO, AAPL)
+    app = panel.run()
+    type_into(app, "capital", "100.000")
+    CALCULATOR_PATH.unlink()  # a run that writes would bring it back
+
+    app.run()
+    type_into(app, "entry", "50")
+    choose(app, AAPL)  # brings the dollars: there are none
+    choose(app, THYAO)  # brings the lira back
+
+    assert money(app)[1] == "100.000" and not CALCULATOR_PATH.exists()
+    type_into(app, "capital", "")  # the file holds nothing to take out
+    assert not CALCULATOR_PATH.exists()
+
+
+@pytest.mark.parametrize("content", [
+    b"{broken", b'{"version": 2, "money": {}}', b'{"version": 1, "money": {"TL": 100000}}',
+], ids=["not-json", "another-version", "not-a-text"])
+def test_a_money_file_that_cannot_be_read_stays_and_the_page_works(panel, content):
+    CALCULATOR_PATH.parent.mkdir(parents=True)
+    CALCULATOR_PATH.write_bytes(content)
+    app = panel.run()
+    assert money(app)[1] == ""
+
+    for key, text in (("capital", "100.000"), ("entry", "50"), ("stop", "47")):
+        app.text_input(key=key).set_value(text)
+    app.run()
+
+    assert len(app.exception) == 0
+    assert "Alabileceğin adet" in [metric.label for metric in app.metric]
+    assert CALCULATOR_PATH.read_bytes() == content
+
+
+def test_a_money_file_that_cannot_be_written_costs_only_the_memory(panel, monkeypatch, caplog):
+    def full_disk(path, data):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("trade_tool.panel.settings._replace", full_disk)
+    keep(THYAO, AAPL)
+    app = panel.run()
+
+    type_into(app, "capital", "100.000")
+
+    assert not CALCULATOR_PATH.exists() and not app.error and not app.warning
+    assert "The amount is not kept (OSError)" in caplog.text
+    choose(app, AAPL)
+    choose(app, THYAO)
+    assert money(app)[1] == "100.000"  # this visit still has it
+
+
+def test_the_first_steps_stay_when_only_an_amount_was_typed(panel):
+    type_into(panel.run(), "capital", "100.000")
+
+    app = panel.run()
+
+    assert money(app)[1] == "100.000"
+    assert any(box.value.startswith("Nereden başlayacaksın?") for box in app.info)
