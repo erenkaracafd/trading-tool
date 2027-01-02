@@ -20,12 +20,14 @@ import streamlit as st
 
 from trade_tool.instruments import AssetClass, Instrument, instrument_from_canonical_id
 from trade_tool.market_data.provider import InstrumentNotFoundError
-from trade_tool.panel.charts import purchase_picture
+from trade_tool.panel.charts import portfolio_picture, purchase_picture
 from trade_tool.panel.market_section import (
     NO_PRICE, NOT_ADDED, PLACES, SWITCH, closes_of, is_old, price_decimals, show_picture,
     sign_of, state_of, today, turkey_series,
 )
-from trade_tool.panel.portfolio import PortfolioFigures, PositionFigures, calculate_portfolio
+from trade_tool.panel.portfolio import (
+    PortfolioFigures, PositionFigures, calculate_portfolio, days_of_open, open_by_day,
+)
 from trade_tool.panel.positions import Position, PositionFile, PositionFileError
 from trade_tool.panel.prices import SPY, alpaca_keys, instrument_for, written_code
 from trade_tool.panel.turkish_numbers import read_number, write_number
@@ -47,6 +49,7 @@ _NO_TURKEY = {
 }
 _TURKEY_FAILED = "Merkez Bankası'ndan veri şu an alınamadı."
 _LATE_CLOSES = "Fiyat geçmişi alış gününe kadar gitmiyor, en büyük düşüşü hesaplanamadı."
+_OPEN_ONLY = "Satmadığın alışlar, dolar olarak, temettüler yalnızca kıyasta."
 _INDEXES = {"SPY": ("SPY'ye", "SPY"), "BIST100": ("BIST 100'e", "BIST 100")}
 _FIELDS = ("bought_code", "bought_quantity", "bought_price", "bought_day", "bought_stop")
 # What follows a day, as in "1 Haziran'da" and "15 Aralık 2025'te".
@@ -90,7 +93,8 @@ def portfolio_section() -> OpenRisk | None:
 
 def _show(positions: list[Position]) -> OpenRisk | None:
     closes, indexes, rate, reasons = _series(positions)
-    result = calculate_portfolio(positions, closes=closes, dollar_in_lira=rate, indexes=indexes)
+    series = {"closes": closes, "dollar_in_lira": rate, "indexes": indexes}
+    result = calculate_portfolio(positions, **series)
     opened = [one for one in result.positions if one.position.sold_day is None]
     opened = sorted(reversed(opened), key=lambda one: one.position.day, reverse=True)
     if opened:  # closes without a fall begin too long after their purchase
@@ -105,7 +109,7 @@ def _show(positions: list[Position]) -> OpenRisk | None:
     if opened:
         # The fall also needs the closes of what is sold: without them it stays flat.
         every_close = all(one.position.instrument in closes for one in result.positions)
-        _totals(result, complete, every_close)
+        _totals(result, complete, every_close, series)
     for one in opened:
         _open_box(one, closes.get(one.position.instrument))
     _sold(result)
@@ -163,7 +167,7 @@ def _why(instrument: Instrument, reason: str) -> str:
 # -- the boxes ---------------------------------------------------------------------
 
 
-def _totals(result: PortfolioFigures, complete: bool, every_close: bool) -> None:
+def _totals(result: PortfolioFigures, complete: bool, every_close: bool, series: dict) -> None:
     totals = result.open_totals
     fall = result.worst_fall_pct if complete and every_close else None
     if not complete:  # without one of the purchases it would not be all of them
@@ -178,6 +182,16 @@ def _totals(result: PortfolioFigures, complete: bool, every_close: bool) -> None
         dollars.metric("Değeri (dolar)", _money(totals.value_usd, r"\$"))
         _gains(totals, fall)
         st.write(_compared(totals.index_gain_pct))
+        if totals.value_usd is not None and totals.cost_usd is not None:
+            _picture_of_open(result, series)
+
+
+def _picture_of_open(result: PortfolioFigures, series: dict) -> None:
+    """The switch of the open purchases together, with two days to show, and their picture."""
+    if len(days_of_open(result, **series)) < 2 or not st.toggle(SWITCH, key="chart portfolio"):
+        return
+    show_picture(portfolio_picture(open_by_day(result, **series)), "chart portfolio")
+    st.caption(_OPEN_ONLY)
 
 
 def _open_box(one: PositionFigures, closes: pd.Series | None) -> None:

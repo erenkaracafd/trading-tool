@@ -21,7 +21,7 @@ from trade_tool.market_data.provider import (
     AuthenticationError, InstrumentNotFoundError, InsufficientDataError,
 )
 from trade_tool.market_data.service import MarketDataService
-from trade_tool.panel.charts import CONFIG, market_picture
+from trade_tool.panel.charts import CONFIG, line_names, market_picture
 from trade_tool.panel.market_state import MarketState, closes_state, market_state
 from trade_tool.panel.positions import PositionFile, PositionFileError
 from trade_tool.panel.prices import (
@@ -338,8 +338,11 @@ def sign_of(instrument: Instrument) -> str:
 
 
 def show_picture(figure, key: str) -> None:
-    """A figure of ``charts``; *key* keeps two of the same market apart."""
-    st.plotly_chart(figure, config=CONFIG, key=f"picture {key}")
+    """A figure of ``charts`` under the names of its lines; *key* keeps two of the same market
+    apart."""
+    with st.container(gap="xxsmall"):
+        st.html(line_names(figure))
+        st.plotly_chart(figure, config=CONFIG, key=f"picture {key}")
 
 
 def _picture_of_market(instrument: Instrument, close: float, key: str) -> None:
