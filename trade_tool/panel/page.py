@@ -1,12 +1,14 @@
 """The page of the panel. Its texts are in Turkish: it is made for one reader.
 
 Only ``market_section`` asks for prices, also for those of ``Karnem``. The list of that
-section and the purchases of ``Karnem`` are written to ``storage/panel/``, and nothing else
-is. The page never says buy or sell.
+section, the purchases of ``Karnem`` and the amount of ``Toplam paran`` are written to
+``storage/panel/``; no price, stop or risk share of the calculator is. The page never says
+buy or sell.
 """
 
 from __future__ import annotations
 
+import logging
 from decimal import ROUND_DOWN, Decimal
 
 import streamlit as st
@@ -20,7 +22,10 @@ from trade_tool.panel.portfolio_section import (
 )
 from trade_tool.panel.position_size import plan_position
 from trade_tool.panel.positions import PositionFile, PositionFileError
+from trade_tool.panel.settings import load_money, save_money
 from trade_tool.panel.turkish_numbers import read_number, write_number
+
+_LOG = logging.getLogger(__name__)
 
 # The sign after an amount, and "from" and "to" as they follow that sign. The dollar
 # sign is escaped: a pair of them would make Streamlit set the text as mathematics.
@@ -126,19 +131,51 @@ def _change_currency(currency: str) -> None:
     _note_money()  # when it is typed and chosen at once: before the field is written over
     if currency == st.session_state["currency"]:
         return
+    brought = st.session_state.get("amounts", {}).get(currency, "")
     st.session_state.update(
-        currency=currency, capital=st.session_state.get("amounts", {}).get(currency, ""),
+        currency=currency, capital=brought,
+        amount_seen=brought,  # brought, not typed: nothing new to note
         money_changed=True, risk_typed=False,
         open_risk="",  # typed and chosen at once: its on_change can come after this one
     )
 
 
+def _bring_kept_money() -> None:
+    """At the start of a visit ``Toplam paran`` holds the kept amount of the money that is
+    chosen then, before the field is drawn."""
+    if "amounts" in st.session_state:
+        return
+    amounts = load_money() or {}  # a file that cannot be read counts as none
+    brought = amounts.get("TL", "")
+    st.session_state.update(amounts=amounts, amount_seen=brought, capital=brought)
+
+
 def _note_money() -> None:
-    """Keep a newly typed ``Toplam paran`` as that of the money the calculator is in."""
+    """Keep a newly typed ``Toplam paran`` as that of the money the calculator is in, for this
+    visit and for the next."""
     typed = st.session_state["capital"]
     if typed != st.session_state.get("amount_seen", ""):
-        st.session_state.setdefault("amounts", {})[st.session_state["currency"]] = typed
+        currency = st.session_state["currency"]
+        st.session_state.setdefault("amounts", {})[currency] = typed
         st.session_state["amount_seen"] = typed
+        _keep_money(currency, typed)
+
+
+def _keep_money(currency: str, typed: str) -> None:
+    """Write a number above 0 for the next visit, and take the amount of *currency* out when
+    the field is empty. Any other text changes nothing."""
+    if typed.strip():
+        try:
+            if read_number(typed) <= 0:
+                return
+        except ValueError:
+            return
+    else:
+        typed = ""
+    try:
+        save_money(currency, typed)
+    except (OSError, ValueError) as error:  # only the memory is lost
+        _LOG.warning("The amount is not kept (%s)", type(error).__name__)
 
 
 def _entry_and_stop(close: float, atr_pct: float | None, *, crypto: bool) -> tuple[str, str]:
@@ -156,6 +193,7 @@ def _entry_and_stop(close: float, atr_pct: float | None, *, crypto: bool) -> tup
 
 def _position_size() -> tuple[str, str, dict[str, str], Decimal]:
     """The calculator's fields down to the risk share. Gives what was chosen and typed."""
+    _bring_kept_money()
     st.subheader("Ne kadar alabilirim?", anchor=False)
     _choice()
     currency = st.radio("Para birimi", list(_CURRENCIES), horizontal=True, key="currency")

@@ -94,7 +94,8 @@ def test_a_number_is_written_half_up_with_dots_for_thousands():
 
 @pytest.fixture
 def page(tmp_path, monkeypatch):
-    """The page under Streamlit's test runner, in an empty folder that stays empty.
+    """The page under Streamlit's test runner, in an empty folder where nothing is written
+    but the amount of ``Toplam paran`` (#312).
 
     The section of the markets is left out: it asks the network for prices, and
     tests/test_panel_market.py tests it. Karnem is left out too, and
@@ -108,7 +109,9 @@ def page(tmp_path, monkeypatch):
     app = AppTest.from_file(str(ROOT / "panel.py"), default_timeout=60).run()
     yield app
     assert len(app.exception) == 0
-    assert list(tmp_path.iterdir()) == []
+    written = {each.relative_to(tmp_path).as_posix() for each in tmp_path.rglob("*")
+               if each.is_file()}
+    assert written <= {"storage/panel/calculator.json"}
 
 
 def fill(app, capital: str, entry: str, stop: str, open_risk: str = "0") -> None:
