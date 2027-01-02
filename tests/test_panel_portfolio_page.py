@@ -4,6 +4,7 @@ file is written in a folder of its own."""
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -691,3 +692,53 @@ def test_an_open_risk_that_cannot_be_told_is_not_zero(panel, monkeypatch):
     assert risk(app) == ""
     assert total_risk(app) == ["Belli değil"]
     assert "Karnendeki açık risk belli değil. Biliyorsan kendin yaz." in captions(app)
+
+
+# -- the pictures (#289) --------------------------------------------------------------
+
+
+def pictures(app):
+    return [json.loads(chart.proto.spec)["data"] for chart in app.get("plotly_chart")]
+
+
+def test_the_picture_of_the_bist_100_asks_nothing_more(panel):
+    app = panel.run()
+    asked, calls = list(panel.service.asked), list(panel.bank.calls)
+
+    app.toggle(key="chart bist").set_value(True).run()
+
+    assert (panel.service.asked, panel.bank.calls) == (asked, calls)
+    [[index, average]] = pictures(app)
+    assert (index["name"], average["name"]) == ("Endeks", "200 günlük ortalama")
+    assert (len(index["y"]), len(average["y"])) == (300, 101)  # from the 200th close on
+    assert (index["y"][-1], index["customdata"][-1]) == (11_234.56, "11.234,56")  # no sign
+
+
+@pytest.mark.parametrize("stop, names", [
+    (None, ["Fiyat", "Alış fiyatın"]),
+    ("250", ["Fiyat", "Alış fiyatın", "Zararı kesme fiyatın"]),
+], ids=["without-a-stop", "with-a-stop"])
+def test_the_picture_of_a_purchase_begins_on_its_day(panel, stop, names):
+    one = keep(THYAO, "100", "300", date(2026, 9, 1), stop=stop)  # there is a close before it
+    app = panel.run()
+    asked = list(panel.service.asked)
+
+    app.toggle(key=f"chart {one.id}").set_value(True).run()
+
+    assert panel.service.asked == asked  # the closes of the purchase are there already
+    [lines] = pictures(app)
+    assert [line["name"] for line in lines] == names
+    assert {tuple(line["x"]) for line in lines} == {("2026-09-01", "2026-12-31")}
+    assert lines[0]["customdata"] == ["300,00 TL", "360,00 TL"]
+    assert [line["y"] for line in lines[1:]] == [[float(level)] * 2 for level in ("300", stop)
+                                                 if level]
+
+
+@pytest.mark.parametrize("day", [date(2026, 12, 31), date(2027, 1, 1)],
+                         ids=["one-close", "none"])
+def test_a_purchase_with_less_than_two_closes_has_no_switch(panel, day):
+    one = keep(THYAO, "100", "360", day)
+
+    app = panel.run()
+
+    assert f"chart {one.id}" not in [toggle.key for toggle in app.toggle]
