@@ -33,13 +33,14 @@ from trade_tool.panel.turkey import ASKED_BACK, turkey
 from trade_tool.panel.turkish_numbers import write_number
 from trade_tool.panel.words import (
     BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, change_in_words, day_in_words,
+    direction_in_words, last_day_in_words,
 )
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
 _LOG = logging.getLogger(__name__)
 
 _FIXED = {BITCOIN: BITCOIN_NAME, SPY: SPY_NAME}
-SWITCH = "Grafiği göster"  # under a box; while it is on, its picture stands there
+SWITCH = "Grafiği göster"  # under a market; while it is on, its picture stands there
 _PICTURE_BACK = timedelta(days=730)  # the year shown, and the closes before it for the average
 # What the box of the BIST 100 says; for other reasons it says what every box says.
 _NO_BIST = {
@@ -97,8 +98,10 @@ def market_section() -> None:
         _bist_box()
         if entries is None:
             st.write("Listen okunamadı, dosyaya dokunmadım.")
+        if entries:
+            st.markdown("**Listen**")
         for instrument in entries or []:
-            _box(instrument, instrument.symbol, removable=True)
+            _entry(instrument)
     with st.expander("Listeme ekle"):
         _add_form(broken=entries is None)
     with st.expander("Bunlar ne demek?"):
@@ -251,26 +254,57 @@ def _reason(error: Exception, what: str) -> str:
     return "not_now"
 
 
-def _box(instrument: Instrument, name: str, *, removable: bool = False) -> None:
+def _box(instrument: Instrument, name: str) -> None:
+    """A market that is always shown."""
     with st.container(border=True):
         st.markdown(f"**{name}**")
-        found = state_of(instrument)
-        if isinstance(found, str):
-            st.write(NO_PRICE[found])
-        else:
-            # The dollar sign is escaped: a pair of them would be set as mathematics.
-            sign = "TL" if instrument.venue == "XIST" else r"\$"
-            crypto = instrument.asset_class is AssetClass.CRYPTO
-            _state_lines(*_texts(found, sign, crypto=crypto))
-            # A market of the page can be in the list too: each box has its own switch.
-            key = f"chart {'list ' if removable else ''}{instrument.canonical_id}"
-            if st.toggle(SWITCH, key=key):
-                _picture_of_market(instrument, found.close, key)
-        if removable:
-            st.button(
-                "Listeden çıkar", key=f"remove {instrument.canonical_id}",
-                on_click=_remove, args=(instrument.canonical_id,),
-            )
+        _content(instrument, state_of(instrument), key=f"chart {instrument.canonical_id}")
+
+
+def _entry(instrument: Instrument) -> None:
+    """An entry of the list: one line, which opens to what a box holds under its name."""
+    found = state_of(instrument)
+    # With a key an opened line stays open when its words change with a new price, and
+    # when a line above it is taken out.
+    with st.expander(_line(instrument, found), key=f"entry {instrument.canonical_id}"):
+        # A market of the page can be in the list too: each has its own switch.
+        _content(instrument, found, key=f"chart list {instrument.canonical_id}")
+        st.button(
+            "Listeden çıkar", key=f"remove {instrument.canonical_id}",
+            on_click=_remove, args=(instrument.canonical_id,),
+        )
+
+
+def _line(instrument: Instrument, found: MarketState | str) -> str:
+    """What an entry says while it is closed: the code, the price, the last day and the
+    general direction."""
+    parts = [f"**{instrument.symbol}**"]  # a code is letters and digits only
+    if isinstance(found, str):
+        parts.append("fiyat yok")
+    else:
+        crypto = instrument.asset_class is AssetClass.CRYPTO
+        parts.append(f"{_price(found.close, crypto=crypto)} {_sign_in_text(instrument)}")
+        if found.change_pct is not None:
+            parts.append(f"son gün {last_day_in_words(found.change_pct)}")
+        parts.append(f"genel yönü {direction_in_words(found.rising)}")
+    return " · ".join(parts)
+
+
+def _content(instrument: Instrument, found: MarketState | str, *, key: str) -> None:
+    """The figures of a market and the switch of its picture, or why there are no prices.
+    *key* is that of the switch."""
+    if isinstance(found, str):
+        st.write(NO_PRICE[found])
+        return
+    crypto = instrument.asset_class is AssetClass.CRYPTO
+    _state_lines(*_texts(found, _sign_in_text(instrument), crypto=crypto))
+    if st.toggle(SWITCH, key=key):
+        _picture_of_market(instrument, found.close, key)
+
+
+def _sign_in_text(instrument: Instrument) -> str:
+    """The money of a price in Markdown: a pair of dollar signs would be set as mathematics."""
+    return "TL" if instrument.venue == "XIST" else r"\$"
 
 
 def _bist_box() -> None:
@@ -307,7 +341,7 @@ def show_picture(figure, key: str) -> None:
 
 
 def _picture_of_market(instrument: Instrument, close: float, key: str) -> None:
-    """The closes of a year under a box, or why there are none. *close* is that of the box."""
+    """The closes of a year under a market, or why there are none. *close* is the one shown."""
     closes = closes_of(instrument, today() - _PICTURE_BACK)
     if isinstance(closes, str):
         st.write(NO_PRICE[closes])
@@ -422,13 +456,18 @@ def _texts(
             f"Son bir yılın zirvesi: {day_in_words(state.peak_day)}",
         ),
     ]
-    close = Decimal(str(state.close))
-    written = write_number(close, price_decimals(close, crypto=crypto))
+    written = _price(state.close, crypto=crypto)
     line = f"{day_in_words(state.day)} kapanışı: {written} {sign}".rstrip()
     if state.change_pct is not None:
         change = change_in_words(state.change_pct)
         line += f" (öncekine göre {change})" if change else " (öncekiyle aynı)"
     return line, parts
+
+
+def _price(close: float, *, crypto: bool) -> str:
+    """A close as the page writes it, without its money."""
+    price = Decimal(str(close))
+    return write_number(price, price_decimals(price, crypto=crypto))
 
 
 def price_decimals(price: Decimal, *, crypto: bool) -> int:

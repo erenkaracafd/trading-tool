@@ -14,6 +14,7 @@ MONTHS = (
 SHORT_MONTHS = tuple(month[:3] for month in MONTHS)  # "15 Ara", as it is written
 MOVEMENT = {"calm": "Sakin", "normal": "Normal", "restless": "Oynak"}
 BITCOIN_NAME, SPY_NAME, BIST_NAME = "Bitcoin", "ABD borsası (SPY)", "BIST 100"
+SIDES = {True: "yükselişte", False: "düşüşte"}  # the general direction of a rising market
 # What follows a day of each month, as in "31 Aralık'ta"; with an "n" after it, "since".
 AFTER_MONTH = ("ta", "ta", "ta", "da", "ta", "da", "da", "ta", "de", "de", "da", "ta")
 
@@ -40,3 +41,13 @@ def change_in_words(change_pct: float) -> str | None:
     if figure == 0:
         return None
     return f"%{write_number(abs(figure), 1)} {'yükseldi' if figure > 0 else 'düştü'}"
+
+
+def last_day_in_words(change_pct: float) -> str:
+    """What the last day did: ``%1,2 düştü``, ``%0,3 yükseldi`` or ``değişmedi``."""
+    return change_in_words(change_pct) or "değişmedi"
+
+
+def direction_in_words(rising: bool | None) -> str:
+    """The general direction as it follows ``genel yönü``."""
+    return "belli değil" if rising is None else SIDES[rising]
