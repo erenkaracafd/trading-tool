@@ -202,8 +202,15 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 56 | M11-12 | From the calculator into `Karnem` ([#294](https://github.com/erenkaracafd/trading-tool/issues/294)) | S | low | M11-6 | Done ([PR #299](https://github.com/erenkaracafd/trading-tool/pull/299)) |
 | 57 | M11-13 | The list in one line each ([#295](https://github.com/erenkaracafd/trading-tool/issues/295)) | S | low | M11-9, M11-11 | Done ([PR #300](https://github.com/erenkaracafd/trading-tool/pull/300)) |
 | 58 | M11-14 | First steps on an empty panel ([#298](https://github.com/erenkaracafd/trading-tool/issues/298)) | S | low | M11-12 | Done ([PR #301](https://github.com/erenkaracafd/trading-tool/pull/301)) |
-| 59 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
-| 60 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
+| 59 | M11-15 | Sell a part, change a purchase, take back a sale ([#303](https://github.com/erenkaracafd/trading-tool/issues/303)) | S | medium | M11-6 | Done ([PR #304](https://github.com/erenkaracafd/trading-tool/pull/304)) |
+| 60 | M11-16 | Lira are never read as dollars ([#305](https://github.com/erenkaracafd/trading-tool/issues/305)) | S | medium | M11-4, M11-12 | Done ([PR #309](https://github.com/erenkaracafd/trading-tool/pull/309)) |
+| 61 | M11-17 | The totals of `Karnem` leave out what has no price ([#306](https://github.com/erenkaracafd/trading-tool/issues/306)) | S | low to medium | M11-6 | Done ([PR #310](https://github.com/erenkaracafd/trading-tool/pull/310)) |
+| 62 | M11-18 | The daily message waits for a missing price ([#307](https://github.com/erenkaracafd/trading-tool/issues/307)) | S | low | M11-8 | Done ([PR #308](https://github.com/erenkaracafd/trading-tool/pull/308)) |
+| 63 | M11-19 | `Karnem` says when a price does not fit its day ([#311](https://github.com/erenkaracafd/trading-tool/issues/311)) | S | low to medium | M11-6 | Done ([PR #313](https://github.com/erenkaracafd/trading-tool/pull/313)) |
+| 64 | M11-20 | The calculator remembers the money ([#312](https://github.com/erenkaracafd/trading-tool/issues/312)) | S | low to medium | M11-16 | Done ([PR #314](https://github.com/erenkaracafd/trading-tool/pull/314)) |
+| 65 | M11-21 | A click on the currency brings its own money ([#315](https://github.com/erenkaracafd/trading-tool/issues/315)) | S | medium | M11-16, M11-20 | Done ([PR #316](https://github.com/erenkaracafd/trading-tool/pull/316)) |
+| 66 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
+| 67 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
@@ -659,9 +666,9 @@ For DEC-17:
 - The daily message passes through Telegram's servers, so it holds words and percentages only, no
   amount of money, no quantity and no price. It names the stocks of Borsa Istanbul without a
   price, because their only free source forbids automated collection.
-- M11-8 to M11-14 were added by the planning chat on 2027-01-02, after the maintainer's word to
+- M11-8 to M11-21 were added by the planning chat on 2027-01-02, after the maintainer's word to
   develop the panel further. They show or copy figures that are there already. None of them is a
-  signal, and none changes a figure.
+  signal, and none changes a calculation.
 
 What follows from DEC-1 to DEC-4:
 
@@ -1421,6 +1428,13 @@ is served on this computer only. The dashboard of the crypto strategy stays behi
 | M11-12 | From the calculator into `Karnem` | Done ([#294](https://github.com/erenkaracafd/trading-tool/issues/294)). A button fills the form of a purchase with the numbers of the calculator; it saves nothing |
 | M11-13 | Short list | Done ([#295](https://github.com/erenkaracafd/trading-tool/issues/295)). Each entry of the list is one line that opens |
 | M11-14 | First steps | Done ([#298](https://github.com/erenkaracafd/trading-tool/issues/298)). On an empty panel three sentences say what to do first |
+| M11-15 | Selling a part | Done ([#303](https://github.com/erenkaracafd/trading-tool/issues/303)). A part of a purchase can be sold, its quantity, price, day and stop changed, and a sale taken back. A sold part is a purchase of its own |
+| M11-16 | Lira and dollars | Done ([#305](https://github.com/erenkaracafd/trading-tool/issues/305)). Lira typed into the calculator counted as dollars once an entry in dollars was chosen, and the quantity came out many times too large. Now the money belongs to its currency, and every form says in which money it wants a price |
+| M11-17 | Totals without a price | Done ([#306](https://github.com/erenkaracafd/trading-tool/issues/306)). A purchase without a price no longer hides the figures of the others: the box names what it leaves out |
+| M11-18 | A missing price | Done ([#307](https://github.com/erenkaracafd/trading-tool/issues/307)). `--send` also tries again when Bitcoin, SPY or the BIST 100 has no price for a reason that may pass |
+| M11-19 | A price and its day | Done ([#311](https://github.com/erenkaracafd/trading-tool/issues/311)). The box of a purchase says when its price lies outside what was traded on that day, or when the stock was not traded then. So a slip of the hand or a small bonus issue no longer passes as a loss without a word |
+| M11-20 | The money | Done ([#312](https://github.com/erenkaracafd/trading-tool/issues/312)). The amount last typed in each currency is there again in the next visit |
+| M11-21 | The click | Done ([#315](https://github.com/erenkaracafd/trading-tool/issues/315)). Also a click on `Para birimi` brings the amount of that currency, or none: an amount never passes from one currency into the other |
 
 Prices of stocks of Borsa Istanbul come from Yahoo Finance only when the maintainer turns that on,
 as today. The daily message uses no source that forbids automated collection. Another free source
