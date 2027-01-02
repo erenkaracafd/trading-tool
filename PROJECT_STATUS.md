@@ -1,9 +1,9 @@
 # Project Status — Operational Checkpoint
 
-**Dated:** 2027-01-01
-**Reviewed merged base:** `main` at `3d71329` (merged 2027-01-01; the daily message of the panel).
-**Evidence used:** current code and tests, merged history through PR #286, GitHub issues #224 to
-#284, the GitHub run of `main` at `3d71329` and the official runs of the BIST and US versions.
+**Dated:** 2027-01-02
+**Reviewed merged base:** `main` at `3768eed` (merged 2027-01-02; the panel with pictures and the last day).
+**Evidence used:** current code and tests, merged history through PR #301, GitHub issues #224 to
+#298, the GitHub run of `main` at `3768eed` and the official runs of the BIST and US versions.
 
 | Area | State |
 |------|-------|
@@ -16,13 +16,14 @@
 | BIST strategy | Ended on 2026-12-27: round 1 of B1 to B4 (DEC-8) and the last round of B1 and B2 with the idle money in dollars (DEC-16) both gave RETIRE on 2010 to 2022 ([evidence](docs/BIST_STRATEGY_TEST.md)). The exam (2023 to November 2026) was never opened |
 | US stocks (M10) | Ended on 2026-12-30: of U1 to U4 (DEC-11) only U4 passed round 1 on 2017 to 2021, and it failed the last exam on 2022 to November 2026 ([evidence](docs/US_STRATEGY_TEST.md)). The free prices are on the maintainer's computer ([what they hold](docs/US_STOCK_DATA_SOURCES.md#what-the-free-data-really-hold)) |
 | Automatic trading | On hold since 2027-01-01 (DEC-17), to be taken up again later: [checkpoint](docs/AUTO_TRADING_CHECKPOINT.md) |
-| Panel for daily use (M11) | Built: position size (#267), state of Bitcoin, SPY and the BIST 100 with a list of its own (#270, #273, #278), portfolio beside the indices (#272, #278, #282), prices from Alpaca (#266) and the central bank (#277), daily message (#284). Open: a week of use by the maintainer, and their bot for the message |
+| Panel for daily use (M11) | Built: position size (#267, #294), state of Bitcoin, SPY and the BIST 100 with a list of its own (#270, #273, #278, #291, #295), portfolio beside the indices (#272, #278, #282), pictures (#289, #290), prices from Alpaca (#266) and the central bank (#277), daily message (#284, #288). A task of Windows sends the message every morning at 09:00, set up on 2027-01-02. Open: a week of use by the maintainer, and their key of the central bank |
 | News (Gate C) | Normalized record, provider contract and offline fake (#223); sources studied (#224, [study](docs/NEWS_SOURCES.md)), none chosen (DEC-9) |
 | ML research R0 | Plan written (#148, [plan](docs/ML_RESEARCH_PLAN.md)); R1 rests with automatic trading and waits for the maintainer's yes |
 | Codex workflow and automation queue | Not in use since 2026-12-20 |
 
-**Next step:** the maintainer uses the panel for a week, which is the gate of M11, and sets up the
-bot of the daily message. No strategy of crypto, BIST or US stocks has passed its test, so M3, the paper run, has nothing to run.
+**Next step:** the maintainer uses the panel for a week, which is the gate of M11, and gets the free
+key of the central bank. No strategy of crypto, BIST or US stocks has passed its test, so M3, the
+paper run, has nothing to run.
 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) holds the order of work, the maintainer's decisions
 and the issue list; the implementation chat takes one issue at a time.
 
@@ -30,9 +31,9 @@ and the issue list; the implementation chat takes one issue at a time.
 
 ## Current baseline
 
-- Full suite on `main` at `3d71329`
-  ([GitHub run 53193944399](https://github.com/erenkaracafd/trading-tool/actions/runs/53193944399)):
-  **4,207 passed**.
+- Full suite on `main` at `3768eed`
+  ([GitHub run 53237587115](https://github.com/erenkaracafd/trading-tool/actions/runs/53237587115)):
+  **4,315 passed**.
 - Since #154 GitHub runs the full suite on every pull request to `main` and every push to
   `main` (`.github/workflows/tests.yml`: `windows-latest`, Python 3.13, the three
   requirements files, read-only token, no secrets). The results are on GitHub; which runs
@@ -43,7 +44,7 @@ and the issue list; the implementation chat takes one issue at a time.
   Running the app writes the maintainer's paper ledger into the working copy, so a local
   difference is normal. Never commit, reset or overwrite it.
 
-## M11: the panel for daily use (#266, #267, #270, #272, #273, #277, #278, #282, #284)
+## M11: the panel for daily use (#266 to #298)
 
 A page of its own beside the dashboard of the crypto strategy. It shows and calculates, never says
 buy or sell, and imports no execution code.
@@ -73,8 +74,24 @@ buy or sell, and imports no execution code.
 - Daily message (`message.py`, `telegram.py`, #284): `python -m trade_tool.panel.message` prints it,
   `--connect` stores the chat that wrote to the bot in `storage/panel/message.json`, `--send` sends it
   there. It holds words and percentages, no amounts and no prices, and never asks Yahoo. The token
-  `TELEGRAM_BOT_TOKEN` is part of Telegram's address, so no error, log or output shows it. Nothing has
-  been sent yet: the maintainer has no bot.
+  `TELEGRAM_BOT_TOKEN` is part of Telegram's address, so no error, log or output shows it. On the
+  maintainer's computer a task of Windows, set up on 2027-01-02, runs it with `pythonw` every day at
+  09:00, or later when the computer was off. Windows does not start a task again after exit code 1 (tried), so
+  `--send` tries three more times, 10 minutes apart, when Telegram cannot be reached (#288).
+- The last day (#291): `MarketState` also has the change of the last close and whether it crossed the
+  200-day average. Boxes and message put both into words; the message names the day of a close that is
+  older than yesterday, so that Friday's news is not told three times as new.
+- Pictures (`charts.py`, #289, #290): closes of a year with the 200-day average, closes since a purchase
+  with its price and its stop, and the open purchases by day in dollars beside the same dollars in SPY
+  and in the BIST 100 (`open_by_day` in `portfolio.py`, whose last row is the box). Each is behind the
+  switch `Grafiği göster`; only the picture of a market asks for prices, and only while it is on. Every
+  word and number in them is written by the panel, in Turkish.
+- An entry of the list is one line that opens (#295). `Bunu aldım, karneme yaz` fills the form of a
+  purchase with the numbers of the calculator and saves nothing (#294): the page is drawn once more at
+  its end, because a callback would get the numbers from before the last typing. An empty panel says in
+  three sentences what to do first (#298).
+- Checked against the raw prices of Binance and Alpaca on 2027-01-02: every word and percentage of the
+  message about Bitcoin and SPY was right.
 - The central bank's data system EVDS (`market_data/evds.py`, `panel/turkey.py`, #277) gives the BIST
   100, its return index and the dollar rate with the free key `EVDS_API_KEY`. Not yet tried against the
   real service, because the key is not there yet.

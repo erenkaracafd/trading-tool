@@ -194,9 +194,16 @@ strategy that has passed its replay. **In work** has a session. **Done** is merg
 | 48 | M11-4 | State of the market and watchlist ([#270](https://github.com/erenkaracafd/trading-tool/issues/270), [#273](https://github.com/erenkaracafd/trading-tool/issues/273)) | M | medium | M11-2, M11-3 | Done ([PR #275](https://github.com/erenkaracafd/trading-tool/pull/275), [PR #280](https://github.com/erenkaracafd/trading-tool/pull/280)) |
 | 49 | M11-5 | BIST 100 and dollar rate from the central bank ([#277](https://github.com/erenkaracafd/trading-tool/issues/277)) | S | medium | M11-3 | Done ([PR #279](https://github.com/erenkaracafd/trading-tool/pull/279)); shown once the maintainer has set the free key |
 | 50 | M11-6 | Portfolio beside the indices ([#272](https://github.com/erenkaracafd/trading-tool/issues/272), [#278](https://github.com/erenkaracafd/trading-tool/issues/278), [#282](https://github.com/erenkaracafd/trading-tool/issues/282)) | M | medium | M11-4, M11-5 | Done ([PR #274](https://github.com/erenkaracafd/trading-tool/pull/274), [PR #281](https://github.com/erenkaracafd/trading-tool/pull/281), [PR #285](https://github.com/erenkaracafd/trading-tool/pull/285)) |
-| 51 | M11-7 | Daily message to the phone ([#284](https://github.com/erenkaracafd/trading-tool/issues/284)) | S | medium | M11-6, a bot of the maintainer | Written and tested ([PR #286](https://github.com/erenkaracafd/trading-tool/pull/286)); the bot and the task of Windows wait for the maintainer |
-| 52 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
-| 53 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
+| 51 | M11-7 | Daily message to the phone ([#284](https://github.com/erenkaracafd/trading-tool/issues/284)) | S | medium | M11-6, a bot of the maintainer | Done ([PR #286](https://github.com/erenkaracafd/trading-tool/pull/286)); the bot and the task of Windows were set up on 2027-01-02 |
+| 52 | M11-8 | The daily message tries again by itself ([#288](https://github.com/erenkaracafd/trading-tool/issues/288)) | S | low | M11-7 | Done ([PR #292](https://github.com/erenkaracafd/trading-tool/pull/292)) |
+| 53 | M11-9 | Price pictures in the panel ([#289](https://github.com/erenkaracafd/trading-tool/issues/289)) | M | low to medium | M11-4, M11-6 | Done ([PR #293](https://github.com/erenkaracafd/trading-tool/pull/293)) |
+| 54 | M11-10 | The picture of the whole portfolio ([#290](https://github.com/erenkaracafd/trading-tool/issues/290)) | S | medium | M11-9 | Done ([PR #297](https://github.com/erenkaracafd/trading-tool/pull/297)) |
+| 55 | M11-11 | What has changed since the day before ([#291](https://github.com/erenkaracafd/trading-tool/issues/291)) | S | low to medium | M11-4, M11-7 | Done ([PR #296](https://github.com/erenkaracafd/trading-tool/pull/296)) |
+| 56 | M11-12 | From the calculator into `Karnem` ([#294](https://github.com/erenkaracafd/trading-tool/issues/294)) | S | low | M11-6 | Done ([PR #299](https://github.com/erenkaracafd/trading-tool/pull/299)) |
+| 57 | M11-13 | The list in one line each ([#295](https://github.com/erenkaracafd/trading-tool/issues/295)) | S | low | M11-9, M11-11 | Done ([PR #300](https://github.com/erenkaracafd/trading-tool/pull/300)) |
+| 58 | M11-14 | First steps on an empty panel ([#298](https://github.com/erenkaracafd/trading-tool/issues/298)) | S | low | M11-12 | Done ([PR #301](https://github.com/erenkaracafd/trading-tool/pull/301)) |
+| 59 | M6-3 to M6-5 | First news adapter and store, news analyst, comparison | - | - | M6-1, M6-2 | Decision DEC-9 |
+| 60 | M7 to M9 | Later milestones | - | - | see section 7 | Outline |
 
 **No idle time.** If an issue has to wait, take the next Ready issue whose needs are merged.
 
@@ -652,6 +659,9 @@ For DEC-17:
 - The daily message passes through Telegram's servers, so it holds words and percentages only, no
   amount of money, no quantity and no price. It names the stocks of Borsa Istanbul without a
   price, because their only free source forbids automated collection.
+- M11-8 to M11-14 were added by the planning chat on 2027-01-02, after the maintainer's word to
+  develop the panel further. They show or copy figures that are there already. None of them is a
+  signal, and none changes a figure.
 
 What follows from DEC-1 to DEC-4:
 
@@ -1403,10 +1413,21 @@ is served on this computer only. The dashboard of the crypto strategy stays behi
 | M11-4 | State of the market | Done. [#270](https://github.com/erenkaracafd/trading-tool/issues/270): direction, volatility and fall from the peak for Bitcoin and SPY. [#273](https://github.com/erenkaracafd/trading-tool/issues/273): a watchlist of the panel, and its last price and 2 x ATR as a reference in the position size |
 | M11-5 | BIST 100 and dollar rate | Done ([#277](https://github.com/erenkaracafd/trading-tool/issues/277)). From the central bank: price and return index of the BIST 100 and the dollar rate, with a free key of the maintainer. Without the key the panel says what is missing |
 | M11-6 | Portfolio | Done. [#272](https://github.com/erenkaracafd/trading-tool/issues/272): positions entered by hand, kept in a file that git ignores, and the calculation: gain in local money, lira and dollars, largest fall, the same money in SPY and in the BIST 100. [#278](https://github.com/erenkaracafd/trading-tool/issues/278): all of it on the page. [#282](https://github.com/erenkaracafd/trading-tool/issues/282): stocks with a short history, old purchases, and the stop in the box of a purchase |
-| M11-7 | Daily message | [#284](https://github.com/erenkaracafd/trading-tool/issues/284): one command writes the summary of the panel and sends it by a Telegram bot of the maintainer. Left: the bot, and a task of Windows that runs the command every morning at 09:00 |
+| M11-7 | Daily message | Done ([#284](https://github.com/erenkaracafd/trading-tool/issues/284)). One command writes the summary of the panel and sends it by a Telegram bot of the maintainer. A task of Windows on their computer runs it every morning at 09:00, or later when the computer was off |
+| M11-8 | Further tries | Done ([#288](https://github.com/erenkaracafd/trading-tool/issues/288)). Windows does not start a task again that ended with an error, so the command itself tries three more times, 10 minutes apart, when Telegram cannot be reached |
+| M11-9 | Price pictures | Done ([#289](https://github.com/erenkaracafd/trading-tool/issues/289)). The closes of a year with their 200-day average under every box, and those since a purchase with its price and its stop, behind a switch |
+| M11-10 | Picture of the portfolio | Done ([#290](https://github.com/erenkaracafd/trading-tool/issues/290)). What the open purchases have cost and what they were worth, by day in dollars, beside the same dollars in SPY and in the BIST 100 |
+| M11-11 | The last day | Done ([#291](https://github.com/erenkaracafd/trading-tool/issues/291)). Boxes and message say how the last close changed and whose direction changed with it. A close older than yesterday is named by its day |
+| M11-12 | From the calculator into `Karnem` | Done ([#294](https://github.com/erenkaracafd/trading-tool/issues/294)). A button fills the form of a purchase with the numbers of the calculator; it saves nothing |
+| M11-13 | Short list | Done ([#295](https://github.com/erenkaracafd/trading-tool/issues/295)). Each entry of the list is one line that opens |
+| M11-14 | First steps | Done ([#298](https://github.com/erenkaracafd/trading-tool/issues/298)). On an empty panel three sentences say what to do first |
 
 Prices of stocks of Borsa Istanbul come from Yahoo Finance only when the maintainer turns that on,
-as today. The daily message uses no source that forbids automated collection.
+as today. The daily message uses no source that forbids automated collection. Another free source
+was looked for on 2027-01-02, and none clearly allows it: EODHD's free plan is for personal use,
+but Istanbul is not on its public pages; Marketstack lists the exchange, gives 100 requests a
+month and asks for a card; İş Yatırım forbids copies without its permission; CollectAPI has live
+values without a history and names neither source nor terms.
 
 ### R ML research
 

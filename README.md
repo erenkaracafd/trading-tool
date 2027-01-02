@@ -28,9 +28,10 @@ buy or sell.
 
 - The panel, a plain page in Turkish: how many units can be bought without losing more than a chosen
   share of the money, whether the markets and the stocks of an own list are rising, falling or
-  restless, and what the purchases entered by hand have brought beside SPY and the BIST 100.
-- Its summary as a daily message to the phone, sent by a Telegram bot of one's own. It holds words and
-  percentages, no amounts.
+  restless, and what the purchases entered by hand have brought beside SPY and the BIST 100. Pictures
+  show the prices of a year and the way of the whole portfolio.
+- Its summary as a daily message to the phone, sent by a Telegram bot of one's own, with what the last
+  day has changed. It holds words and percentages, no amounts.
 - Crypto signals and the state of the Bitcoin market, on a web dashboard or in the terminal.
 - A deterministic risk engine: position size from volatility, portfolio limits, and a verdict of
   allow, reduce or block.
