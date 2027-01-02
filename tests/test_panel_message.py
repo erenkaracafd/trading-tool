@@ -908,7 +908,7 @@ def test_it_tries_again_without_any_output(monkeypatch, waits):
 
 
 def no_bitcoin(panel):
-    # a network failure as the crypto source says it
+    # any error counts, also one that is not of the data layer
     panel.service.answers["BTC"] = RuntimeError("Network error while contacting binance")
 
 
