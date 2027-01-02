@@ -20,7 +20,7 @@ import pytest
 import requests
 
 from trade_tool.instruments import Instrument, MarketType
-from trade_tool.market_data.provider import NetworkError
+from trade_tool.market_data.provider import AuthenticationError, NetworkError
 from trade_tool.panel import message, telegram
 from trade_tool.panel.positions import PositionFile
 from trade_tool.panel.settings import WATCHLIST_PATH, save_yahoo
@@ -902,6 +902,146 @@ def test_it_tries_again_without_any_output(monkeypatch, waits):
     assert message.main(["--send"]) == 0
 
     assert len(fake.posted) == 2 and waits == [600]
+
+
+# -- waiting for a price (issue #307) ----------------------------------------------
+
+
+def no_bitcoin(panel):
+    # a network failure as the crypto source says it
+    panel.service.answers["BTC"] = RuntimeError("Network error while contacting binance")
+
+
+def no_spy(panel):
+    panel.service.answers["SPY"] = NetworkError("down")
+
+
+def no_bist_100(panel):
+    panel.bank.answer = NetworkError("down")
+
+
+def bitcoin_back_after_a_wait(panel, monkeypatch, waits):
+    def wait(seconds):
+        waits.append(seconds)
+        panel.service.answers["BTC"] = bitcoin()
+
+    no_bitcoin(panel)
+    monkeypatch.setattr(message, "sleep", wait)
+
+
+def test_bitcoin_back_on_the_second_try_gives_one_complete_message(
+    panel, monkeypatch, capsys, waits,
+):
+    example()
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch)
+    bitcoin_back_after_a_wait(panel, monkeypatch, waits)
+
+    assert message.main(["--send"]) == 0
+
+    assert [body["text"] for _, body, _ in fake.posted] == [EXAMPLE] and waits == [600]
+    assert capsys.readouterr() == ("", "Fiyatı alınamadı: Bitcoin." + AGAIN)
+
+
+@pytest.mark.parametrize("setup, name", [
+    (no_bitcoin, "Bitcoin"), (no_spy, "ABD borsası (SPY)"), (no_bist_100, "BIST 100"),
+], ids=["bitcoin", "spy", "bist-100"])
+def test_a_market_that_stays_away_is_named_after_three_waits(
+    panel, monkeypatch, capsys, waits, setup, name,
+):
+    message.save_chat(CHAT)
+    setup(panel)
+    fake = reach(monkeypatch)
+
+    assert message.main(["--send"]) == 0
+
+    (text,) = (body["text"] for _, body, _ in fake.posted)
+    assert f"\nFiyatı şu an alınamayan: {name}\n" in text and waits == [600, 600, 600]
+    assert capsys.readouterr() == ("", (f"Fiyatı alınamadı: {name}." + AGAIN) * 3)
+
+
+def a_refused_key_of_alpaca(panel):
+    panel.service.answers["SPY"] = AuthenticationError("Alpaca rejected the API keys")
+    return "ABD borsası (SPY)"
+
+
+def a_refused_key_of_the_central_bank(panel):
+    panel.bank.answer = AuthenticationError("EVDS refused the key")
+    return "BIST 100"
+
+
+def an_old_close_of_bitcoin(panel):
+    panel.service.answers["BTC"] = bitcoin(date(2026, 12, 18))
+    return "Bitcoin"
+
+
+def an_old_close_of_the_bist_100(panel):
+    index, total, rate = bank_series()
+    panel.bank.answer = (index.iloc[:-15], total, rate)
+    return "BIST 100"
+
+
+def an_entry_of_the_list(panel):
+    enter(us("XYZ"))  # its source does not answer
+    return "XYZ"
+
+
+def a_purchase(panel):
+    buy(crypto("DOGE"))
+    panel.service.answers["DOGE"] = RuntimeError("Unknown trading pair")
+    return "DOGE"
+
+
+@pytest.mark.parametrize("setup", [
+    a_refused_key_of_alpaca, a_refused_key_of_the_central_bank, an_old_close_of_bitcoin,
+    an_old_close_of_the_bist_100, an_entry_of_the_list, a_purchase,
+])
+def test_what_is_not_waited_for(panel, monkeypatch, capsys, waits, setup):
+    message.save_chat(CHAT)
+    name = setup(panel)
+    fake = reach(monkeypatch)
+
+    assert message.main(["--send"]) == 0
+
+    (text,) = (body["text"] for _, body, _ in fake.posted)
+    assert f"\nFiyatı şu an alınamayan: {name}\n" in text and waits == []
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_missing_price_and_telegram_share_the_three_further_tries(
+    panel, monkeypatch, capsys, waits,
+):
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch, *(no_answer() for _ in range(4)))
+    bitcoin_back_after_a_wait(panel, monkeypatch, waits)
+
+    assert message.main(["--send"]) == 1
+
+    assert len(fake.posted) == 3 and waits == [600, 600, 600]
+    reason = "Telegram'a bağlanılamadı."
+    assert capsys.readouterr() == (
+        "", "Fiyatı alınamadı: Bitcoin." + AGAIN + (reason + AGAIN) * 2 + reason + "\n",
+    )
+
+
+def test_the_plain_command_does_not_wait_for_a_price(panel, capsys, waits):
+    no_bitcoin(panel)
+
+    assert message.main([]) == 0
+
+    assert "\nFiyatı şu an alınamayan: Bitcoin\n" in capsys.readouterr().out and waits == []
+
+
+def test_it_waits_for_a_price_without_any_output(panel, monkeypatch, waits):
+    message.save_chat(CHAT)
+    no_bitcoin(panel)
+    fake = reach(monkeypatch)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    assert message.main(["--send"]) == 0
+
+    assert len(fake.posted) == 1 and waits == [600, 600, 600]
 
 
 # -- what the module brings with it ------------------------------------------------
