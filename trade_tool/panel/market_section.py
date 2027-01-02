@@ -32,7 +32,7 @@ from trade_tool.panel.settings import WATCHLIST_PATH, load_yahoo, save_yahoo
 from trade_tool.panel.turkey import ASKED_BACK, turkey
 from trade_tool.panel.turkish_numbers import write_number
 from trade_tool.panel.words import (
-    BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, day_in_words,
+    BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, change_in_words, day_in_words,
 )
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
@@ -74,8 +74,8 @@ NOT_ADDED = {
 }
 _UNKNOWN = ("Belli değil", "Yeterli geçmiş fiyat yok")
 _MEANINGS = (
-    'Yön: Fiyat son 200 günün ortalamasının üstündeyse "yükselişte", '
-    'altındaysa "düşüşte" yazar.',
+    'Genel yön: Fiyat son 200 günün ortalamasının üstündeyse "yükselişte", '
+    'altındaysa "düşüşte" yazar. Bir günlük iniş çıkış onu çoğu zaman değiştirmez.',
     "Hareket: Fiyatın bir günde ortalama ne kadar oynadığına bakar ve kendi son bir "
     "yılıyla karşılaştırır.",
     "Zirveden uzaklık: Son bir yılın en yüksek kapanışından ne kadar aşağıda olduğunu "
@@ -406,10 +406,10 @@ def _texts(
     direction = movement = _UNKNOWN
     if state.rising is not None:
         side = "üstünde" if state.rising else "altında"
-        direction = (
-            "Yükselişte" if state.rising else "Düşüşte",
-            f"200 günlük ortalamasının %{_number(abs(state.distance_pct), 1)} {side}",
-        )
+        under = f"200 günlük ortalamasının %{_number(abs(state.distance_pct), 1)} {side}"
+        if state.turned:
+            under += f", önceki kapanışta {'altındaydı' if state.rising else 'üstündeydi'}"
+        direction = ("Yükselişte" if state.rising else "Düşüşte", under)
     if state.volatility is not None:
         movement = (
             MOVEMENT[state.volatility],
@@ -417,7 +417,7 @@ def _texts(
         )
     fall = _number(abs(state.fall_pct), 1)
     parts = [
-        ("Yön", *direction),
+        ("Genel yön", *direction),
         ("Hareket", *movement),
         (
             "Zirveden uzaklık",
@@ -427,7 +427,11 @@ def _texts(
     ]
     close = Decimal(str(state.close))
     written = write_number(close, price_decimals(close, crypto=crypto))
-    return f"{day_in_words(state.day)} kapanışı: {written} {sign}".rstrip(), parts
+    line = f"{day_in_words(state.day)} kapanışı: {written} {sign}".rstrip()
+    if state.change_pct is not None:
+        change = change_in_words(state.change_pct)
+        line += f" (öncekine göre {change})" if change else " (öncekiyle aynı)"
+    return line, parts
 
 
 def price_decimals(price: Decimal, *, crypto: bool) -> int:

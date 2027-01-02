@@ -88,6 +88,38 @@ def test_the_direction_needs_200_closes(days, rising):
     assert (state.distance_pct is None) is (rising is None)
 
 
+def both_kinds(closes) -> tuple:
+    """The state from candles and from closes only, of the same made-up closes."""
+    return market_state(candles(closes), year=252), closes_state(by_day(closes), year=252)
+
+
+@pytest.mark.parametrize("last, change", [(101, 1), (98, -2), (100, 0)], ids=["up", "down", "none"])
+def test_the_change_is_the_last_close_against_the_one_before(last, change):
+    for state in both_kinds([120] * 50 + [100, last]):
+        assert state.change_pct == pytest.approx(change)
+
+
+def test_one_close_has_no_change_and_no_turn():
+    for state in both_kinds([100]):
+        assert (state.change_pct, state.turned) == (None, False)
+
+
+# The 200 closes move on by a day: the first close leaves them and the last one comes in.
+@pytest.mark.parametrize("closes, rising, turned", [
+    ([300] + [100] * 198 + [100.5, 101], True, True),  # below its own average, then above
+    ([20] + [100] * 198 + [99.7, 99], False, True),  # above its own average, then below
+    (list(range(1, 302)), True, False),
+    (list(range(500, 199, -1)), False, False),
+    ([100] * 198 + [99, 101, 100], False, True),  # at the average is not above it
+    ([100] * 201, False, False),
+    ([100] * 199 + [120], True, False),  # the first day with a direction
+], ids=["turned-up", "turned-down", "still-up", "still-down", "down-to-the-average",
+        "at-the-average", "first-direction"])
+def test_a_turn_is_the_other_side_of_the_average_than_the_day_before(closes, rising, turned):
+    for state in both_kinds(closes):
+        assert (state.rising, state.turned) == (rising, turned)
+
+
 @pytest.mark.parametrize("spreads, word", [
     ([5] * 280 + [0.5] * 20, "calm"),
     ([1] * 150 + [3] * 80 + [2] * 70, "normal"),  # back down, between quiet and wild
@@ -312,11 +344,11 @@ def test_the_page_shows_the_state_of_both_markets(show):
     app, _ = show(BTC=RISING, SPY=FALLING)
 
     assert [(metric.label, metric.value) for metric in app.metric] == [
-        ("Yön", "Yükselişte"), ("Hareket", "Oynak"), ("Zirveden uzaklık", "Zirvede"),
-        ("Yön", "Düşüşte"), ("Hareket", "Oynak"), ("Zirveden uzaklık", "%59,8 aşağıda"),
+        ("Genel yön", "Yükselişte"), ("Hareket", "Oynak"), ("Zirveden uzaklık", "Zirvede"),
+        ("Genel yön", "Düşüşte"), ("Hareket", "Oynak"), ("Zirveden uzaklık", "%59,8 aşağıda"),
     ]
     assert [caption.value for caption in app.caption][:6] == [
-        "200 günlük ortalamasının %19,9 üstünde",
+        "200 günlük ortalamasının %19,9 üstünde, önceki kapanışta altındaydı",
         "Günde ortalama %2,8 oynuyor",
         "Son bir yılın zirvesi: 31 Aralık",
         "200 günlük ortalamasının %33,1 altında",
@@ -324,8 +356,29 @@ def test_the_page_shows_the_state_of_both_markets(show):
         "Son bir yılın zirvesi: 7 Mart",
     ]
     written = [element.value for element in app.markdown]
-    assert r"31 Aralık kapanışı: 120,00 \$" in written
-    assert r"31 Aralık kapanışı: 201,00 \$" in written
+    assert r"31 Aralık kapanışı: 120,00 \$ (öncekine göre %20,0 yükseldi)" in written
+    assert r"31 Aralık kapanışı: 201,00 \$ (öncekine göre %0,5 düştü)" in written
+
+
+@pytest.mark.parametrize("closes, line, under", [
+    ([200] * 300 + [198], r"198,00 \$ (öncekine göre %1,0 düştü)",
+     "200 günlük ortalamasının %1,0 altında"),
+    ([200] * 300 + [199.96], r"199,96 \$ (öncekiyle aynı)",
+     "200 günlük ortalamasının %0,0 altında"),
+    ([200] * 300 + [202], r"202,00 \$ (öncekine göre %1,0 yükseldi)",
+     "200 günlük ortalamasının %1,0 üstünde, önceki kapanışta altındaydı"),
+    ([200] * 199 + [240, 160], r"160,00 \$ (öncekine göre %33,3 düştü)",
+     "200 günlük ortalamasının %20,0 altında, önceki kapanışta üstündeydi"),
+    ([200], r"200,00 \$", "Yeterli geçmiş fiyat yok"),
+], ids=["down", "none", "turned-up", "turned-down", "one-close"])
+def test_a_box_says_how_the_last_day_went(show, closes, line, under):
+    app, _ = show(BTC=candles(closes), SPY=FALLING)
+
+    written = [element.value for element in app.markdown]
+    assert f"31 Aralık kapanışı: {line}" in written
+    assert app.caption[0].value == under
+    assert ('Genel yön: Fiyat son 200 günün ortalamasının üstündeyse "yükselişte", altındaysa '
+            '"düşüşte" yazar. Bir günlük iniş çıkış onu çoğu zaman değiştirmez.') in written
 
 
 def test_a_short_history_says_that_it_does_not_know(show):
