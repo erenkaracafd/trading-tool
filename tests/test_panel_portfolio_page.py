@@ -294,13 +294,14 @@ def old_closes(panel, monkeypatch):
      ["Belli değil", "%15,0", "Belli değil"]),
     (refused_bank, "Merkez Bankası anahtarı kabul edilmedi.", ("Belli değil", "Belli değil"),
      ["Belli değil", "Belli değil", "%20,0"], ["Belli değil", "%15,0", "Belli değil"]),
-    (no_yahoo, "Borsa İstanbul fiyatları kapalı.", ("Belli değil", "Belli değil"),
-     ["Belli değil", "%27,8", "Belli değil"], ["Belli değil", "%15,0", "Belli değil"]),
-    (no_alpaca, "Fiyat için ücretsiz Alpaca anahtarı gerekiyor.", ("Belli değil", "Belli değil"),
-     ["Belli değil", "Belli değil", "%20,0"], ["Belli değil", "Belli değil", "-%4,0"]),
+    (no_yahoo, 'Borsa İstanbul fiyatları kapalı. Görmek için "Listeme ekle" bölümündeki Yahoo '
+     "seçeneğini aç.", ("23.000,00 TL", r"460,00 \$"),
+     ["%27,8", "%27,8", "Belli değil"], ["%15,0", "%15,0", "Belli değil"]),
+    (no_alpaca, "Fiyat için ücretsiz Alpaca anahtarı gerekiyor.", ("36.000,00 TL", r"720,00 \$"),
+     ["%20,0", "Belli değil", "%20,0"], ["-%4,0", "Belli değil", "-%4,0"]),
     (old_closes, "THYAO: Son fiyat çok eski, artık işlem görmüyor olabilir.",
-     ("Belli değil", "Belli değil"), ["Belli değil", "%27,8", "Belli değil"],
-     ["Belli değil", "%15,0", "Belli değil"]),
+     ("23.000,00 TL", r"460,00 \$"), ["%27,8", "%27,8", "Belli değil"],
+     ["%15,0", "%15,0", "Belli değil"]),
 ])
 def test_what_cannot_be_told_says_so_and_why(
     panel, monkeypatch, missing, why, values, gains_lira, gains_dollar,
@@ -314,6 +315,67 @@ def test_what_cannot_be_told_says_so_and_why(
     assert (metric(app, "Değeri (TL)")[0], metric(app, "Değeri (dolar)")[0]) == values
     assert (metric(app, "Kazanç (TL)"), metric(app, "Kazanç (dolar)")) == (
         gains_lira, gains_dollar)
+
+
+def total(app):
+    """The name line of the box of the open purchases together."""
+    [line] = [value for value in written(app) if value.startswith("**Hepsi birlikte**")]
+    return line
+
+
+def test_a_purchase_without_a_price_is_left_out_of_the_totals_and_named(panel, monkeypatch):
+    keep_the_example()
+    no_yahoo(panel, monkeypatch)  # no price for THYAO
+
+    app = panel.run()
+
+    assert total(app) == "**Hepsi birlikte** (THYAO hariç)"
+    assert (metric(app, "Değeri (TL)"), metric(app, "Değeri (dolar)")) == (
+        ["23.000,00 TL"], [r"460,00 \$"])  # what AAPL is worth
+    assert (metric(app, "Kazanç (TL)")[0], metric(app, "Kazanç (dolar)")[0]) == (
+        "%27,8", "%15,0")
+    assert metric(app, "En büyük düşüş")[0] == "%0,0"
+    assert ("Aynı parayı aynı günlerde SPY'ye koysaydın %4,8 kazanırdın, BIST 100'e koysaydın "
+            "%2,5 kaybederdin (dolar olarak, temettüler dahil).") in written(app)
+    assert "chart portfolio" in [toggle.key for toggle in app.toggle]
+
+
+def test_each_code_that_is_left_out_is_named_once_in_the_order_of_the_boxes(panel, monkeypatch):
+    for instrument, day in ((THYAO, date(2026, 6, 1)), ("EQUITY:XIST:ASELS", date(2026, 9, 1)),
+                            (THYAO, date(2026, 10, 1)), (AAPL, date(2026, 9, 1))):
+        keep(instrument, "1", "200", day)
+    no_yahoo(panel, monkeypatch)
+
+    app = panel.run()
+
+    assert total(app) == "**Hepsi birlikte** (THYAO, ASELS hariç)"
+
+
+def test_without_any_price_the_totals_tell_nothing_and_name_nothing(panel, monkeypatch):
+    keep(THYAO, "100", "300", date(2026, 6, 1))
+    keep(AAPL, "2", "200", date(2026, 9, 1), sold=("230", date(2026, 12, 31)))
+    no_yahoo(panel, monkeypatch)
+
+    app = panel.run()
+
+    assert total(app) == "**Hepsi birlikte**"
+    assert [metric(app, label)[0] for label in (
+        "Değeri (TL)", "Değeri (dolar)", "Kazanç (TL)", "Kazanç (dolar)", "En büyük düşüş",
+    )] == ["Belli değil"] * 5
+    assert "SPY ve BIST 100 kıyası: Belli değil." in written(app)
+    assert "chart portfolio" not in [toggle.key for toggle in app.toggle]
+
+
+def test_the_open_risk_is_not_told_with_a_purchase_without_a_price(panel, monkeypatch):
+    keep_the_example(THYAO="250", AAPL="210")
+    no_yahoo(panel, monkeypatch)
+    app = panel.run()
+
+    plan(app)
+
+    assert (risk(app), total_risk(app)) == ("", ["Belli değil"])
+    app.radio(key="currency").set_value("Dolar").run()
+    assert risk(app) == ""
 
 
 def test_the_fall_is_not_told_without_the_closes_of_a_sold_purchase(panel, monkeypatch):
@@ -783,10 +845,10 @@ def test_the_days_are_calculated_only_while_the_switch_is_on(panel, monkeypatch)
 
 
 @pytest.mark.parametrize("purchases, missing", [
-    ([*BOUGHT, ("EQUITY:XNAS:MSFT", "1", "10", date(2026, 6, 1))], None),  # no prices of it
+    ([("EQUITY:XNAS:MSFT", "1", "10", date(2026, 6, 1))], None),  # no prices of it
     (BOUGHT, "EVDS_API_KEY"),  # no dollar rate for the purchase in lira
     ([(AAPL, "2", "230", date(2027, 1, 1))], None),
-], ids=["a-value-missing", "no-dollar-rate", "one-day-only"])
+], ids=["no-value", "no-dollar-rate", "one-day-only"])
 def test_the_portfolio_has_no_switch_without_all_it_takes(panel, monkeypatch, purchases, missing):
     for each in purchases:
         keep(*each)
