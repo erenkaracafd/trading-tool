@@ -23,7 +23,7 @@ from trade_tool.market_data.provider import (
 )
 from trade_tool.panel.portfolio_section import _compared, _on, read_day
 from trade_tool.panel.positions import DEFAULT_PATH, PositionFile
-from trade_tool.panel.prices import closed_candles
+from trade_tool.panel.prices import BITCOIN, closed_candles
 from trade_tool.panel.settings import DEFAULT_PATH as SETTINGS_PATH
 from trade_tool.panel.settings import WATCHLIST_PATH, save_yahoo
 from trade_tool.watchlists import WatchlistStore
@@ -865,6 +865,16 @@ def test_the_button_takes_the_fields_as_they_are_when_it_is_pressed(panel):
     press(app, "to_karnem")
 
     assert form(app)[2:4] == ("50", "57")
+
+
+def test_the_button_leaves_the_switches_further_down_as_they_were(panel):
+    app = calculated(panel)
+    switch = f"chart {BITCOIN}"  # of Bitcoin's box, which a run draws after the answer
+    app.toggle(key=switch).set_value(True).run()
+
+    press(app, "to_karnem")
+
+    assert app.toggle(key=switch).value
 
 
 @pytest.mark.parametrize("capital, stop", [("50", "47"), ("100.000", "")],
