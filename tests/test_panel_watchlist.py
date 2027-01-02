@@ -18,7 +18,7 @@ from trade_tool.market_data.provider import (
     InsufficientDataError,
     NetworkError,
 )
-from trade_tool.panel.market_section import WATCHLIST_PATH
+from trade_tool.panel.market_section import NO_PRICE, WATCHLIST_PATH
 from trade_tool.panel.prices import closed_candles, instrument_for
 from trade_tool.panel.settings import DEFAULT_PATH as SETTINGS_PATH
 from trade_tool.panel.settings import load_yahoo, save_yahoo
@@ -124,8 +124,19 @@ def add(app, place, code):
 
 
 def names(app):
-    return [element.value.strip("*") for element in app.markdown
-            if element.value.startswith("**")]
+    """The names over the boxes, then the codes that begin the lines of the list."""
+    boxes = [element.value.strip("*") for element in app.markdown
+             if element.value.startswith("**") and element.value != "**Listen**"]
+    return boxes + [line.split("**")[1] for line in lines(app)]
+
+
+def entries(app):
+    """The entries of the list: the lines that open."""
+    return [each for each in app.expander if each.label.startswith("**")]
+
+
+def lines(app):
+    return [each.label for each in entries(app)]
 
 
 def written(app):
@@ -478,3 +489,79 @@ def test_a_choice_without_a_price_empties_the_price_fields(panel, answer):
 
     assert choose(app, ETH)[2:] == ("", "")
     assert NOT_FILLED in [caption.value for caption in app.caption]
+
+
+# -- the lines of the list (#295) ----------------------------------------------------
+
+
+def closing(closes) -> pd.DataFrame:
+    """Made-up days with these closes, the last one on 31 December."""
+    frame = candles().iloc[-len(closes):].copy()
+    frame["open"] = frame["close"] = closes
+    frame["high"], frame["low"] = frame["close"] * 1.01, frame["close"] * 0.99
+    return frame
+
+
+@pytest.mark.parametrize("entry, answer, line", [
+    (THYAO, closing([500] * 298 + [414.54, 409.57]),
+     "**THYAO** · 409,57 TL · son gün %1,2 düştü · genel yönü düşüşte"),
+    (AAPL, closing([200] * 298 + [296.47, 297.36]),
+     r"**AAPL** · 297,36 \$ · son gün %0,3 yükseldi · genel yönü yükselişte"),
+    (THYAO, closing([12.4] * 30),
+     "**THYAO** · 12,40 TL · son gün değişmedi · genel yönü belli değil"),
+    (ETH, closing([200]), r"**ETH** · 200,00 \$ · genel yönü belli değil"),
+    (ETH, closing([0.000007] * 299 + [0.00000712]),
+     r"**ETH** · 0,000007120 \$ · son gün %1,7 yükseldi · genel yönü yükselişte"),
+    (ETH, NetworkError("down"), "**ETH** · fiyat yok"),
+], ids=["falling", "rising", "young", "one-close", "small-price", "no-price"])
+def test_a_closed_line_says_the_most_important(panel, entry, answer, line):
+    save_yahoo(True)
+    keep(entry)
+    panel.service.answers[entry.split(":")[-1].split("-")[0]] = answer
+
+    app = panel.run()
+
+    assert lines(app) == [line]
+    assert "**Listen**" in written(app)
+
+
+def test_an_opened_line_holds_what_a_box_holds(panel):
+    keep(AAPL)
+
+    [entry] = entries(panel.run())
+
+    assert not entry.proto.expanded  # closed at the start
+    assert [each.value for each in entry.markdown] == [
+        r"31 Aralık kapanışı: 120,00 \$ (öncekiyle aynı)"]
+    assert [each.label for each in entry.metric] == ["Genel yön", "Hareket", "Zirveden uzaklık"]
+    assert len(entry.caption) == 3
+    assert [each.label for each in entry.toggle] == ["Grafiği göster"]
+    assert [each.label for each in entry.button] == ["Listeden çıkar"]
+
+
+def test_an_opened_line_without_a_price_says_why(panel):
+    keep(THYAO)  # Yahoo is off
+
+    [entry] = entries(panel.run())
+
+    assert [each.value for each in entry.markdown] == [NO_PRICE["yahoo_off"]]
+    assert [each.label for each in entry.button] == ["Listeden çıkar"]
+    assert not entry.metric and not entry.toggle
+
+
+def test_a_list_without_an_entry_shows_nothing_of_itself(panel):
+    app = panel.run()
+
+    assert "**Listen**" not in written(app) and not lines(app)
+
+
+def test_a_line_goes_with_the_entry_that_is_taken_out(panel):
+    keep(ETH, AAPL)
+    app = panel.run()
+
+    app.button(key=f"remove {ETH}").click().run()
+    assert lines(app) == [r"**AAPL** · 120,00 \$ · son gün değişmedi · genel yönü düşüşte"]
+    assert "**Listen**" in written(app)
+
+    app.button(key=f"remove {AAPL}").click().run()
+    assert "**Listen**" not in written(app) and not lines(app)

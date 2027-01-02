@@ -36,8 +36,8 @@ from trade_tool.panel.prices import (
 from trade_tool.panel.settings import WATCHLIST_PATH
 from trade_tool.panel.turkey import ASKED_BACK, turkey
 from trade_tool.panel.words import (
-    AFTER_MONTH, BIST_NAME, BITCOIN_NAME, MOVEMENT, SPY_NAME, change_in_words, day_in_words,
-    percent, rounded,
+    AFTER_MONTH, BIST_NAME, BITCOIN_NAME, MOVEMENT, SIDES, SPY_NAME, day_in_words,
+    direction_in_words, last_day_in_words, percent, rounded,
 )
 from trade_tool.watchlists import WatchlistStore, WatchlistStoreError
 
@@ -46,7 +46,7 @@ _LOG = logging.getLogger(__name__)
 CHAT_PATH = Path("storage") / "panel" / "message.json"
 _VERSION = 1
 _COMMAND = "python -m trade_tool.panel.message"
-_SIDES = {True: "yükselişte", False: "düşüşte", None: "yönü belli olmayan"}
+_SIDES = {**SIDES, None: "yönü belli olmayan"}
 _CONNECTED = "Bağlandı. Günlük mesajın buraya gelecek."
 _NOBODY = "Botuna henüz yazmamışsın. Telegram'da botunu aç, Başlat'a bas ve yine dene."
 _SEVERAL = "Botuna birden fazla kişi yazmış, kime göndereceğimi bilemedim."
@@ -203,8 +203,8 @@ def _market_line(name: str, state: MarketState, yesterday: date) -> str:
     last_day = ""
     if state.change_pct is not None:
         on = f"{_on(state.day)} " if state.day < yesterday else ""
-        last_day = f"{on}{change_in_words(state.change_pct) or 'değişmedi'}. "
-    direction = "belli değil" if state.rising is None else _SIDES[state.rising]
+        last_day = f"{on}{last_day_in_words(state.change_pct)}. "
+    direction = direction_in_words(state.rising)
     movement = "belli değil" if state.volatility is None else MOVEMENT[state.volatility].lower()
     fall = abs(state.fall_pct)
     peak = "zirvede" if rounded(fall, 1) == 0 else f"zirveden {percent(fall)} aşağıda"
