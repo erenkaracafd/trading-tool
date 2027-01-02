@@ -37,6 +37,11 @@ class TelegramError(Exception):
     """Telegram did not do what was asked. The text is a reason for the reader."""
 
 
+class TemporaryTelegramError(TelegramError):
+    """A failure that may be gone later: no answer, one that is not in Telegram's form, too
+    many requests or a fault of Telegram's own."""
+
+
 def send(token: str, chat_id: int, text: str, *, session=None) -> None:
     """Send *text* as it is, without formatting, to the chat *chat_id*."""
     _call(token, "sendMessage", {"chat_id": chat_id, "text": text}, session)
@@ -63,7 +68,7 @@ def _call(token: str, method: str, body: dict, session) -> object:
     response = _post(_ADDRESS.format(token, method), body,
                      requests if session is None else session)
     if response is None:
-        raise TelegramError(_NO_CONNECTION)
+        raise TemporaryTelegramError(_NO_CONNECTION)
     try:
         answer = response.json()
     except ValueError:
@@ -73,10 +78,9 @@ def _call(token: str, method: str, body: dict, session) -> object:
             return answer["result"]
         code = answer.get("error_code")
         if answer.get("ok") is False and type(code) is int:
-            raise TelegramError(
-                _REASONS.get(code, f"Telegram isteği kabul etmedi (hata {code}).")
-            )
-    raise TelegramError(_OTHER_FORM)
+            kind = TemporaryTelegramError if code == 429 or code >= 500 else TelegramError
+            raise kind(_REASONS.get(code, f"Telegram isteği kabul etmedi (hata {code})."))
+    raise TemporaryTelegramError(_OTHER_FORM)
 
 
 def _post(address: str, body: dict, session):

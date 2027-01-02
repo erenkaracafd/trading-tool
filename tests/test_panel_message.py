@@ -162,6 +162,14 @@ def panel(tmp_path, monkeypatch):
     return SimpleNamespace(service=service, bank=bank, yahoo=yahoo)
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch) -> list:
+    """No test waits for real: how long the command would have waited, one entry a wait."""
+    asked = []
+    monkeypatch.setattr(message, "sleep", asked.append)
+    return asked
+
+
 def enter(*entries: str) -> None:
     WATCHLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
     WatchlistStore(str(WATCHLIST_PATH)).save(list(entries))
@@ -643,7 +651,7 @@ def test_the_token_is_in_no_output_and_no_log(monkeypatch, capsys, caplog):
     caplog.set_level(logging.DEBUG)
     example()
     message.save_chat(CHAT)
-    reach(monkeypatch, requests.ConnectionError(f"url: /bot{TOKEN}/sendMessage"))
+    reach(monkeypatch, *[requests.ConnectionError(f"url: /bot{TOKEN}/sendMessage")] * 4)
 
     assert message.main(["--send"]) == 1
 
@@ -713,6 +721,107 @@ def test_without_any_output_as_with_pythonw(monkeypatch, arguments, answer, code
     assert message.main(arguments) == code
 
     assert len(fake.posted) == len(arguments)
+
+
+# -- trying again (issue #288) -----------------------------------------------------
+
+AGAIN = " 10 dakika sonra yine deneyeceğim.\n"
+
+
+def no_answer() -> Exception:
+    return requests.ConnectionError(f"url: /bot{TOKEN}/sendMessage")
+
+
+def test_reached_on_the_second_try_with_a_message_written_anew(panel, monkeypatch, capsys):
+    example()
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch, no_answer())
+    back = candles(np.linspace(100, 200, 300))  # a price that is missing comes back in the wait
+    monkeypatch.setattr(message, "sleep", lambda seconds: panel.service.answers.update(XYZ=back))
+
+    assert message.main(["--send"]) == 0
+
+    first, second = (body["text"] for _, body, _ in fake.posted)
+    assert first == EXAMPLE
+    assert second == changed((MISSING, ""), ("AAPL, KO", "AAPL, KO, XYZ"))
+    assert capsys.readouterr() == ("", "Telegram'a bağlanılamadı." + AGAIN)
+
+
+def test_after_four_failures_it_ends_as_without_a_retry(monkeypatch, capsys, waits):
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch, *(no_answer() for _ in range(4)))
+
+    assert message.main(["--send"]) == 1
+
+    assert len(fake.posted) == 4 and waits == [600, 600, 600]
+    reason = "Telegram'a bağlanılamadı."
+    assert capsys.readouterr() == ("", (reason + AGAIN) * 3 + reason + "\n")
+
+
+@pytest.mark.parametrize("answer, reason", [
+    (no_answer(), "Telegram'a bağlanılamadı."),
+    ("<html>502 Bad Gateway</html>", "Telegram anlaşılmayan bir cevap verdi."),
+    (refusal(429), "Telegram'a çok sık istek gitti. Biraz sonra yine dene."),
+    (refusal(500), "Telegram isteği kabul etmedi (hata 500)."),
+    (refusal(502), "Telegram isteği kabul etmedi (hata 502)."),
+], ids=["no-answer", "not-telegram's-form", "429", "500", "502"])
+def test_what_may_pass_is_tried_again(monkeypatch, capsys, waits, answer, reason):
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch, answer)
+
+    assert message.main(["--send"]) == 0
+
+    assert len(fake.posted) == 2 and waits == [600]
+    assert capsys.readouterr() == ("", reason + AGAIN)
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+def test_a_refusal_is_not_tried_again(monkeypatch, waits, code):
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch, refusal(code))
+
+    assert message.main(["--send"]) == 1
+
+    assert len(fake.posted) == 1 and waits == []
+
+
+def a_token_of_another_form(monkeypatch):
+    message.save_chat(CHAT)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "abc")
+
+
+@pytest.mark.parametrize("setup", [
+    not_connected, no_token, a_token_of_another_form, a_broken_chat_file,
+    a_message_that_cannot_be_written,
+])
+def test_what_waiting_cannot_cure_does_not_wait(monkeypatch, waits, setup):
+    setup(monkeypatch)
+
+    assert message.main(["--send"]) == 1
+
+    assert waits == []
+
+
+@pytest.mark.parametrize("answers", [
+    [no_answer()], [updates(wrote(CHAT, "Ayşe")), no_answer()],
+], ids=["asking-who-wrote", "saying-hello"])
+def test_connect_does_not_wait(monkeypatch, waits, answers):
+    fake = reach(monkeypatch, *answers)
+
+    assert message.main(["--connect"]) == 1
+
+    assert len(fake.posted) == len(answers) and waits == []
+
+
+def test_it_tries_again_without_any_output(monkeypatch, waits):
+    message.save_chat(CHAT)
+    fake = reach(monkeypatch, no_answer())
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    assert message.main(["--send"]) == 0
+
+    assert len(fake.posted) == 2 and waits == [600]
 
 
 # -- what the module brings with it ------------------------------------------------

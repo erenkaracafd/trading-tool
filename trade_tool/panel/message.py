@@ -2,8 +2,8 @@
 
 ``python -m trade_tool.panel.message`` prints it and sends nothing. ``--connect`` stores in
 ``storage/panel/message.json`` the chat that has written to the bot, and ``--send`` sends the
-message there. The token of the bot is ``TELEGRAM_BOT_TOKEN``; the keys of the sources are those
-of the page.
+message there. When Telegram cannot be reached, ``--send`` tries again by itself. The token of
+the bot is ``TELEGRAM_BOT_TOKEN``; the keys of the sources are those of the page.
 
 Prices, states and gains come from the functions of the page. Yahoo Finance is never asked,
 whatever the switch of the panel says, so a stock of Borsa Istanbul is only named. No amount, no
@@ -21,6 +21,7 @@ import sys
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from time import sleep
 
 import pandas as pd
 
@@ -48,6 +49,9 @@ _SIDES = {True: "yükselişte", False: "düşüşte", None: "yönü belli olmaya
 _CONNECTED = "Bağlandı. Günlük mesajın buraya gelecek."
 _NOBODY = "Botuna henüz yazmamışsın. Telegram'da botunu aç, Başlat'a bas ve yine dene."
 _SEVERAL = "Botuna birden fazla kişi yazmış, kime göndereceğimi bilemedim."
+_FURTHER_TRIES = 3
+_WAIT_SECONDS = 10 * 60
+_AGAIN = "10 dakika sonra yine deneyeceğim."
 
 
 class _Stopped(Exception):
@@ -282,7 +286,15 @@ def _send(environ: Mapping[str, str]) -> None:
     chat_id = _stored_chat()
     if chat_id is None:
         raise _Stopped(f"Henüz bağlanmadın: önce {_COMMAND} --connect çalıştır.")
-    telegram.send(token, chat_id, write_message(environ, now=_now()))
+    for tries_left in reversed(range(_FURTHER_TRIES + 1)):
+        try:  # written anew each time: the prices may have been out of reach too
+            telegram.send(token, chat_id, write_message(environ, now=_now()))
+            return
+        except telegram.TemporaryTelegramError as reason:
+            if not tries_left:
+                raise
+            _say(f"{reason} {_AGAIN}", sys.stderr)
+            sleep(_WAIT_SECONDS)
 
 
 def _token(environ: Mapping[str, str]) -> str:
